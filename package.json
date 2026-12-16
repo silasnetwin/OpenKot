@@ -19,7 +19,8 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "tsx test/agent.test.ts",
-    "icon": "node tools/make-ico.mjs"
+    "icon": "node tools/make-ico.mjs",
+    "test:render": "tsx test/render-smoke.ts"
   },
   "keywords": [
     "ai",
