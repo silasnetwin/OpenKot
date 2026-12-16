@@ -1,0 +1,446 @@
+import { spawn } from "cross-spawn";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { tool, type ToolSet } from "ai";
+import { z } from "zod";
+import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
+import { accent, bold, hint, startSpinner } from "../lib/ui.js";
+import { renderDiff } from "./diff.js";
+
+export type ConfirmChoice = "yes" | "no" | "always";
+
+export interface ToolRuntime {
+  cwd: string;
+  /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
+  confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
+  /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
+  notify(message: string): void;
+  /** Wird nach jedem erfolgreichen Schreiben gerufen (für Undo). */
+  onFileWrite?(path: string, before: string | null): void;
+}
+
+export type ToolProfile = "review" | "full";
+
+const MAX_READ_BYTES = 400_000;
+const MAX_READ_LINES = 2000;
+const MAX_SEARCH_RESULTS = 120;
+const MAX_GIT_OUTPUT = 80_000;
+const MAX_COMMAND_OUTPUT = 12_000;
+
+const IGNORED_DIRS = [".git", "node_modules", ".tools", "bin", "obj", "dist", "build"];
+
+function resolveInCwd(cwd: string, path: string): string {
+  return isAbsolute(path) ? path : resolve(cwd, path);
+}
+
+function displayPath(cwd: string, abs: string): string {
+  const rel = relative(cwd, abs);
+  return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : abs;
+}
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function isBinary(filePath: string): boolean {
+  try {
+    const buffer = readFileSync(filePath);
+    return buffer.subarray(0, 8000).includes(0);
+  } catch {
+    return true;
+  }
+}
+
+function cap(text: string, max: number, label = "gekürzt"): string {
+  return text.length > max ? `${text.slice(0, max)}\n… (${label}: ${text.length - max} Zeichen fehlen)` : text;
+}
+
+interface PathResolution {
+  path?: string;
+  message?: string;
+}
+
+/**
+ * Findet unvollständige Pfade automatisch: existiert der Pfad nicht direkt,
+ * wird er gegen git ls-files abgeglichen (exakter Suffix, sonst Teilstring).
+ */
+function resolveExistingPath(cwd: string, requested: string): PathResolution {
+  const direct = resolveInCwd(cwd, requested);
+  if (existsSync(direct)) return { path: direct };
+
+  const normalized = requested.replace(/\\/g, "/").replace(/^\.\//, "");
+  const files = listRepoFiles(cwd);
+  if (files.length === 0) return { message: `gibt's nicht: ${requested}` };
+
+  const exact = files.filter((file) => file === normalized || file.endsWith(`/${normalized}`));
+  const matches = exact.length > 0 ? exact : files.filter((file) => file.includes(normalized));
+
+  if (matches.length === 1) return { path: resolveInCwd(cwd, matches[0]) };
+  if (matches.length > 1) {
+    const shown = matches.slice(0, 10).join(", ");
+    return {
+      message: `mehrdeutig: ${requested} könnte ${shown}${matches.length > 10 ? " …" : ""} sein – gib mehr vom Pfad an`,
+    };
+  }
+  return { message: `gibt's nicht: ${requested}` };
+}
+
+/** Glob → RegExp, gut genug für `*.ts`, `src/**` usw. */
+function globToRegex(glob: string): RegExp {
+  let out = "";
+  for (let i = 0; i < glob.length; i++) {
+    const ch = glob[i];
+    if (ch === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          out += "(?:.*/)?";
+        } else {
+          out += ".*";
+        }
+      } else {
+        out += "[^/]*";
+      }
+    } else if (ch === "?") {
+      out += ".";
+    } else {
+      out += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+  }
+  return new RegExp(`^${out}$`, "i");
+}
+
+function walkFiles(root: string, cwd: string, depth = 0): string[] {
+  if (depth > 8) return [];
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    if (IGNORED_DIRS.includes(entry.name)) continue;
+    const abs = resolve(root, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(abs, cwd, depth + 1));
+    else if (entry.isFile()) out.push(relative(cwd, abs));
+  }
+  return out;
+}
+
+function isIgnoredPath(file: string): boolean {
+  return file.split(/[\\/]/).some((part) => IGNORED_DIRS.includes(part));
+}
+
+function makeReadFileTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Liest eine Textdatei (oder listet ein Verzeichnis). Unvollständige Pfade werden automatisch per git ls-files gefunden. Zeilennummern am Anfang sind nur Orientierung.",
+    inputSchema: z.object({
+      path: z.string().describe("Pfad – relativ zum Arbeitsverzeichnis, darf unvollständig sein"),
+      offset: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert)"),
+      limit: z.number().int().min(1).max(MAX_READ_LINES).optional().describe("Maximale Anzahl Zeilen"),
+    }),
+    execute: async ({ path, offset = 1, limit = MAX_READ_LINES }) => {
+      const resolution = resolveExistingPath(runtime.cwd, path);
+      if (!resolution.path) return `Fehler: ${resolution.message}`;
+      const abs = resolution.path;
+
+      const stat = statSync(abs);
+      if (stat.isDirectory()) {
+        const entries = readdirSync(abs, { withFileTypes: true })
+          .slice(0, 200)
+          .map((entry) => `${entry.isDirectory() ? "d" : "-"} ${entry.name}`);
+        return `Verzeichnis ${displayPath(runtime.cwd, abs)}:\n${entries.join("\n") || "(leer)"}`;
+      }
+      if (stat.size > MAX_READ_BYTES) {
+        return `Fehler: ${path} ist zu groß (${stat.size} Bytes). Nutze searchCode, um gezielt Stellen zu finden.`;
+      }
+      if (isBinary(abs)) return `Fehler: ${path} sieht binär aus – den Inhalt kann ich nicht sinnvoll zeigen.`;
+
+      const lines = readFileSync(abs, "utf8").split(/\r?\n/);
+      const slice = lines.slice(offset - 1, offset - 1 + limit);
+      if (slice.length === 0) return `Hinweis: ${path} hat nur ${lines.length} Zeilen.`;
+      const numbered = slice.map((line, i) => `${String(offset + i).padStart(5)}  ${line}`).join("\n");
+      const rest = lines.length - (offset - 1 + slice.length);
+      const note = rest > 0 ? `\n… (${rest} weitere Zeilen – mit offset/limit weiterlesen)` : "";
+      return `${numbered}${note}`;
+    },
+  });
+}
+
+function makeWriteFileTool(runtime: ToolRuntime) {
+  let alwaysApprove = false;
+
+  return tool({
+    description:
+      "Schreibt oder editiert eine Datei. Zeigt vorher einen farbigen Unified-Diff und speichert erst nach Bestätigung (Ja / Nein / Alle in dieser Session). content ist immer der komplette neue Dateiinhalt.",
+    inputSchema: z.object({
+      path: z.string().describe("Pfad relativ zum Arbeitsverzeichnis"),
+      content: z.string().describe("Kompletter neuer Dateiinhalt"),
+    }),
+    execute: async ({ path, content }) => {
+      let abs = resolveInCwd(runtime.cwd, path);
+      if (!existsSync(abs)) {
+        // Vielleicht war der Pfad unvollständig gemeint – aber niemals raten, wenn es mehrdeutig ist.
+        const resolution = resolveExistingPath(runtime.cwd, path);
+        if (resolution.path) abs = resolution.path;
+        else if (resolution.message?.startsWith("mehrdeutig")) return `Fehler: ${resolution.message}`;
+      }
+
+      const exists = existsSync(abs) && statSync(abs).isFile();
+      const before = exists ? readFileSync(abs, "utf8") : null;
+      if (before === content) return `Keine Änderung: ${path} hat bereits diesen Inhalt.`;
+
+      runtime.notify(renderDiff(displayPath(runtime.cwd, abs), before, content));
+      if (!alwaysApprove) {
+        const choice = await runtime.confirm(
+          `Änderung an ${displayPath(runtime.cwd, abs)} speichern?`,
+          { allowAlways: true },
+        );
+        if (choice === "no") return "Abgelehnt: Der Nutzer hat das Speichern nicht bestätigt.";
+        if (choice === "always") alwaysApprove = true;
+      }
+
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, content, "utf8");
+      runtime.onFileWrite?.(abs, before);
+      runtime.notify(`${accent("  ✓")} gespeichert: ${displayPath(runtime.cwd, abs)}`);
+      return `Gespeichert: ${displayPath(runtime.cwd, abs)} (${content.split(/\r?\n/).length} Zeilen).`;
+    },
+  });
+}
+
+interface CaptureResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  spawnError: Error | null;
+}
+
+function runCapture(command: string, args: string[], cwd: string): Promise<CaptureResult> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(command, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    const finish = (result: CaptureResult) => {
+      if (settled) return;
+      settled = true;
+      resolvePromise(result);
+    };
+    child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+    child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+    child.on("error", (error) => finish({ code: null, stdout, stderr, spawnError: error }));
+    child.on("close", (code) => finish({ code, stdout, stderr, spawnError: null }));
+  });
+}
+
+function searchWithRepoFiles(
+  runtime: ToolRuntime,
+  pattern: string,
+  target: string,
+  glob: string | undefined,
+  maxResults: number,
+): string {
+  let files = listRepoFiles(runtime.cwd);
+  if (files.length === 0) files = walkFiles(runtime.cwd, runtime.cwd);
+
+  let regex: RegExp;
+  try {
+    regex = new RegExp(pattern);
+  } catch {
+    regex = new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  }
+  const globRegex = glob ? globToRegex(glob) : null;
+
+  const results: string[] = [];
+  for (const file of files) {
+    if (isIgnoredPath(file)) continue;
+    const abs = resolveInCwd(runtime.cwd, file);
+    if (!abs.toLowerCase().startsWith(target.toLowerCase())) continue;
+    const normalized = file.replace(/\\/g, "/");
+    if (globRegex && !globRegex.test(normalized) && !globRegex.test(normalized.split("/").pop() ?? "")) continue;
+    try {
+      if (statSync(abs).size > MAX_READ_BYTES || isBinary(abs)) continue;
+      const lines = readFileSync(abs, "utf8").split(/\r?\n/);
+      for (let i = 0; i < lines.length; i++) {
+        if (!regex.test(lines[i])) continue;
+        results.push(`${normalized}:${i + 1}:${lines[i].trim().slice(0, 300)}`);
+        if (results.length >= maxResults) return `${results.join("\n")}\n… (Limit erreicht)`;
+      }
+    } catch {
+      // Datei nicht lesbar – weiter.
+    }
+  }
+  return results.length > 0 ? results.join("\n") : `Keine Treffer für /${pattern}/.`;
+}
+
+function makeSearchCodeTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Durchsucht das Repo blitzschnell nach Text/Regex: ripgrep, sonst git grep, sonst Node-Suche. Ignoriert .git, node_modules, .tools, bin, obj.",
+    inputSchema: z.object({
+      pattern: z.string().describe("Regex (ripgrep-Syntax) oder Suchbegriff"),
+      path: z.string().optional().describe("Datei oder Ordner, default: ganzes Repo"),
+      glob: z.string().optional().describe("Datei-Filter, z. B. *.ts"),
+      maxResults: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional(),
+    }),
+    execute: async ({ pattern, path, glob, maxResults = 60 }) => {
+      const target = path ? resolveInCwd(runtime.cwd, path) : runtime.cwd;
+      if (!existsSync(target)) {
+        const resolution = resolveExistingPath(runtime.cwd, path ?? "");
+        return `Fehler: ${resolution.message ?? `gibt's nicht: ${path}`}`;
+      }
+
+      const ignoreGlobs = IGNORED_DIRS.flatMap((dir) => ["--glob", `!${dir}`]);
+      const rgArgs = [
+        "--line-number",
+        "--no-heading",
+        "--color",
+        "never",
+        "--max-columns",
+        "300",
+        "--max-count",
+        "40",
+        ...ignoreGlobs,
+      ];
+      if (glob) rgArgs.push("--glob", glob);
+      rgArgs.push("--", pattern, target);
+
+      const rg = await runCapture("rg", rgArgs, runtime.cwd);
+      if (!rg.spawnError) {
+        const lines = rg.stdout.trim();
+        if (rg.code === 1 || !lines) return `Keine Treffer für /${pattern}/.`;
+        const all = lines.split(/\r?\n/);
+        const capped = all
+          .slice(0, maxResults)
+          .map((line) => line.split(runtime.cwd).join(".").replace(/^[.][\\/]/, ""));
+        const rest = all.length - capped.length;
+        return capped.join("\n") + (rest > 0 ? `\n… (${rest} weitere Treffer)` : "");
+      }
+
+      // Fallback 2: git grep (schnell, nur getrackte Dateien)
+      if (isInsideGitRepo(runtime.cwd)) {
+        const relativeTarget = displayPath(runtime.cwd, target);
+        const gitGrep = await runCapture(
+          "git",
+          ["grep", "-n", "-I", "-E", "--", pattern, relativeTarget],
+          runtime.cwd,
+        );
+        if (!gitGrep.spawnError && gitGrep.code === 0 && gitGrep.stdout.trim()) {
+          const all = gitGrep.stdout.trim().split(/\r?\n/);
+          const capped = all.slice(0, maxResults);
+          const rest = all.length - capped.length;
+          return capped.join("\n") + (rest > 0 ? `\n… (${rest} weitere Treffer)` : "");
+        }
+      }
+
+      // Fallback 3: Node-Suche über git ls-files
+      return searchWithRepoFiles(runtime, pattern, target, glob, maxResults);
+    },
+  });
+}
+
+function makeGitInfoTool(runtime: ToolRuntime) {
+  return tool({
+    description: "Führt lesende Git-Befehle aus: status, diff, diff-staged, log (letzte 10 Commits).",
+    inputSchema: z.object({
+      command: z.enum(["status", "diff", "diff-staged", "log"]).describe("Welcher Git-Befehl?"),
+      path: z.string().optional().describe("Optionaler Pfad für diff / diff-staged"),
+    }),
+    execute: async ({ command, path }) => {
+      if (!isInsideGitRepo(runtime.cwd)) return `Kein Git-Repo in ${runtime.cwd}.`;
+
+      const args: string[] =
+        command === "status"
+          ? ["status", "--short", "--branch"]
+          : command === "diff"
+            ? ["diff"]
+            : command === "diff-staged"
+              ? ["diff", "--staged"]
+              : ["log", "-n", "10", "--oneline", "--decorate"];
+      if (path && (command === "diff" || command === "diff-staged")) args.push("--", path);
+
+      try {
+        const output = gitOutput(args, runtime.cwd).trim();
+        return cap(output || "(keine Ausgabe)", MAX_GIT_OUTPUT, "Ausgabe gekürzt");
+      } catch (error) {
+        return `git ${command} ist fehlgeschlagen: ${errorText(error)}`;
+      }
+    },
+  });
+}
+
+function makeRunCommandTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Führt einen Shell-Befehl aus – erst nach interaktiver Erlaubnis. Für Builds, Tests, git usw. Nicht interaktiv, Ausgabe wird eingefangen.",
+    inputSchema: z.object({
+      command: z.string().describe("Der Befehl, z. B. 'dotnet build' oder 'npm test'"),
+      cwd: z.string().optional().describe("Unterverzeichnis, default: Arbeitsverzeichnis"),
+      timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout, default 120s"),
+    }),
+    execute: async ({ command, cwd: subdir, timeoutSeconds = 120 }) => {
+      const workdir = subdir ? resolveInCwd(runtime.cwd, subdir) : runtime.cwd;
+      if (!existsSync(workdir)) return `Fehler: Verzeichnis gibt's nicht: ${subdir}`;
+
+      runtime.notify(`${accent("$")} ${bold(command)}${subdir ? hint(`  (in ${subdir})`) : ""}`);
+      const choice = await runtime.confirm("Diesen Befehl ausführen?", { allowAlways: false });
+      if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";
+
+      const spinner = startSpinner(hint(`$ ${command}`));
+      try {
+        const result = await new Promise<{ code: number | null; output: string; timedOut: boolean }>(
+          (resolvePromise) => {
+            const child = spawn(command, [], {
+              shell: true,
+              cwd: workdir,
+              stdio: ["ignore", "pipe", "pipe"],
+            });
+            let stdout = "";
+            let stderr = "";
+            let timedOut = false;
+            const timer = setTimeout(() => {
+              timedOut = true;
+              child.kill();
+            }, timeoutSeconds * 1000);
+
+            child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+            child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+            child.on("error", (error) => {
+              clearTimeout(timer);
+              resolvePromise({ code: 1, output: errorText(error), timedOut });
+            });
+            child.on("close", (code) => {
+              clearTimeout(timer);
+              resolvePromise({ code, output: [stdout, stderr].filter(Boolean).join("\n"), timedOut });
+            });
+          },
+        );
+
+        if (result.timedOut) return `Timeout nach ${timeoutSeconds}s – Befehl wurde beendet.`;
+        const exitCode = result.code ?? 1;
+        const raw = result.output.trim();
+        const output = raw.length > MAX_COMMAND_OUTPUT ? `${raw.slice(-MAX_COMMAND_OUTPUT)}\n… (Ausgabe gekürzt)` : raw;
+        return `Exit-Code: ${exitCode}\n${output || "(keine Ausgabe)"}`;
+      } finally {
+        spinner.stop();
+      }
+    },
+  });
+}
+
+export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): ToolSet {
+  const tools: ToolSet = {
+    readFile: makeReadFileTool(runtime),
+    searchCode: makeSearchCodeTool(runtime),
+    gitInfo: makeGitInfoTool(runtime),
+  };
+  if (profile === "full") {
+    tools.writeFile = makeWriteFileTool(runtime);
+    tools.runCommand = makeRunCommandTool(runtime);
+  }
+  return tools;
+}

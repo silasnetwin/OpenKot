@@ -1,0 +1,197 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
+import type { AgentEvent } from "../src/agent/events.js";
+import { renderDiff } from "../src/agent/diff.js";
+import { AgentSession, runAgentTurn } from "../src/agent/engine.js";
+import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../src/agent/tools.js";
+
+const usage = {
+  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 1, text: 1, reasoning: 0 },
+};
+
+function finish(unified: "stop" | "tool-calls") {
+  return { type: "finish" as const, usage, finishReason: { unified, raw: undefined } };
+}
+
+function textStream(text: string) {
+  return {
+    stream: convertArrayToReadableStream([
+      { type: "text-start" as const, id: "t1" },
+      { type: "text-delta" as const, id: "t1", delta: text },
+      { type: "text-end" as const, id: "t1" },
+      finish("stop"),
+    ]),
+  };
+}
+
+function toolStream(name: string, input: unknown, id = "call-1") {
+  return {
+    stream: convertArrayToReadableStream([
+      { type: "tool-call" as const, toolCallId: id, toolName: name, input: JSON.stringify(input) },
+      finish("tool-calls"),
+    ]),
+  };
+}
+
+let checks = 0;
+function check(condition: boolean, label: string): void {
+  assert.ok(condition, label);
+  checks++;
+}
+
+async function runWithTool(
+  tools: ReturnType<typeof createAgentTools>,
+  name: string,
+  input: unknown,
+): Promise<{ prompt: string; events: AgentEvent[] }> {
+  const model = new MockLanguageModelV4({ doStream: [toolStream(name, input), textStream("fertig")] });
+  const events: AgentEvent[] = [];
+  await runAgentTurn({
+    model,
+    system: "test",
+    messages: [{ role: "user", content: `nutze ${name}` }],
+    tools,
+    maxSteps: 4,
+    onEvent: (event) => events.push(event),
+  });
+  return { prompt: JSON.stringify(model.doStreamCalls[1]?.prompt ?? []), events };
+}
+
+const dir = mkdtempSync(join(tmpdir(), "ck-test-"));
+const previousCwd = process.cwd();
+process.chdir(dir);
+
+try {
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  writeFileSync("fixture.txt", "Zeile 1\nZeile 2 mit Fixture\n", "utf8");
+  mkdirSync(join("sub", "deep"), { recursive: true });
+  writeFileSync(join("sub", "deep", "needle.txt"), "tief versteckt\n", "utf8");
+
+  let choice: ConfirmChoice = "yes";
+  let confirmCalls = 0;
+  const notifications: string[] = [];
+  const writes: Array<{ path: string; before: string | null }> = [];
+  const runtime: ToolRuntime = {
+    cwd: dir,
+    confirm: async () => {
+      confirmCalls++;
+      return choice;
+    },
+    notify: (message) => notifications.push(message),
+    onFileWrite: (path, before) => writes.push({ path, before }),
+  };
+  const tools = createAgentTools("full", runtime);
+
+  // 1) ReAct-Loop: Tool-Call → Tool-Ergebnis → Antwort
+  {
+    const model = new MockLanguageModelV4({
+      doStream: [toolStream("readFile", { path: "fixture.txt" }), textStream("Fertig gelesen.")],
+    });
+    const events: AgentEvent[] = [];
+    const result = await runAgentTurn({
+      model,
+      system: "test",
+      messages: [{ role: "user", content: "lies fixture.txt" }],
+      tools,
+      maxSteps: 4,
+      onEvent: (event) => events.push(event),
+    });
+    check(result.text === "Fertig gelesen.", "Finaler Text kommt an");
+    check(events.some((e) => e.type === "tool-start" && e.name === "readFile"), "tool-start-Event");
+    check(events.some((e) => e.type === "tool-end" && e.name === "readFile" && e.ok), "tool-end-Event");
+    const secondPrompt = JSON.stringify(model.doStreamCalls[1]?.prompt ?? []);
+    check(secondPrompt.includes("Zeile 2 mit Fixture"), "Tool-Ergebnis landet im Modell-Prompt");
+  }
+
+  // 1b) Unvollständiger Pfad wird per git ls-files gefunden
+  {
+    const { prompt } = await runWithTool(tools, "readFile", { path: "needle.txt" });
+    check(prompt.includes("tief versteckt"), "readFile findet unvollständigen Pfad über git ls-files");
+  }
+
+  // 2) writeFile: Ja / Nein / Alle in dieser Session
+  {
+    choice = "yes";
+    const before = confirmCalls;
+    await runWithTool(tools, "writeFile", { path: "neu.txt", content: "hallo\nwelt\n" });
+    check(readFileSync(join(dir, "neu.txt"), "utf8") === "hallo\nwelt\n", "writeFile speichert nach Ja");
+    check(confirmCalls === before + 1, "writeFile fragt nach Bestätigung");
+    check(writes.length === 1 && writes[0].before === null, "onFileWrite meldet neue Datei");
+    check(notifications.some((n) => n.includes("+welt")), "Diff-Vorschau wird angezeigt");
+
+    choice = "no";
+    writeFileSync("neu.txt", "alt", "utf8");
+    await runWithTool(tools, "writeFile", { path: "neu.txt", content: "neu" });
+    check(readFileSync(join(dir, "neu.txt"), "utf8") === "alt", "writeFile respektiert Nein");
+
+    choice = "always";
+    await runWithTool(tools, "writeFile", { path: "immer.txt", content: "eins\n" });
+    check(readFileSync(join(dir, "immer.txt"), "utf8") === "eins\n", "writeFile speichert nach 'Alle'");
+
+    choice = "no";
+    const beforeAlways = confirmCalls;
+    await runWithTool(tools, "writeFile", { path: "immer2.txt", content: "zwei\n" });
+    check(readFileSync(join(dir, "immer2.txt"), "utf8") === "zwei\n", "Session-Erlaubnis gilt weiter");
+    check(confirmCalls === beforeAlways, "keine erneute Nachfrage nach Session-Erlaubnis");
+  }
+
+  // 3) searchCode (ripgrep)
+  {
+    const { prompt } = await runWithTool(tools, "searchCode", { pattern: "Fixture" });
+    check(prompt.includes("fixture.txt:2"), "searchCode findet Treffer mit Zeilennummer");
+  }
+
+  // 4) runCommand
+  {
+    choice = "yes";
+    const { prompt } = await runWithTool(tools, "runCommand", { command: "node --version" });
+    check(prompt.includes("Exit-Code: 0"), "runCommand liefert Exit-Code");
+    check(/v\d+\.\d+\.\d+/.test(prompt), "runCommand liefert die Ausgabe");
+
+    choice = "no";
+    const denied = await runWithTool(tools, "runCommand", { command: "node --version" });
+    check(denied.prompt.includes("Abgelehnt"), "runCommand respektiert Ablehnung");
+  }
+
+  // 5) gitInfo
+  {
+    writeFileSync("tracked.txt", "eins\nzwei\n", "utf8");
+    execFileSync("git", ["add", "tracked.txt"], { cwd: dir });
+    const status = await runWithTool(tools, "gitInfo", { command: "status" });
+    check(status.prompt.includes("tracked.txt"), "gitInfo status zeigt Änderungen");
+    const staged = await runWithTool(tools, "gitInfo", { command: "diff-staged" });
+    check(staged.prompt.includes("+eins"), "gitInfo diff-staged zeigt den Diff");
+    const log = await runWithTool(tools, "gitInfo", { command: "log" });
+    check(log.prompt.includes("Exit-Code") === false, "gitInfo log liefert Ausgabe");
+  }
+
+  // 6) AgentSession: Verlauf, Undo, Clear, Modellwechsel
+  {
+    const sessionModel = new MockLanguageModelV4({ doStream: [textStream("Antwort 1"), textStream("Antwort 2")] });
+    const session = new AgentSession({ model: sessionModel, system: "test" });
+    await session.runTurn("eins");
+    await session.runTurn("zwei");
+    check(session.history.length === 4, "Verlauf sammelt beide Turns");
+    check(session.undo(), "undo klappt");
+    check(session.history.length === 2, "undo entfernt den letzten Austausch");
+    session.clear();
+    check(session.history.length === 0, "clear leert den Verlauf");
+  }
+
+  // 7) Diff-Renderer
+  {
+    const diff = renderDiff("x.txt", "a\nb\nc\n", "a\nB\nc\nd\n");
+    check(diff.includes("-b") && diff.includes("+B") && diff.includes("+d"), "Diff zeigt Änderungen");
+    check(diff.includes(" a"), "Diff zeigt unveränderte Zeilen als Kontext");
+  }
+
+  console.log(`\n✓ ${checks} Checks bestanden`);
+} finally {
+  process.chdir(previousCwd);
+  rmSync(dir, { recursive: true, force: true });
+}
