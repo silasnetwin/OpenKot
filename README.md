@@ -1,17 +1,8 @@
 <p align="center">
-  <img src="assets/banner.png" alt="openKumpel – openKumpel" width="100%" />
+  <img src="assets/banner.png" alt="openKumpel – ck im Terminal" width="100%" />
 </p>
 
 <p align="center"><sub>openKumpel · ck</sub></p>
-
-```text
-                         _  __                          _
-   ___  _ __   ___ _ __ | |/ /   _ _ __ ___  _ __   ___| |
-  / _ \| '_ \ / _ \ '_ \| ' / | | | '_ ` _ \| '_ \ / _ \ |
- | (_) | |_) |  __/ | | | . \ |_| | | | | | | |_) |  __/ |
-  \___/| .__/ \___|_| |_|_|\_\__,_|_| |_| |_| .__/ \___|_|
-       |_|                                  |_|
-```
 
 <h1 align="center">openKumpel</h1>
 
