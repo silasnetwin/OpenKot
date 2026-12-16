@@ -19,8 +19,8 @@
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "test": "tsx test/agent.test.ts",
-    "icon": "node tools/make-ico.mjs",
-    "test:render": "tsx test/render-smoke.ts"
+    "test:render": "tsx test/render-smoke.ts",
+    "assets": "node tools/make-assets.mjs"
   },
   "keywords": [
     "ai",
@@ -50,11 +50,14 @@
     "commander": "^15.1.0",
     "cross-spawn": "^8.0.0",
     "diff": "^9.0.0",
+    "figlet": "^1.13.0",
+    "gradient-string": "^3.0.0",
     "marked": "^18.4.2",
     "marked-terminal": "^8.0.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/figlet": "^1.7.0",
     "@types/node": "^26.6.12",
     "png-to-ico": "^3.0.2",
     "sharp": "^0.35.6",

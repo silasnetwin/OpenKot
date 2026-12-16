@@ -8,6 +8,7 @@ import { registerCommitCommand } from "./commands/commit.js";
 import { registerConfigCommand } from "./commands/config.js";
 import { registerInstallIconCommand } from "./commands/installIcon.js";
 import { registerWasMachtCommand } from "./commands/wasMacht.js";
+import { openKumpelBanner } from "./lib/banner.js";
 import { fail, hint } from "./lib/ui.js";
 import { runChatOnce, startTui } from "./tui/app.js";
 
@@ -22,7 +23,8 @@ program
     "CodeKumpel – dein interaktiver AI-Agent im Terminal: chatten, Code prüfen, committen, aufräumen (ck ohne Argumente startet die TUI)",
   )
   .version(pkg.version, "-v, --version", "Version anzeigen")
-  .helpOption("-h, --help", "Hilfe anzeigen");
+  .helpOption("-h, --help", "Hilfe anzeigen")
+  .addHelpText("before", () => `\n${openKumpelBanner()}\n`);
 
 registerCheckCommand(program);
 registerCommitCommand(program);

@@ -161,7 +161,7 @@ export function createStreamRenderer(): Renderer {
           const icon = TOOL_ICONS[event.name] ?? "⏺";
           const label = TOOL_LABELS[event.name] ?? event.name;
           const summary = summarizeToolInput(event.name, event.input);
-          write(`${brand.green(icon)} ${bold(label)}${summary ? ` ${hint(summary)}` : ""}\n`);
+          write(`${brand.violet(icon)} ${bold(label)}${summary ? ` ${hint(summary)}` : ""}\n`);
           break;
         }
         case "tool-end":

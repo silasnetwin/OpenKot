@@ -17,22 +17,14 @@ import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
 import { confirmTool } from "../lib/prompt.js";
-import { bold, brand, gradient, hint } from "../lib/ui.js";
+import { openKumpelBanner } from "../lib/banner.js";
+import { bold, brand, hint } from "../lib/ui.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createStreamRenderer } from "./render.js";
 
-const CK_ASCII = [
-  " ██████╗██╗  ██╗",
-  "██╔════╝██║ ██╔╝",
-  "██║     █████╔╝ ",
-  "██║     ██╔═██╗ ",
-  "╚██████╗██║  ██╗",
-  " ╚═════╝╚═╝  ╚═╝",
-];
-
 export function printBanner(): void {
-  console.log(gradient(CK_ASCII).join("\n"));
-  console.log(`  ${bold("CodeKumpel")} ${hint("· dein ck im Terminal · openKumpel")}\n`);
+  console.log(openKumpelBanner());
+  console.log(`  ${bold("openKumpel")} ${hint("· ck – CodeKumpel im Terminal")}\n`);
 }
 
 function errorMessage(error: unknown): string {
@@ -118,7 +110,7 @@ export async function startTui(): Promise<void> {
   });
 
   printBanner();
-  log.info(`Modell: ${brand.cyan(describeModel(config))}  ·  ${hint(cwd)}`);
+  log.info(`Modell: ${brand.violet(describeModel(config))}  ·  ${hint(cwd)}`);
   log.info("Einfach lostippen · /help zeigt Befehle · /exit zum Beenden");
 
   const chatTurn = async (value: string): Promise<void> => {

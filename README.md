@@ -1,5 +1,10 @@
 <p align="center">
-  ```text
+  <img src="assets/banner.png" alt="openKumpel – CodeKumpel" width="100%" />
+</p>
+
+<p align="center"><sub>openKumpel · ck</sub></p>
+
+```text
                          _  __                          _
    ___  _ __   ___ _ __ | |/ /   _ _ __ ___  _ __   ___| |
   / _ \| '_ \ / _ \ '_ \| ' / | | | '_ ` _ \| '_ \ / _ \ |
@@ -7,7 +12,6 @@
   \___/| .__/ \___|_| |_|_|\_\__,_|_| |_| |_| .__/ \___|_|
        |_|                                  |_|
 ```
-</p>
 
 <h1 align="center">openKumpel</h1>
 
@@ -17,17 +21,17 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/"><img alt="Node.js" src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=nodedotjs&logoColor=white" /></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-8b5cf6.svg" /></a>
-  <a href="https://ai-sdk.dev"><img alt="AI SDK" src="https://img.shields.io/badge/AI%20SDK-v7-00d9ff" /></a>
-  <a href="#provider"><img alt="Provider" src="https://img.shields.io/badge/provider-ollama%20%7C%20openai%20%7C%20anthropic%20%7C%20google-00e0a0" /></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-4d8dff" />
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-F15BB5.svg" /></a>
+  <a href="https://ai-sdk.dev"><img alt="AI SDK" src="https://img.shields.io/badge/AI%20SDK-v7-9B5DE5" /></a>
+  <a href="#provider"><img alt="Provider" src="https://img.shields.io/badge/provider-ollama%20%7C%20openai%20%7C%20anthropic%20%7C%20google-C75CD0" /></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-7C4DB8" />
 </p>
 
 ---
 
 **openKumpel** ist eine eigenständige, interaktive AI-Agent-CLI: `ck` unterhält sich mit dir, liest und schreibt Dateien, durchsucht dein Repo, schaut sich Git-Änderungen an und führt Befehle aus – alles lokal in deinem Terminal, mit deinem Provider (Cloud oder Ollama daheim). Kein Runtime-Zoo, keine versteckten Dienste: ein ReAct-Loop, fünf ehrliche Werkzeuge und eine TUI, die nicht flackert.
 
-> **codeKumpel · openKumpel** – absichtlich klein geschrieben: `c` und `o`. Das Kommando bleibt kurz: **`ck`**.
+> **openKumpel · codeKumpel** – absichtlich klein geschrieben: `o` und `c`. Das Kommando bleibt kurz: **`ck`**.
 
 ## Features
 
@@ -37,7 +41,7 @@
 - **Vier Provider, eine Config** – `ollama`, `openai`, `anthropic`, `google`. Umschalten per `ck config`, Env-Variablen oder `/model` mitten im Chat.
 - **Projektkontext** – `AGENTS.md` oder `.kumpelrules` werden automatisch in den System-Prompt geladen.
 - **Schnell-Modus** – `ck check`, `ck commit`, `ck clean`, `ck was-macht` nutzen dieselbe Engine als Einmal-Befehle.
-- **Brand-Identity** – Grün→Cyan→Violett aus dem Logo, dazu `ck install-icon` für Windows Terminal.
+- **Brand-Identity** – Violett→Pink (`#9B5DE5 → #F15BB5`) aus dem Logo, dazu `ck install-icon` für Windows Terminal.
 
 ## Installation
 
@@ -138,10 +142,10 @@ src/
     diff.ts           # farbiger Unified-Diff
   commands/           # check, commit, clean, was-macht, config, install-icon
   tui/                # TUI, Streaming-Renderer, Undo-Journal
-  lib/                # git-Helfer, Prompts, UI/Brand, Temp
+  lib/                # git-Helfer, Prompts, UI/Brand, Banner (FIGlet)
 assets/               # icon.png, icon.ico, banner.png
-test/                 # Self-Test mit Mock-Modell (npm test)
-tools/make-ico.mjs    # icon.png → mehrschichtiges icon.ico
+test/                 # Self-Tests mit Mock-Modell (npm test)
+tools/make-assets.mjs # ASCII-Art → Banner/Icon/ICO
 ```
 
 ## Entwicklung
@@ -150,7 +154,7 @@ tools/make-ico.mjs    # icon.png → mehrschichtiges icon.ico
 npm run dev -- check   # tsx, ohne Build
 npm run build          # tsc → dist/
 npm test               # Agent-Loop + Tools mit Mock-Modell
-npm run icon           # assets/icon.ico neu bauen
+npm run assets         # Banner, Icon und ICO neu generieren
 ```
 
 ## Lizenz
