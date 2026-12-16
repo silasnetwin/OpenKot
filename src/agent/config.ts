@@ -2,7 +2,7 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -41,7 +41,17 @@ export class ConfigError extends Error {
 }
 
 export function configDir(): string {
-  return join(homedir(), ".config", "codekumpel");
+  const dir = join(homedir(), ".config", "openkumpel");
+  const legacy = join(homedir(), ".config", "codekumpel");
+  // Einmalige Migration des alten Verzeichnisses – ohne Datenverlust.
+  if (!existsSync(dir) && existsSync(legacy)) {
+    try {
+      renameSync(legacy, dir);
+    } catch {
+      // Falls das Rename scheitert, bleibt das alte Verzeichnis einfach liegen.
+    }
+  }
+  return dir;
 }
 
 export function configPath(): string {

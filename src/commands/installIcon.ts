@@ -229,7 +229,7 @@ export async function runInstallIcon(options: { yes?: boolean } = {}): Promise<n
 export function registerInstallIconCommand(program: Command): void {
   program
     .command("install-icon")
-    .description("Kopiert das ck-Icon nach ~/.config/codekumpel und verknüpft es optional mit Windows Terminal")
+    .description("Kopiert das ck-Icon nach ~/.config/openkumpel und verknüpft es optional mit Windows Terminal")
     .option("-y, --yes", "ohne Rückfragen ins erste Windows-Terminal-Profil eintragen", false)
     .action(async (options: { yes: boolean }) => {
       process.exitCode = await runInstallIcon({ yes: options.yes });

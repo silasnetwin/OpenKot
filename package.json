@@ -1,5 +1,5 @@
 {
-  "name": "codekumpel",
+  "name": "openkumpel",
   "version": "0.2.0",
   "description": "ck – openKumpel: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
@@ -35,8 +35,7 @@
     "openai",
     "anthropic",
     "google",
-    "openkumpel",
-    "codekumpel"
+    "openkumpel"
   ],
   "license": "MIT",
   "dependencies": {

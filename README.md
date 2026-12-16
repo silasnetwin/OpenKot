@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="openKumpel – CodeKumpel" width="100%" />
+  <img src="assets/banner.png" alt="openKumpel – openKumpel" width="100%" />
 </p>
 
 <p align="center"><sub>openKumpel · ck</sub></p>
@@ -31,7 +31,7 @@
 
 **openKumpel** ist eine eigenständige, interaktive AI-Agent-CLI: `ck` unterhält sich mit dir, liest und schreibt Dateien, durchsucht dein Repo, schaut sich Git-Änderungen an und führt Befehle aus – alles lokal in deinem Terminal, mit deinem Provider (Cloud oder Ollama daheim). Kein Runtime-Zoo, keine versteckten Dienste: ein ReAct-Loop, fünf ehrliche Werkzeuge und eine TUI, die nicht flackert.
 
-> **openKumpel · codeKumpel** – absichtlich klein geschrieben: `o` und `c`. Das Kommando bleibt kurz: **`ck`**.
+> **openKumpel** – absichtlich klein geschrieben: das `o`. Das Kommando bleibt kurz: **`ck`**.
 
 ## Features
 
@@ -67,12 +67,12 @@ ck check        # oder direkt: Änderungen prüfen
 | Befehl | Was passiert |
 | --- | --- |
 | `ck` | Startet den interaktiven Chat (TUI). Piped stdin wird als eine Agent-Runde ausgeführt. |
-| `ck config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/codekumpel/config.json`. |
+| `ck config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/openkumpel/config.json`. |
 | `ck check` | Lässt den Agenten deine Änderungen prüfen (Diff-Review mit Severity-Findings). |
 | `ck commit` | Staged Diff analysieren, Conventional-Commit vorschlagen, auf Wunsch committen (`-y` ohne Rückfrage). |
 | `ck clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
 | `ck was-macht [datei]` | Erklärt eine Datei – ohne Argument per Repo-Auswahl (`git ls-files`). |
-| `ck install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.config/codekumpel` und verknüpft sie optional mit Windows Terminal. |
+| `ck install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.config/openkumpel` und verknüpft sie optional mit Windows Terminal. |
 
 ### Slash-Commands im Chat
 
@@ -98,7 +98,7 @@ ck check        # oder direkt: Änderungen prüfen
 
 ## Provider
 
-Alle Einstellungen liegen in `~/.config/codekumpel/config.json`:
+Alle Einstellungen liegen in `~/.config/openkumpel/config.json`:
 
 ```json
 {

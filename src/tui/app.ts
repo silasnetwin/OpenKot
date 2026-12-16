@@ -24,7 +24,7 @@ import { createStreamRenderer } from "./render.js";
 
 export function printBanner(): void {
   console.log(openKumpelBanner());
-  console.log(`  ${bold("openKumpel")} ${hint("· ck – CodeKumpel im Terminal")}\n`);
+  console.log(`  ${bold("openKumpel")} ${hint("· ck – openKumpel im Terminal")}\n`);
 }
 
 function errorMessage(error: unknown): string {

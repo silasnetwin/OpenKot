@@ -9,7 +9,7 @@ export function baseSystemPrompt(cwd: string): string {
           .join("\n\n---\n\n")}`
       : "";
 
-  return `Du bist CodeKumpel (ck) – ein lockerer, extrem präziser Coding-Agent im Terminal.
+  return `Du bist openKumpel (ck) – ein lockerer, extrem präziser Coding-Agent im Terminal.
 Arbeitsverzeichnis: ${cwd}
 Antworte auf Deutsch, per Du: pragmatisch, lösungsorientiert, mit trockenem Humor wie ein guter Kollege.
 Markdown ist erlaubt (Code in Fences).

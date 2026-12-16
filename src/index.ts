@@ -20,7 +20,7 @@ const program = new Command();
 program
   .name("ck")
   .description(
-    "CodeKumpel – dein interaktiver AI-Agent im Terminal: chatten, Code prüfen, committen, aufräumen (ck ohne Argumente startet die TUI)",
+    "openKumpel – dein interaktiver AI-Agent im Terminal: chatten, Code prüfen, committen, aufräumen (ck ohne Argumente startet die TUI)",
   )
   .version(pkg.version, "-v, --version", "Version anzeigen")
   .helpOption("-h, --help", "Hilfe anzeigen")

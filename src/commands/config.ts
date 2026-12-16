@@ -119,7 +119,7 @@ export async function runConfigWizard(): Promise<number> {
 export function registerConfigCommand(program: Command): void {
   program
     .command("config")
-    .description("Interaktiver Setup-Assistent für Provider, Modell und API-Key (~/.config/codekumpel/config.json)")
+    .description("Interaktiver Setup-Assistent für Provider, Modell und API-Key (~/.config/openkumpel/config.json)")
     .action(async () => {
       process.exitCode = await runConfigWizard();
     });
