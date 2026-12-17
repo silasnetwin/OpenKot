@@ -1,4 +1,4 @@
-﻿# openKot (ok) – Installation und Update für Windows
+# openKot (ok) – Installation und Update für Windows
 # Aufruf: irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex
 # Installiert nach $env:USERPROFILE\.openkot\app und macht `ok` global verfügbar.
 
