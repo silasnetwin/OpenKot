@@ -1,8 +1,9 @@
 import chalk from "chalk";
-import { apiKeyFor, type CkConfig, type ProviderName } from "../agent/config.js";
+import { apiKeyFor, OPENCODE_BASE_URL, type CkConfig, type ProviderName } from "../agent/config.js";
 import { bold, brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
+import type { OpenCodeModel } from "./opencodeImport.js";
 
 /**
  * In-App Model-Hub: lokale Ollama-Modelle (installiert + 1-Klick-Download)
@@ -25,6 +26,15 @@ export interface HubPull {
   total?: number;
 }
 
+/** OpenCode-Import-Zustand: Modelle aus der CLI, Token nur als Boolean. */
+export interface HubOpenCode {
+  status: "loading" | "ready" | "offline";
+  models: OpenCodeModel[];
+  /** Ob ein Token aus der OpenCode-Config übernommen werden kann – nie der Token selbst. */
+  tokenAvailable: boolean;
+  baseURL: string;
+}
+
 export interface HubState {
   tab: HubTab;
   index: number;
@@ -33,10 +43,22 @@ export interface HubState {
   pull: HubPull | null;
   status: string | null;
   active: { provider: ProviderName; model: string };
+  opencode: HubOpenCode;
+  /** Terminalhöhe für das Scroll-Fenster (fehlt in Tests → alles rendern). */
+  viewport?: number;
 }
 
 export function createHubState(tab: HubTab, active: { provider: ProviderName; model: string }): HubState {
-  return { tab, index: 0, installed: [], installedStatus: "loading", pull: null, status: null, active };
+  return {
+    tab,
+    index: 0,
+    installed: [],
+    installedStatus: "loading",
+    pull: null,
+    status: null,
+    active,
+    opencode: { status: "loading", models: [], tokenAvailable: false, baseURL: OPENCODE_BASE_URL },
+  };
 }
 
 // ── Kataloge ───────────────────────────────────────────────────────────
@@ -77,8 +99,8 @@ export const CLOUD_OFFERS: readonly CloudOffer[] = [
   { provider: "openrouter", model: "openai/gpt-4o-mini", label: "GPT-4o mini via OpenRouter", badge: "$0.15 / $0.60", detail: "pro 1M Tokens (in/out)" },
 ];
 
+// OpenCode steht als dynamischer 1-Klick-Import ganz oben – hier nur der Rest.
 const SECTIONS: Array<{ provider: ProviderName; title: string }> = [
-  { provider: "opencode", title: "OPENCODE FREE / ZEN" },
   { provider: "openai", title: "OPENAI" },
   { provider: "anthropic", title: "ANTHROPIC" },
   { provider: "google", title: "GOOGLE GEMINI" },
@@ -109,7 +131,7 @@ export function progressBar(percent: number, cells = 18): string {
 // ── Zeilen-Modell ────────────────────────────────────────────────────
 
 export interface HubEntry {
-  kind: "installed" | "download" | "cloud";
+  kind: "installed" | "download" | "cloud" | "opencode";
   provider: ProviderName;
   model: string;
   label: string;
@@ -177,6 +199,45 @@ export function hubRows(state: HubState, config: CkConfig): HubRow[] {
     }
     if (state.pull) rows.push({ progress: state.pull });
     return rows;
+  }
+
+  // Ganz oben: erkannte OpenCode-Modelle – Enter importiert Endpoint & Token
+  // direkt aus der OpenCode-Config und aktiviert das Modell ohne Key-Abfrage.
+  const opencode = state.opencode;
+  const opencodeRight =
+    opencode.status === "loading"
+      ? "lädt …"
+      : opencode.status === "offline"
+        ? "– CLI fehlt"
+        : opencode.tokenAvailable
+          ? "✓ Key · 1-Klick"
+          : "1-Klick";
+  rows.push({ header: "OPENCODE · 1-KLICK VERBINDEN", right: opencodeRight });
+  const detected: OpenCodeModel[] =
+    opencode.models.length > 0
+      ? opencode.models
+      : CLOUD_OFFERS.filter((offer) => offer.provider === "opencode").map((offer) => ({
+          model: offer.model,
+          label: offer.label,
+          free: true,
+        }));
+  for (const model of detected) {
+    rows.push({
+      entry: {
+        kind: "opencode",
+        provider: "opencode",
+        model: model.model,
+        label: model.label,
+        meta: model.model,
+        badge: model.free ? "FREE · über OpenCode" : "über OpenCode",
+        detail: model.free ? "0,00 € · regulär ~5–15 $/Mio. Tokens" : "Nutzung über dein OpenCode-Konto",
+        keyed: true,
+        active: state.active.provider === "opencode" && state.active.model === model.model,
+      },
+    });
+  }
+  if (opencode.status === "offline" && opencode.models.length === 0) {
+    rows.push({ note: "opencode CLI nicht gefunden – Free-Favoriten als Fallback" });
   }
 
   for (const section of SECTIONS) {
@@ -265,44 +326,66 @@ function progressLines(pull: HubPull, inner: number): string[] {
 export function renderModelHub(state: HubState, width: number, config: CkConfig): string[] {
   const boxWidth = Math.min(86, Math.max(56, width - 8));
   const inner = boxWidth - 2;
-  const rows: string[] = [];
 
   const tab = (label: string, sub: string, active: boolean): string =>
     `${active ? brand.amber("●") : chalk.gray("○")} ${active ? bold(brand.white(label)) : brand.white(label)}${chalk.gray(` · ${sub}`)}`;
-  rows.push(` ${tab("LOKAL", "Ollama", state.tab === "local")}   ${tab("CLOUD", "Free & Keys", state.tab === "cloud")}`);
-  rows.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+  const top: string[] = [
+    ` ${tab("LOKAL", "Ollama", state.tab === "local")}   ${tab("CLOUD", "Free & Keys", state.tab === "cloud")}`,
+    hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+  ];
 
   const entries = hubEntries(state, config);
   const selectedIndex = Math.min(state.index, Math.max(0, entries.length - 1));
+  const content: string[] = [];
+  let selectedStart = -1;
   let selectable = 0;
   for (const row of hubRows(state, config)) {
     if (row.header !== undefined) {
-      rows.push(headerLine(row.header, row.right, inner));
+      content.push(headerLine(row.header, row.right, inner));
       continue;
     }
     if (row.note !== undefined) {
-      rows.push(padAnsi(` ${chalk.gray(row.note)}`, inner));
+      content.push(padAnsi(` ${chalk.gray(row.note)}`, inner));
       continue;
     }
     if (row.progress) {
-      rows.push(...progressLines(row.progress, inner));
+      content.push(...progressLines(row.progress, inner));
       continue;
     }
     if (!row.entry) continue;
-    rows.push(...entryLines(row.entry, selectable === selectedIndex, inner));
+    const selected = selectable === selectedIndex;
+    if (selected) selectedStart = content.length;
+    content.push(...entryLines(row.entry, selected, inner));
     selectable++;
   }
 
+  const bottom: string[] = [];
   if (state.status) {
-    rows.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
-    rows.push(padAnsi(` ${statusStyle(state.status)}`, inner));
+    bottom.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+    bottom.push(padAnsi(` ${statusStyle(state.status)}`, inner));
   }
-  rows.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
-  rows.push(
-    padAnsi(
-      ` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · Esc schließt")}`,
-      inner,
-    ),
+  bottom.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+  bottom.push(
+    padAnsi(` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · Esc schließt")}`, inner),
   );
-  return renderBox(" MODEL-HUB ", rows, boxWidth);
+
+  // Scroll-Fenster: bei bekannter Terminalhöhe nur den Ausschnitt um die
+  // Auswahl zeigen – so bleibt der Hub auch mit vielen Modellen bedienbar.
+  let visible = content;
+  const viewport = state.viewport;
+  if (viewport !== undefined && viewport > 12) {
+    const budget = Math.max(6, viewport - 2 - top.length - bottom.length);
+    if (content.length > budget) {
+      const center = selectedStart >= 0 ? selectedStart : 0;
+      const probe = Math.max(0, Math.min(center - Math.floor(budget / 2), content.length - budget));
+      const room = Math.max(4, budget - (probe > 0 ? 1 : 0) - (probe + budget < content.length ? 1 : 0));
+      const start = Math.max(0, Math.min(center - Math.floor(room / 2), content.length - room));
+      visible = content.slice(start, start + room);
+      if (start > 0) visible.unshift(padAnsi(chalk.gray(`  ↑ ${start} weitere`), inner));
+      const end = start + room;
+      if (end < content.length) visible.push(padAnsi(chalk.gray(`  ↓ ${content.length - end} weitere`), inner));
+    }
+  }
+
+  return renderBox(" MODEL-HUB ", [...top, ...visible, ...bottom], boxWidth);
 }

@@ -23,6 +23,14 @@ import {
   progressBar,
   renderModelHub,
 } from "../src/tui/modelHub.js";
+import {
+  isFreeOpenCodeModel,
+  normalizeOpenCodeBaseURL,
+  openCodeModelEntries,
+  parseOpenCodeModelsOutput,
+  parseOpenCodeSources,
+  prettyModelName,
+} from "../src/tui/opencodeImport.js";
 import { filterPaletteActions, PALETTE_ACTIONS, renderPaletteBox } from "../src/tui/palette.js";
 import { Screen } from "../src/tui/screen.js";
 import {
@@ -322,13 +330,34 @@ function check(condition: boolean, label: string): void {
   state.tab = "cloud";
   state.index = 0;
   state.pull = null;
+  state.opencode = {
+    status: "ready",
+    models: [
+      { model: "subq-savant-1.4-free", label: "SubQ Savant 1.4", free: true },
+      { model: "big-pickle", label: "Big Pickle", free: true },
+    ],
+    tokenAvailable: true,
+    baseURL: "https://opencode.ai/zen/v1",
+  };
   const cloudText = stripAnsi(renderModelHub(state, 120, config).join("\n"));
-  check(cloudText.includes("OPENCODE FREE / ZEN"), "Cloud-Tab zeigt OpenCode");
+  check(cloudText.includes("OPENCODE · 1-KLICK VERBINDEN"), "Cloud-Tab zeigt den OpenCode-Import ganz oben");
+  check(cloudText.includes("SubQ Savant 1.4"), "Erkannte OpenCode-Modelle werden gelistet");
   check(cloudText.includes("FREE · über OpenCode"), "OpenCode-Free-Modelle tragen das FREE-Badge");
   check(cloudText.includes("regulär ~5–15 $/Mio. Tokens"), "Regulärer Preis wird transparent gezeigt");
-  check(cloudText.includes("✓ Key"), "Gesetzter Key wird als verbunden markiert");
+  check(cloudText.includes("✓ Key · 1-Klick"), "Vorhandener Token wird als verbunden markiert");
   check(cloudText.includes("OPENAI") && cloudText.includes("ANTHROPIC"), "Weitere Provider sind gelistet");
   check(CLOUD_OFFERS.some((offer) => offer.provider === "opencode"), "OpenCode ist im Cloud-Katalog");
+  check(
+    hubEntries(state, config).find((entry) => entry.kind === "opencode")?.model === "subq-savant-1.4-free",
+    "OpenCode-Einträge sind per Enter aktivierbar",
+  );
+
+  // Viewport: bei kleiner Terminalhöhe wird um die Auswahl gefenstert.
+  state.viewport = 16;
+  const windowed = renderModelHub(state, 120, config);
+  const windowedText = stripAnsi(windowed.join("\n"));
+  check(windowed.length <= 16, "Hub bleibt in der Terminalhöhe");
+  check(windowedText.includes("OPENCODE") && windowedText.includes("↓"), "Fenster zeigt Auswahl-Kontext und Mehr-Hinweis");
 }
 
 // 7f) Tab-Leiste: Rendering und Maus-Hit-Regionen teilen sich dieselbe Geometrie.
@@ -378,6 +407,55 @@ function check(condition: boolean, label: string): void {
   check(verticalTarget(multi, 2, 1) === 14, "Runter behält die Spalte");
   check(verticalTarget(multi, 27, 1) === null, "Unten am Rand → History darf übernehmen");
   check(verticalTarget(multi, 27, -1) === 14, "Hoch landet in der vorherigen Zeile");
+}
+
+// 7h) OpenCode-Import: Config-Parsing, Modell-Liste und Secrets bleiben intern.
+{
+  const sources = parseOpenCodeSources({
+    opencode: {
+      provider: {
+        opencode: { options: { apiKey: "sk-live-secret", baseURL: "https://opencode.ai" } },
+        openai: { options: { apiKey: "sk-openai" } },
+      },
+    },
+    service: { password: "service-secret" },
+    env: {},
+  });
+  check(sources.token === "sk-live-secret", "OpenCode-Provider-Key gewinnt gegen Service-Passwort");
+  check(sources.baseURL === "https://opencode.ai/zen/v1", "opencode.ai wird zum Zen-Endpoint normalisiert");
+  check(sources.providers.includes("opencode") && sources.providers.includes("openai"), "Provider-Namen werden erkannt");
+  check(sources.tokenScope === "provider.opencode.options.apiKey", "Token-Herkunft wird ohne Wert gemerkt");
+
+  const serviceOnly = parseOpenCodeSources({ service: { password: "service-secret" }, env: {} });
+  check(serviceOnly.token === "service-secret", "Service-Passwort dient als Token-Fallback");
+  const envOnly = parseOpenCodeSources({ env: { OPENCODE_API_KEY: "env-key" } });
+  check(envOnly.token === "env-key", "Env-Key wird als letzter Fallback genommen");
+  check(normalizeOpenCodeBaseURL(undefined) === "https://opencode.ai/zen/v1", "Ohne URL gilt der Zen-Default");
+  check(normalizeOpenCodeBaseURL("https://example.com/v1/") === "https://example.com/v1", "Custom-URLs werden getrimmt");
+
+  const parsed = parseOpenCodeModelsOutput(
+    "opencode/subq-savant-1.4-free\nollama/qwen3.5:9b\nopencode/subq-savant-1.4-free\nkaputt",
+  );
+  check(parsed.length === 2, "Model-Ausgabe wird geparst und dedupliziert");
+
+  const entries = openCodeModelEntries(
+    "opencode/gpt-x\nopencode/subq-savant-1.4-free\nollama/qwen2.5-coder\nopencode/big-pickle",
+  );
+  check(entries.length === 3, "Nur OpenCode-Modelle landen im Import");
+  check(entries[0].free && entries[1].free && !entries[2].free, "Free-Modelle stehen vorn");
+  check(
+    entries.some((entry) => entry.model === "subq-savant-1.4-free" && entry.label === "SubQ Savant 1.4"),
+    "SubQ Savant wird hübsch benannt",
+  );
+  check(!isFreeOpenCodeModel("gpt-x") && isFreeOpenCodeModel("big-pickle"), "Free-Erkennung kennt Suffix und Favoriten");
+  check(prettyModelName("deepseek-v4.1-flash-free") === "DeepSeek V4.1 Flash", "Modellnamen werden lesbar");
+
+  // Kein Secret im gerenderten Hub – dort kommt nur der Boolean an.
+  const secretConfig = { provider: "ollama", model: "x", providers: {} } as CkConfig;
+  const secretState = createHubState("cloud", { provider: "ollama", model: "x" });
+  secretState.opencode = { status: "ready", models: entries, tokenAvailable: true, baseURL: sources.baseURL };
+  const rendered = stripAnsi(renderModelHub(secretState, 120, secretConfig).join("\n"));
+  check(!rendered.includes("sk-live-secret") && !rendered.includes("service-secret"), "Tokens erscheinen nie im Hub");
 }
 
 // 8) /stats-Report.

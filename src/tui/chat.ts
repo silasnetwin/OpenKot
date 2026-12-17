@@ -48,6 +48,7 @@ import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTar
 import { connectProvider, testConnection } from "./connect.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
+import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { createStreamRenderer } from "./render.js";
 import { Screen } from "./screen.js";
@@ -780,16 +781,49 @@ export async function runChatTui(): Promise<void> {
     showNextConfirm();
   };
 
+  /**
+   * OpenCode-Config einlesen und `opencode models` (gecacht) abfragen.
+   * Tokens bleiben intern – der Hub zeigt nur, ob einer verfügbar ist.
+   */
+  const refreshHubOpenCode = async (force = false): Promise<void> => {
+    if (!hub) return;
+    const target = hub;
+    target.opencode.status = "loading";
+    screen.scheduleRender();
+    const sources = readOpenCodeSources();
+    target.opencode.tokenAvailable = Boolean(sources.token);
+    target.opencode.baseURL = sources.baseURL;
+    const models = await listOpenCodeModels({ force });
+    if (hub !== target) return;
+    target.opencode.models = models ?? [];
+    target.opencode.status = models === null ? "offline" : "ready";
+    screen.scheduleRender();
+  };
+
   const openHub = (tab: HubTab = "local"): void => {
     hub = createHubState(tab, { provider: config.provider, model: config.model });
-    screen.setOverlay((width) => (hub ? renderModelHub(hub, width, config) : []));
+    screen.setOverlay((width) => {
+      if (hub) hub.viewport = term.size().rows;
+      return hub ? renderModelHub(hub, width, config) : [];
+    });
     screen.renderNow();
     void refreshHubModels();
+    void refreshHubOpenCode();
   };
 
   /** Live-Test, speichern, sofort im laufenden Chat aktivieren – ohne Neustart. */
-  const activateModel = async (provider: ProviderName, model: string): Promise<void> => {
-    const nextConfig: CkConfig = { ...config, provider, model };
+  const activateModel = async (
+    provider: ProviderName,
+    model: string,
+    overrides?: Partial<CkConfig>,
+  ): Promise<void> => {
+    const nextConfig: CkConfig = {
+      ...config,
+      ...overrides,
+      provider,
+      model,
+      providers: { ...config.providers, ...(overrides?.providers ?? {}) },
+    };
     if (hub) {
       hub.status = `Teste ${provider} · ${model} …`;
       screen.scheduleRender();
@@ -814,6 +848,19 @@ export async function runChatTui(): Promise<void> {
       if (hub) hub.status = `Verbindung fehlgeschlagen: ${describeAgentError(error)}`;
     }
     screen.scheduleRender();
+  };
+
+  /** 1-Klick-Import: Endpoint & Token aus der OpenCode-Config übernehmen, testen, aktivieren. */
+  const activateOpenCodeModel = async (model: string): Promise<void> => {
+    const sources = readOpenCodeSources();
+    const settings = { ...(config.providers.opencode ?? {}) };
+    if (sources.token) settings.apiKey = sources.token;
+    settings.baseURL = sources.baseURL;
+    if (hub) {
+      hub.opencode.tokenAvailable = Boolean(sources.token);
+      hub.opencode.baseURL = sources.baseURL;
+    }
+    await activateModel("opencode", model, { providers: { opencode: settings } });
   };
 
   const startHubPull = (model: string): void => {
@@ -915,6 +962,11 @@ export async function runChatTui(): Promise<void> {
           else startHubPull(entry.model);
           return;
         }
+        if (entry.kind === "opencode") {
+          // 1-Klick: Endpoint & Token kommen aus der OpenCode-Config – keine Key-Abfrage.
+          await activateOpenCodeModel(entry.model);
+          return;
+        }
         if (entry.kind === "cloud" && !entry.keyed) {
           // Key fehlt: in den /connect-Flow springen und danach zurück in den Hub.
           closeHub();
@@ -929,6 +981,7 @@ export async function runChatTui(): Promise<void> {
         if ((key.text ?? "").toLowerCase() === "r") {
           state.installedStatus = "loading";
           void refreshHubModels();
+          void refreshHubOpenCode(true);
         }
         break;
       default:
@@ -965,7 +1018,7 @@ export async function runChatTui(): Promise<void> {
       "  /new      – neuen Tab öffnen (Projektordner wählen)",
       "  /sessions – gespeicherte Chats laden",
       "  /rename <titel> – Tab/Session umbenennen",
-      "  /models   – Model-Hub: lokale Modelle laden, Cloud-Free aktivieren",
+      "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
       "  /commands – Command-Palette (auch Ctrl+P)",
       "  /stats    – detaillierte Session-Statistik",

@@ -88,6 +88,18 @@ if (process.argv.includes("--hub") || process.argv.includes("--hub-cloud")) {
   ];
   hubState.installedStatus = "ready";
   hubState.index = cloud ? 0 : 2;
+  if (cloud) {
+    hubState.opencode = {
+      status: "ready",
+      models: [
+        { model: "subq-savant-1.4-free", label: "SubQ Savant 1.4", free: true },
+        { model: "big-pickle", label: "Big Pickle", free: true },
+        { model: "deepseek-v4.1-flash-free", label: "DeepSeek V4.1 Flash", free: true },
+      ],
+      tokenAvailable: true,
+      baseURL: "https://opencode.ai/zen/v1",
+    };
+  }
   if (!cloud) {
     hubState.pull = {
       model: "qwen3.5:9b",
