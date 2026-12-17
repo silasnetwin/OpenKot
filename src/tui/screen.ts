@@ -90,7 +90,7 @@ const EMPTY_GAP = 2;
 const EMPTY_SLOGAN = "was willst du heute koten";
 const EMPTY_META_HEIGHT = 2;
 
-export type EmptyAction = "palette" | "models" | "connect" | "mention";
+export type EmptyAction = "palette" | "models" | "connect" | "setup" | "mention";
 
 interface EmptyHint {
   key: string;
@@ -102,6 +102,7 @@ const EMPTY_HINTS: readonly EmptyHint[] = [
   { key: "Ctrl+P", label: "Befehle", action: "palette" },
   { key: "/models", label: "Modelle", action: "models" },
   { key: "/connect", label: "Provider", action: "connect" },
+  { key: "/setup", label: "Auto-Setup", action: "setup" },
   { key: "@", label: "Datei anhängen", action: "mention" },
 ];
 

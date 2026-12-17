@@ -1,0 +1,308 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { pullOllamaModel } from "../agent/ollama.js";
+import { probeOllama } from "./hardwareScan.js";
+
+/**
+ * Vollautomatische Ollama-Einrichtung: installieren (falls nötig), Dienst
+ * starten und das empfohlene Modell laden – mit Live-Events für die TUI.
+ */
+
+export interface InstallPlan {
+  command: string;
+  args: string[];
+  /** Kurze Beschreibung für die Statuszeile. */
+  note: string;
+}
+
+/** Plattform-spezifischer Installationsbefehl für Ollama. */
+export function ollamaInstallPlan(platform: NodeJS.Platform = process.platform): InstallPlan {
+  if (platform === "win32") {
+    return {
+      command: "winget",
+      args: [
+        "install",
+        "-e",
+        "--id",
+        "Ollama.Ollama",
+        "--accept-package-agreements",
+        "--accept-source-agreements",
+      ],
+      note: "winget installiert Ollama",
+    };
+  }
+  if (platform === "darwin") {
+    return { command: "brew", args: ["install", "ollama"], note: "Homebrew installiert Ollama" };
+  }
+  return {
+    command: "sh",
+    args: ["-c", "curl -fsSL https://ollama.com/install.sh | sh"],
+    note: "Offizielles Install-Skript lädt Ollama",
+  };
+}
+
+/**
+ * Findet die Ollama-Binary – nach einer frischen winget-Installation steckt sie
+ * oft noch nicht im PATH des laufenden Prozesses.
+ */
+export function resolveOllamaBinary(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const candidates: string[] = [];
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA;
+    if (localAppData) candidates.push(join(localAppData, "Programs", "Ollama", "ollama.exe"));
+    candidates.push("C:\\Program Files\\Ollama\\ollama.exe");
+    candidates.push("ollama");
+  } else if (platform === "darwin") {
+    candidates.push("/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama", "ollama");
+  } else {
+    candidates.push("/usr/local/bin/ollama", "/usr/bin/ollama", "ollama");
+  }
+  for (const candidate of candidates) {
+    if (!candidate.includes("/") && !candidate.includes("\\")) return candidate;
+    if (existsSync(candidate)) return candidate;
+  }
+  return "ollama";
+}
+
+/** Ist Ollama installiert? (Binary vorhanden und startbar) */
+export function isOllamaInstalled(binary = resolveOllamaBinary()): boolean {
+  try {
+    const result = spawnSync(binary, ["--version"], { stdio: "ignore", windowsHide: true, timeout: 2500 });
+    return result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function abortError(): Error {
+  const error = new Error("aborted");
+  error.name = "AbortError";
+  return error;
+}
+
+/** Startet einen Prozess und streamt stdout/stderr zeilenweise weiter. */
+function runStreaming(
+  command: string,
+  args: string[],
+  onLine: (line: string) => void,
+  signal?: AbortSignal,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortError());
+      return;
+    }
+    const child = spawn(command, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let buffer = "";
+    const feed = (chunk: Buffer): void => {
+      buffer += chunk.toString("utf8");
+      let index: number;
+      while ((index = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, index).replace(/\r$/, "").trim();
+        buffer = buffer.slice(index + 1);
+        if (line) onLine(line);
+      }
+    };
+    child.stdout?.on("data", feed);
+    child.stderr?.on("data", feed);
+    const onAbort = (): void => {
+      child.kill();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    const cleanup = (): void => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+    child.once("error", (error) => {
+      cleanup();
+      reject(error);
+    });
+    child.once("close", (code) => {
+      cleanup();
+      if (buffer.trim()) onLine(buffer.trim());
+      if (signal?.aborted) reject(abortError());
+      else resolve(code ?? 1);
+    });
+  });
+}
+
+/** Installiert Ollama über die Plattform-Paketverwaltung und streamt den Fortschritt. */
+export async function installOllama(
+  onLine: (line: string) => void,
+  signal?: AbortSignal,
+  platform: NodeJS.Platform = process.platform,
+): Promise<void> {
+  if (isOllamaInstalled()) return;
+  const plan = ollamaInstallPlan(platform);
+  onLine(plan.note);
+  const code = await runStreaming(plan.command, plan.args, onLine, signal);
+  if (code !== 0) {
+    throw new Error(
+      `${plan.command} ist mit Code ${code} rausgegangen. Installiere Ollama manuell von https://ollama.com/download und starte /setup erneut.`,
+    );
+  }
+}
+
+/** Wartet, bis der Ollama-Port antwortet (nach Installation/Start großzügig). */
+export async function waitForOllama(
+  baseURL: string,
+  timeoutMs = 30_000,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (signal?.aborted) throw abortError();
+    const probe = await probeOllama(baseURL, 500);
+    if (probe.running) return true;
+    await new Promise((resolve) => setTimeout(resolve, 350));
+  }
+  return false;
+}
+
+/** Startet `ollama serve` detached (falls nicht schon erreichbar) und wartet auf den Port. */
+export async function startOllamaServer(
+  baseURL: string,
+  signal?: AbortSignal,
+  timeoutMs = 30_000,
+): Promise<boolean> {
+  if ((await probeOllama(baseURL, 500)).running) return false;
+  const binary = resolveOllamaBinary();
+  try {
+    const child = spawn(binary, ["serve"], { detached: true, stdio: "ignore", windowsHide: true });
+    child.once("error", () => {
+      // Fehlt die Binary, scheitert das Warten unten mit einer klaren Meldung.
+    });
+    child.unref();
+  } catch {
+    // Warten entscheidet, ob es trotzdem klappt.
+  }
+  const ready = await waitForOllama(baseURL, timeoutMs, signal);
+  if (!ready) {
+    throw new Error(
+      "Ollama antwortet nicht auf Port 11434. Starte es manuell mit `ollama serve` und versuche es erneut.",
+    );
+  }
+  return true;
+}
+
+export interface PullSnapshot {
+  status: string;
+  percent: number;
+  completed: number;
+  total: number;
+  /** Gemessene Downloadrate in Bytes/Sekunde (geglättet). */
+  speed: number;
+  /** Geschätzte Restzeit in Sekunden (null, solange unklar). */
+  etaSeconds: number | null;
+}
+
+export type AutoSetupStepKind = "install" | "start" | "pull" | "done";
+
+export interface AutoSetupStep {
+  kind: AutoSetupStepKind;
+  /** 1-basiert für „Schritt 2/4“. */
+  index: number;
+  total: number;
+  message: string;
+}
+
+export interface AutoSetupOptions {
+  model: string;
+  baseURL: string;
+  signal?: AbortSignal;
+  onStep?: (step: AutoSetupStep) => void;
+  onPull?: (snapshot: PullSnapshot) => void;
+  onLine?: (line: string) => void;
+}
+
+export interface AutoSetupResult {
+  model: string;
+  baseURL: string;
+  installedOllama: boolean;
+  startedServer: boolean;
+}
+
+/** Grober Platz-Check vor dem Download (10 % Puffer für Ollama-Layer). */
+export function hasEnoughDiskSpace(freeBytes: number, modelSizeGB: number): boolean {
+  if (!Number.isFinite(freeBytes) || freeBytes <= 0) return true; // unbekannt: nicht blockieren
+  return freeBytes >= modelSizeGB * 1024 ** 3 * 1.1;
+}
+
+/**
+ * Der komplette 1-Klick-Weg: installieren → starten → Modell pullen.
+ * Meldet jeden Schritt und den aggregierten Pull-Fortschritt über Callbacks.
+ */
+export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetupResult> {
+  const { model, baseURL, signal, onStep, onPull, onLine } = options;
+  const wasInstalled = isOllamaInstalled();
+  const total = wasInstalled ? 3 : 4;
+  let index = 1;
+
+  if (!wasInstalled) {
+    onStep?.({ kind: "install", index: index++, total, message: "Installiere Ollama …" });
+    await installOllama((line) => onLine?.(line), signal);
+  }
+
+  onStep?.({ kind: "start", index: index++, total, message: "Starte den Ollama-Dienst …" });
+  const startedServer = await startOllamaServer(baseURL, signal);
+
+  onStep?.({ kind: "pull", index: index++, total, message: `Lade ${model} …` });
+  const layers = new Map<string, { completed: number; total: number }>();
+  let smoothedSpeed = 0;
+  let lastCompleted = 0;
+  let lastAt = 0;
+
+  await pullOllamaModel(
+    baseURL,
+    model,
+    (progress) => {
+      let completed = 0;
+      let totalBytes = 0;
+      if (progress.total !== undefined && progress.completed !== undefined) {
+        layers.set(progress.digest ?? progress.status, {
+          completed: progress.completed,
+          total: progress.total,
+        });
+      }
+      for (const layer of layers.values()) {
+        completed += layer.completed;
+        totalBytes += layer.total;
+      }
+      const now = Date.now();
+      if (lastAt > 0 && completed > lastCompleted) {
+        const seconds = (now - lastAt) / 1000;
+        const instant = (completed - lastCompleted) / Math.max(0.001, seconds);
+        // Exponentiell geglättet – der Balken soll ruhig laufen, nicht springen.
+        smoothedSpeed = smoothedSpeed === 0 ? instant : smoothedSpeed * 0.65 + instant * 0.35;
+        lastCompleted = completed;
+        lastAt = now;
+      } else if (lastAt === 0) {
+        lastCompleted = completed;
+        lastAt = now;
+      }
+      const percent =
+        progress.status === "success"
+          ? 100
+          : totalBytes > 0
+            ? Math.min(100, Math.round((completed / totalBytes) * 100))
+            : 0;
+      const etaSeconds =
+        smoothedSpeed > 0 && totalBytes > completed ? Math.round((totalBytes - completed) / smoothedSpeed) : null;
+      onPull?.({
+        status: progress.status,
+        percent,
+        completed,
+        total: totalBytes,
+        speed: smoothedSpeed,
+        etaSeconds,
+      });
+    },
+    signal,
+  );
+
+  onStep?.({ kind: "done", index: total, total, message: `${model} ist bereit.` });
+  return { model, baseURL, installedOllama: !wasInstalled, startedServer };
+}

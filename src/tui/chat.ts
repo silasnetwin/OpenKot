@@ -51,7 +51,9 @@ import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
 import { executeShip, generateShipPlan } from "../commands/ship.js";
+import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
+import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
 import {
   changedFiles,
   createOrSwitchBranch,
@@ -91,7 +93,14 @@ import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./pa
 import { createStreamRenderer, highlightCode } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
-import { prepareOllama } from "./setup.js";
+import { needsFirstRunSetup, prepareOllama } from "./setup.js";
+import {
+  applyHardwareScan,
+  createSetupWizardState,
+  renderSetupWizard,
+  setupWizardKey,
+  type SetupWizardState,
+} from "./setupWizard.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
 import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
@@ -224,22 +233,31 @@ interface ChatTab {
   liveTimer: NodeJS.Timeout | null;
 }
 
+export interface ChatTuiOptions {
+  /** Setup-Assistent direkt beim Start öffnen (ok setup). */
+  openSetup?: boolean;
+}
+
 /** Interaktive Vollbild-TUI mit Sidebar, Sessions, Palette, Ghost-Text und Smart Context. */
-export async function runChatTui(): Promise<void> {
+export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let cwd = process.cwd();
   let config: CkConfig = loadConfig();
   await prepareOllama(config);
 
+  // Ohne nutzbares Modell (kein Key, kein lokales Modell) startet die TUI
+  // trotzdem – das Onboarding übernimmt dann direkt nach dem Startscreen.
+  let setupAfterStart = options.openSetup ?? false;
   let activeModel: LanguageModel;
   try {
     activeModel = resolveModel(config);
   } catch (error) {
     if (error instanceof ConfigError) {
-      console.error(fail(error.message));
-      console.error(hint("Starte `ok config`, um Provider, Modell und API-Key einzurichten."));
-      return;
+      config = { ...config, provider: "ollama", model: DEFAULT_MODELS.ollama };
+      activeModel = resolveModel(config);
+      setupAfterStart = true;
+    } else {
+      throw error;
     }
-    throw error;
   }
 
   const term = new Terminal();
@@ -273,6 +291,9 @@ export async function runChatTui(): Promise<void> {
   let lastActivationError: string | null = null;
   /** Offenes /connect-Modal (Provider + Key/Endpoint eintippen). */
   let connectState: ConnectState | null = null;
+  /** Offener Setup-Assistent (Hardware-Scan & Auto-Installer). */
+  let setupWizard: SetupWizardState | null = null;
+  let setupController: AbortController | null = null;
   /** Offene /soul-Vorschau (global + lokal, Editor-Option). */
   let soulView: SoulViewState | null = null;
   /** Offene /memory-Verwaltung (Einträge, Hinzufügen, Löschen). */
@@ -347,7 +368,9 @@ export async function runChatTui(): Promise<void> {
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
     // Erst wenn kein Overlay im Weg ist – die Bestätigung geht sonst verloren.
-    if (hub || palette || newTabPrompt !== null || keyPrompt !== null || connectState !== null || userMenu) return;
+    if (hub || palette || newTabPrompt !== null || keyPrompt !== null || connectState !== null || setupWizard !== null || userMenu) {
+      return;
+    }
     const request = confirmQueue[0];
     // Der Tab, der fragt, bekommt den Fokus – auch wenn er im Hintergrund lief.
     if (request.tab !== activeTab) switchTab(request.tab);
@@ -1248,6 +1271,160 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     screen.renderNow();
   };
 
+  // ── /setup: Hardware-Scan & Auto-Installer als In-App-Modal ────────
+  const closeSetupWizard = (): void => {
+    setupController?.abort();
+    setupController = null;
+    setupWizard = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const openSetupWizard = (): void => {
+    if (setupWizard) return;
+    setupWizard = createSetupWizardState();
+    screen.setOverlay((width) => (setupWizard ? renderSetupWizard(setupWizard, width) : []));
+    screen.renderNow();
+    void scanHardware(ollamaBaseURL(config))
+      .then((hardware) => {
+        if (!setupWizard) return;
+        applyHardwareScan(setupWizard, hardware, recommendModel(hardware));
+        screen.scheduleRender();
+      })
+      .catch((error) => {
+        if (!setupWizard) return;
+        setupWizard.phase = "choose";
+        setupWizard.error = `Scan fehlgeschlagen: ${describeAgentError(error)}`;
+        screen.scheduleRender();
+      });
+  };
+
+  /** 1-Klick: Ollama installieren, starten, Modell laden, Config speichern. */
+  const startAutoSetup = async (): Promise<void> => {
+    const wizard = setupWizard;
+    if (!wizard || !wizard.hardware || !wizard.recommendation) return;
+    if (["installing", "starting", "pulling", "saving"].includes(wizard.phase)) return;
+    if (!hasEnoughDiskSpace(wizard.hardware.freeDisk, wizard.recommendation.sizeGB)) {
+      wizard.error = `Zu wenig Speicherplatz: ${formatGB(wizard.hardware.freeDisk)} frei, ~${wizard.recommendation.sizeGB} GB nötig.`;
+      screen.renderNow();
+      return;
+    }
+    const controller = new AbortController();
+    setupController = controller;
+    wizard.error = null;
+    wizard.progress = null;
+    wizard.status = "Bereite die Einrichtung vor …";
+    wizard.phase = "installing";
+    wizard.steps = wizard.hardware.ollama.installed ? 3 : 4;
+    wizard.step = 1;
+    screen.renderNow();
+    try {
+      await runAutoSetup({
+        model: wizard.recommendation.model,
+        baseURL: ollamaBaseURL(config),
+        signal: controller.signal,
+        onStep: (step) => {
+          if (setupWizard !== wizard) return;
+          wizard.step = step.index;
+          wizard.steps = step.total;
+          wizard.status = step.message;
+          wizard.phase =
+            step.kind === "install"
+              ? "installing"
+              : step.kind === "start"
+                ? "starting"
+                : step.kind === "pull"
+                  ? "pulling"
+                  : "saving";
+          screen.scheduleRender();
+        },
+        onPull: (pull) => {
+          if (setupWizard !== wizard) return;
+          wizard.phase = "pulling";
+          wizard.progress = pull;
+          screen.scheduleRender();
+        },
+        // winget/brew-Ausgabe live in der Statuszeile des Modals zeigen.
+        onLine: (line) => {
+          if (setupWizard !== wizard) return;
+          wizard.status = line;
+          screen.scheduleRender();
+        },
+      });
+      if (setupWizard !== wizard) return;
+      const next: CkConfig = {
+        ...config,
+        provider: "ollama",
+        model: wizard.recommendation.model,
+        providers: {
+          ...config.providers,
+          ollama: { ...(config.providers.ollama ?? {}), baseURL: ollamaBaseURL(config) },
+        },
+      };
+      saveConfig(next);
+      config = next;
+      const nextModel = resolveModel(next);
+      activeModel = nextModel;
+      applyModelToTabs(nextModel, { provider: "ollama", model: next.model });
+      current.provider = next.provider;
+      current.model = next.model;
+      persist();
+      if (setupWizard !== wizard) return;
+      wizard.phase = "done";
+      wizard.step = wizard.steps;
+      wizard.status = `${wizard.recommendation.model} ist eingerichtet und aktiv.`;
+      wizard.progress = null;
+      screen.renderNow();
+      // Kurz den Erfolg zeigen, dann von selbst in den Chat gleiten.
+      setTimeout(() => {
+        if (setupWizard !== wizard || wizard.phase !== "done") return;
+        closeSetupWizard();
+        recorder.line(kot(`Alles bereit: ${wizard.recommendation?.model} ist aktiv. Viel Spaß beim Koten!`));
+        screen.renderNow();
+      }, 1200);
+    } catch (error) {
+      if (setupWizard !== wizard) return;
+      wizard.phase = "choose";
+      wizard.progress = null;
+      wizard.status = isAbortError(error)
+        ? "Abgebrochen – Enter startet neu, C nutzt Cloud-Modelle."
+        : `Fehlgeschlagen: ${describeAgentError(error)}`;
+      screen.renderNow();
+    } finally {
+      if (setupController === controller) setupController = null;
+    }
+  };
+
+  const handleSetupWizardKey = async (key: Key): Promise<void> => {
+    if (!setupWizard) return;
+    const action = setupWizardKey(setupWizard, key);
+    switch (action) {
+      case "close": {
+        const finished = setupWizard.phase === "done";
+        const model = setupWizard.recommendation?.model;
+        closeSetupWizard();
+        if (finished && model) recorder.line(kot(`Alles bereit: ${model} ist aktiv. Viel Spaß beim Koten!`));
+        screen.renderNow();
+        return;
+      }
+      case "start":
+        await startAutoSetup();
+        return;
+      case "cloud":
+        closeSetupWizard();
+        openConnectModal("opencode");
+        return;
+      case "abort":
+        setupController?.abort();
+        if (setupWizard) setupWizard.status = "Bricht ab …";
+        screen.renderNow();
+        return;
+      default:
+        return;
+    }
+  };
+
   // ── /soul: SOUL.md-Vorschau, Editor & lokale Datei ──────────────────
   const localSoulPath = (): string => join(cwd, "SOUL.md");
 
@@ -2081,6 +2258,7 @@ Bei Konflikten gilt diese Datei.
       "  /rename <titel> – Tab/Session umbenennen",
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
+      "  /setup    – Hardware-Scan & Auto-Setup (Ollama installieren, Modell laden)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
@@ -2299,6 +2477,9 @@ Bei Konflikten gilt diese Datei.
       }
       case "connect":
         openConnectModal();
+        return;
+      case "setup":
+        openSetupWizard();
         return;
       case "soul":
         openSoulView();
@@ -2955,6 +3136,9 @@ Bei Konflikten gilt diese Datei.
   updateCompletions();
   screen.renderNow();
 
+  // First-Run: ohne lokales Modell und ohne Cloud-Key direkt ins Onboarding.
+  if (setupAfterStart || (await needsFirstRunSetup(config))) openSetupWizard();
+
   // Dienste-Status im Hintergrund prüfen (Ollama, Git, Ripgrep, MCP).
   void detectServices(config, cwd)
     .then((detected) => {
@@ -3032,6 +3216,7 @@ Bei Konflikten gilt diese Datei.
       if (action === "palette") openPalette();
       else if (action === "models") openHub("cloud");
       else if (action === "connect") openConnectModal();
+      else if (action === "setup") openSetupWizard();
       else if (action === "mention") {
         setInput(`${inputValue}@`, cursor + 1);
         screen.renderNow();
@@ -3072,6 +3257,10 @@ Bei Konflikten gilt diese Datei.
       }
 
       // Overlays fangen alle Tasten.
+      if (setupWizard) {
+        await handleSetupWizardKey(key);
+        continue;
+      }
       if (userMenu) {
         // Klick irgendwo schließt das Menü, Tasten navigieren es.
         if (key.name === "mouse") closeUserMenu();

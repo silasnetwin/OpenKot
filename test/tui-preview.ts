@@ -7,6 +7,8 @@ import { createStreamRenderer } from "../src/tui/render.js";
 import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { renderPaletteBox } from "../src/tui/palette.js";
 import { Screen } from "../src/tui/screen.js";
+import { applyHardwareScan, createSetupWizardState, renderSetupWizard } from "../src/tui/setupWizard.js";
+import { recommendModel } from "../src/lib/hardwareScan.js";
 import { SessionStats } from "../src/tui/stats.js";
 import type { Terminal } from "../src/tui/term.js";
 
@@ -111,6 +113,26 @@ if (process.argv.includes("--hub") || process.argv.includes("--hub-cloud")) {
     hubState.status = "Aktiv: ollama · qwen2.5-coder:7b – kein Neustart nötig.";
   }
   screen.setOverlay((width) => renderModelHub(hubState, width, hubConfig));
+}
+
+// Mit --setup: der Setup-Assistent als Overlay (Hardware-Karte + Empfehlung).
+if (process.argv.includes("--setup")) {
+  const hardware = {
+    cpu: "AMD Ryzen 9 5900X",
+    cores: 12,
+    arch: "x64",
+    platform: "win32" as const,
+    platformLabel: "Windows",
+    totalRam: 32 * 1024 ** 3,
+    freeRam: 18 * 1024 ** 3,
+    gpu: { name: "NVIDIA GeForce RTX 4070", vramBytes: 12 * 1024 ** 3, source: "nvidia-smi" as const },
+    freeDisk: 84 * 1024 ** 3,
+    ollama: { installed: false, running: false, models: [], baseURL: "http://localhost:11434" },
+    appleSilicon: false,
+  };
+  const wizard = createSetupWizardState();
+  applyHardwareScan(wizard, hardware, recommendModel(hardware));
+  screen.setOverlay((width) => renderSetupWizard(wizard, width));
 }
 
 console.log(screen.compose().map((line) => line.trimEnd()).join("\n"));

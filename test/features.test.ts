@@ -10,7 +10,18 @@ import { AgentSession } from "../src/agent/engine.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
 import { expandAttachments } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
+import { hasEnoughDiskSpace, ollamaInstallPlan } from "../src/lib/autoSetup.js";
 import { changedFiles, createOrSwitchBranch, currentBranch, defaultBranch, workingDiff } from "../src/lib/git.js";
+import {
+  formatGB,
+  parseLspciGpus,
+  parseNvidiaSmi,
+  parseSystemProfiler,
+  parseWmiGpus,
+  pickPrimaryGpu,
+  recommendModel,
+  type HardwareInfo,
+} from "../src/lib/hardwareScan.js";
 import { stripAnsi, visibleWidth } from "../src/tui/ansi.js";
 import { pickContextItems, renderContextMenu } from "../src/tui/contextPicker.js";
 import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "../src/tui/diffView.js";
@@ -19,8 +30,9 @@ import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { Screen } from "../src/tui/screen.js";
 import { SessionStats } from "../src/tui/stats.js";
 import { renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
+import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
-import type { Terminal } from "../src/tui/term.js";
+import type { Key, Terminal } from "../src/tui/term.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -315,6 +327,106 @@ try {
     const small = new AgentSession({ model, system: "test" });
     small.restore([{ role: "user", content: "kurz" }]);
     check((await small.compact()) === null, "Kurzer Verlauf wird nicht komprimiert");
+  }
+
+  // 13) Setup-Assistent: Hardware-Empfehlung, Install-Plan und Modal.
+  {
+    const tier = (vramGB: number | null, ramGB: number): string =>
+      recommendModel({
+        vramBytes: vramGB === null ? null : vramGB * 1024 ** 3,
+        ramBytes: ramGB * 1024 ** 3,
+      }).model;
+    check(tier(4, 8) === "qwen3.5:4b", "Wenig VRAM/RAM bekommt das 4b-Modell");
+    check(tier(8, 16) === "qwen3.5:9b", "8 GB VRAM / 16 GB RAM bekommt das 9b-Modell");
+    check(tier(12, 32) === "qwen2.5-coder:14b", "12 GB VRAM / 32 GB RAM bekommt den 14b-Coder");
+    check(tier(24, 64) === "qwen2.5-coder:32b", "24 GB VRAM / 64 GB RAM bekommt den 32b-Coder");
+    check(tier(null, 32) === "qwen2.5-coder:14b", "Ohne VRAM-Angabe entscheidet der RAM");
+    check(
+      recommendModel({
+        totalRam: 32 * 1024 ** 3,
+        gpu: { name: "Apple M3 Pro", vramBytes: 32 * 1024 ** 3 },
+        appleSilicon: true,
+      }).model === "qwen2.5-coder:32b",
+      "Apple Silicon Pro nutzt Unified Memory",
+    );
+    check(
+      recommendModel({ vramBytes: 8 * 1024 ** 3, ramBytes: 16 * 1024 ** 3 }).reason.includes("VRAM"),
+      "Begründung nennt den VRAM",
+    );
+
+    const nvidia = parseNvidiaSmi("NVIDIA GeForce RTX 4070, 12282\nNVIDIA GeForce GTX 1660, 6144");
+    check(
+      nvidia?.name === "NVIDIA GeForce RTX 4070" && nvidia.vramBytes === 12282 * 1024 ** 2,
+      "nvidia-smi liefert Name und VRAM",
+    );
+    check(parseNvidiaSmi("kaputt") === null, "Unbrauchbare nvidia-smi-Ausgabe bleibt null");
+    const wmi = parseWmiGpus(
+      '[{"Name":"NVIDIA GeForce RTX 4070","AdapterRAM":4293918720},{"Name":"Microsoft Basic Display Adapter","AdapterRAM":0}]',
+    );
+    check(wmi.length === 1 && wmi[0].name.includes("4070"), "WMI filtert den Basic-Adapter");
+    const profiler = parseSystemProfiler("Chipset Model: Apple M3 Pro\nVRAM (Total): 4 GB");
+    check(
+      profiler.chipset === "Apple M3 Pro" && profiler.vramBytes === 4 * 1024 ** 3,
+      "system_profiler parst Chipset und VRAM",
+    );
+    check(
+      parseLspciGpus("01:00.0 VGA compatible controller: NVIDIA Corporation GA104 [GeForce RTX 3070]").length === 1,
+      "lspci findet die GPU",
+    );
+    check(
+      pickPrimaryGpu([
+        { name: "Intel UHD", vramBytes: null, source: "lspci" },
+        { name: "NVIDIA RTX", vramBytes: 8 * 1024 ** 3, source: "nvidia-smi" },
+      ]).name === "NVIDIA RTX",
+      "Diskrete Karte gewinnt",
+    );
+    check(formatGB(16 * 1024 ** 3) === "16 GB" && formatGB(512 * 1024 ** 2) === "512 MB", "Größen werden lesbar formatiert");
+
+    const winPlan = ollamaInstallPlan("win32");
+    check(winPlan.command === "winget" && winPlan.args.includes("Ollama.Ollama"), "Windows installiert Ollama via winget");
+    check(ollamaInstallPlan("darwin").command === "brew", "macOS nutzt brew");
+    check(ollamaInstallPlan("linux").args.join(" ").includes("install.sh"), "Linux nutzt das offizielle Skript");
+    check(hasEnoughDiskSpace(20 * 1024 ** 3, 9), "Genug Platz für den Download");
+    check(!hasEnoughDiskSpace(5 * 1024 ** 3, 9), "Zu wenig Platz wird erkannt");
+
+    const hardware: HardwareInfo = {
+      cpu: "AMD Ryzen 9 5900X",
+      cores: 12,
+      arch: "x64",
+      platform: "win32",
+      platformLabel: "Windows",
+      totalRam: 32 * 1024 ** 3,
+      freeRam: 18 * 1024 ** 3,
+      gpu: { name: "NVIDIA GeForce RTX 4070", vramBytes: 12 * 1024 ** 3, source: "nvidia-smi" },
+      freeDisk: 84 * 1024 ** 3,
+      ollama: { installed: false, running: false, models: [], baseURL: "http://localhost:11434" },
+      appleSilicon: false,
+    };
+    const wizard = createSetupWizardState();
+    check(setupWizardKey(wizard, { name: "escape" } as Key) === "close", "Esc schließt den laufenden Scan");
+    applyHardwareScan(wizard, hardware, recommendModel(hardware));
+    const wizardText = stripAnsi(renderSetupWizard(wizard, 120).join("\n"));
+    check(wizardText.includes("EINRICHTUNG · AUTO-SETUP"), "Wizard trägt den Setup-Titel");
+    check(wizardText.includes("NVIDIA GeForce RTX 4070") && wizardText.includes("32 GB"), "Wizard zeigt GPU und RAM");
+    check(wizardText.includes("qwen2.5-coder:14b") && wizardText.includes("Empfehlung"), "Wizard zeigt die Empfehlung");
+    check(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(wizardText), "Wizard bleibt emoji-frei");
+    check(setupWizardKey(wizard, { name: "char", text: "c" } as Key) === "cloud", "C wählt Cloud-Modelle");
+    check(setupWizardKey(wizard, { name: "enter" } as Key) === "start", "Enter startet das Auto-Setup");
+    wizard.phase = "pulling";
+    wizard.step = 3;
+    wizard.steps = 4;
+    wizard.progress = {
+      status: "pulling 8a2c",
+      percent: 47,
+      completed: 4.2 * 1024 ** 3,
+      total: 9 * 1024 ** 3,
+      speed: 14 * 1024 ** 2,
+      etaSeconds: 300,
+    };
+    const pulling = stripAnsi(renderSetupWizard(wizard, 120).join("\n"));
+    check(pulling.includes("47%") && pulling.includes("▰") && pulling.includes("▱"), "Pull zeigt Balken und Prozent");
+    check(pulling.includes("noch 5 Min"), "Pull zeigt die Restzeit");
+    check(setupWizardKey(wizard, { name: "escape" } as Key) === "abort", "Esc bricht den Download ab");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

@@ -8,6 +8,7 @@ import { registerCleanCommand } from "./commands/clean.js";
 import { registerCommitCommand } from "./commands/commit.js";
 import { registerConfigCommand } from "./commands/config.js";
 import { registerInstallIconCommand } from "./commands/installIcon.js";
+import { registerSetupCommand } from "./commands/setup.js";
 import { registerWasMachtCommand } from "./commands/wasMacht.js";
 import { openKotBanner } from "./lib/banner.js";
 import { fail, hint } from "./lib/ui.js";
@@ -37,6 +38,7 @@ registerCommitCommand(program);
 registerCleanCommand(program);
 registerWasMachtCommand(program);
 registerConfigCommand(program);
+registerSetupCommand(program);
 registerInstallIconCommand(program);
 
 for (const command of program.commands) {

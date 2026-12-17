@@ -39,6 +39,7 @@
 - **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
 - **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
 - **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
+- **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`, auch `Ctrl+P`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
 - **Sieben Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
@@ -91,6 +92,7 @@ ok check        # oder direkt: Änderungen prüfen
 | --- | --- |
 | `ok` | Startet den interaktiven Chat (TUI). Piped stdin wird als eine Agent-Runde ausgeführt. |
 | `ok config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/openkot/config.json`. |
+| `ok setup` | Hardware-Scan & Auto-Setup: GPU/RAM/Speicher erkennen, Ollama installieren/starten, empfohlenes Modell laden (ohne TTY nur der Scan-Bericht). |
 | `ok check` | Lässt den Agenten deine Änderungen prüfen (Diff-Review mit Severity-Findings). |
 | `ok commit` | Staged Diff analysieren, Conventional-Commit vorschlagen, auf Wunsch committen (`-y` ohne Rückfrage). |
 | `ok clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
@@ -107,6 +109,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
 | `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
+| `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` oder `Ctrl+P` |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
@@ -133,7 +136,7 @@ Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Contex
 
 Links: **Top-Bar** (Session-Titel + Git-Branch, rechts der Live-Status), der scrollbare **Chat-Verlauf** und darunter die **Eingabe-Card** (mehrzeilig, goldene Akzentlinie `┃`). Ganz unten die **Footer-Bar**: `~/pfad:branch` links, Token-Auslastung und `Ctrl+P` rechts.
 
-Der **Startscreen** (leerer Tab) zentriert Logo, Eingabe-Card (`#18181C`, max. 76 Spalten, 1 Zeile Padding oben/unten, Gold-Kante `┃`) und eine dezente Hinweiszeile (`Ctrl+P Befehle · /models Modelle · /connect Provider · @ Datei anhängen`). Im **aktiven Chat** stehen Top-Bar und eine Zeile Luft oben, User-Nachrichten erscheinen als dunkle Karten (`#18181C`) mit Gold-Kante über die volle Panelbreite, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
+Der **Startscreen** (leerer Tab) zentriert Logo, Eingabe-Card (`#18181C`, max. 76 Spalten, 1 Zeile Padding oben/unten, Gold-Kante `┃`) und eine dezente Hinweiszeile (`Ctrl+P Befehle · /models Modelle · /connect Provider · /setup Auto-Setup · @ Datei anhängen`). Im **aktiven Chat** stehen Top-Bar und eine Zeile Luft oben, User-Nachrichten erscheinen als dunkle Karten (`#18181C`) mit Gold-Kante über die volle Panelbreite, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
 
 Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter einer feinen Trennlinie `│`:
 

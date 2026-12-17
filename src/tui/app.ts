@@ -22,7 +22,7 @@ import { bold, brand, hint } from "../lib/ui.js";
 import { runChatTui } from "./chat.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createStreamRenderer } from "./render.js";
-import { pickModel, prepareOllama } from "./setup.js";
+import { needsFirstRunSetup, pickModel, prepareOllama, runClassicSetup } from "./setup.js";
 import { renderStatsReport } from "./sidebar.js";
 import { SessionStats } from "./stats.js";
 
@@ -31,16 +31,21 @@ export function printBanner(): void {
   console.log(`  ${bold("openKot")} ${hint("· ok – openKot im Terminal")}\n`);
 }
 
+export interface StartTuiOptions {
+  /** Setup-Assistent direkt öffnen (ok setup). */
+  openSetup?: boolean;
+}
+
 /** Startet die TUI – Vollbild mit Sidebar im Terminal, sonst der klassische Prompt-Flow. */
-export async function startTui(): Promise<void> {
+export async function startTui(options: StartTuiOptions = {}): Promise<void> {
   // Beim ersten Start die globale SOUL.md und MEMORY.md anlegen (idempotent).
   ensureGlobalSoul();
   ensureGlobalMemory();
   if (process.stdin.isTTY && process.stdout.isTTY) {
-    await runChatTui();
+    await runChatTui({ openSetup: options.openSetup });
     return;
   }
-  await startClassicTui();
+  await startClassicTui(options);
 }
 
 /** Ein einzelner Agent-Turn ohne TUI – für piped stdin (`echo "…" | ok`). */
@@ -73,12 +78,22 @@ export async function runChatOnce(prompt: string): Promise<number> {
 }
 
 /** Zeilenbasierter Fallback ohne Vollbild (stdout ist kein TTY). */
-async function startClassicTui(): Promise<void> {
+async function startClassicTui(options: StartTuiOptions = {}): Promise<void> {
   const cwd = process.cwd();
   let config: CkConfig = loadConfig();
+  await prepareOllama(config);
+
+  // First-Run im klassischen Modus: ohne Modell und ohne Cloud-Key direkt fragen.
+  if (options.openSetup || (process.stdin.isTTY && (await needsFirstRunSetup(config)))) {
+    const next = await runClassicSetup(config);
+    if (next) {
+      saveConfig(next);
+      config = next;
+    }
+  }
+
   let activeModel: LanguageModel;
   try {
-    await prepareOllama(config);
     activeModel = resolveModel(config);
   } catch (error) {
     if (error instanceof ConfigError) {
@@ -182,6 +197,7 @@ async function startClassicTui(): Promise<void> {
         "/check   – Änderungen prüfen lassen (Diff-Review)",
         "/commit  – Conventional Commit vorschlagen & bestätigen",
         "/model   – Provider/Modell wechseln",
+        "/setup   – Hardware-Scan & Auto-Setup (Ollama + empfohlenes Modell)",
         "/clear   – Chat-Verlauf zurücksetzen",
         "/undo    – letzten Austausch inkl. Dateiänderungen zurücknehmen",
         "/help    – diese Hilfe",
@@ -218,6 +234,24 @@ async function startClassicTui(): Promise<void> {
       case "models":
         await switchModel();
         return "continue";
+      case "setup": {
+        const next = await runClassicSetup(config);
+        if (next) {
+          try {
+            if (next.provider === "ollama") await prepareOllama(next, false);
+            const nextModel = resolveModel(next);
+            saveConfig(next);
+            config = next;
+            activeModel = nextModel;
+            session.setModel(nextModel);
+            stats.setModel({ provider: next.provider, model: next.model });
+            log.success(`Aktiv: ${describeModel(next)}`);
+          } catch (error) {
+            log.error(`Konnte das Modell nicht laden: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        return "continue";
+      }
       case "undo": {
         const writes = journal.undo();
         if (writes && writes.length > 0) {

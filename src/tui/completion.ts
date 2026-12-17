@@ -6,6 +6,7 @@ export const SLASH_COMMANDS = [
   "btw",
   "models",
   "sessions",
+  "setup",
   "rename",
   "commands",
   "connect",
