@@ -1,5 +1,5 @@
-import { isStepCount, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
-import { compressMessages, type CompressionResult } from "./compress.js";
+import { generateText, isStepCount, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import { repairJsonToolCall } from "./toolRepair.js";
@@ -201,6 +201,61 @@ export class AgentSession {
     const { messages, result } = compressMessages(this.messages, maxContextTokens);
     if (result) this.messages = messages;
     return result;
+  }
+
+  /**
+   * /compact: fasst den bisherigen Verlauf mit dem Modell zu einem dichten
+   * Kontext-Block zusammen (Entscheidungen, Dateien, offene Aufgaben bleiben)
+   * und behält die letzte Turn-Gruppe unverändert.
+   */
+  async compact(): Promise<CompressionResult | null> {
+    const before = estimateMessageTokens(this.messages);
+    if (this.messages.length < 3 || before < 1200) return null;
+
+    const transcript = this.messages
+      .map((message) => {
+        const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+        return `${message.role.toUpperCase()}: ${content}`;
+      })
+      .join("\n\n");
+    const capped =
+      transcript.length > 48_000
+        ? `${transcript.slice(0, 24_000)}\n… (Mitte gekürzt)\n${transcript.slice(-24_000)}`
+        : transcript;
+
+    const summary = await generateText({
+      model: this.options.model,
+      system:
+        "Du komprimierst einen Coding-Chat-Verlauf für ein Sprachmodell. Bewahre ALLE Fakten, Entscheidungen, Dateipfade, Fehlermeldungen, offenen Aufgaben und den aktuellen Stand. Keine Floskeln, keine Einleitung.",
+      prompt: `Fasse den folgenden Verlauf als dichten Kontext-Block zusammen (max. ~400 Wörter). Er soll den Verlauf vollständig ersetzen können:\n\n${capped}`,
+      maxOutputTokens: 1500,
+    });
+    const summaryText = summary.text.trim();
+    if (!summaryText) return null;
+
+    // Die letzte Turn-Gruppe bleibt frisch – Gruppen beginnen bei User-Nachrichten.
+    const groupStarts: number[] = [];
+    this.messages.forEach((message, index) => {
+      if (message.role === "user") groupStarts.push(index);
+    });
+    const keepFrom = groupStarts.length > 1 ? groupStarts[groupStarts.length - 1] : this.messages.length;
+    const kept = this.messages.slice(keepFrom);
+    const removed = this.messages.length - kept.length;
+    const next: ModelMessage[] = [
+      {
+        role: "user",
+        content: `[Kontext komprimiert] Zusammenfassung des bisherigen Verlaufs:\n${summaryText}`,
+      },
+      ...kept,
+    ];
+    this.messages = next;
+    this.undoStack = [];
+    return {
+      removed,
+      turns: Math.max(1, groupStarts.filter((start) => start < keepFrom).length),
+      before,
+      after: estimateMessageTokens(next),
+    };
   }
 
   /** Wechselt das Modell (z. B. via /model), ohne den Verlauf zu verlieren. */

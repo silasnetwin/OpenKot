@@ -316,7 +316,9 @@ function check(condition: boolean, label: string): void {
 {
   check(filterPaletteActions("").length === PALETTE_ACTIONS.length, "Leere Query zeigt alle Befehle");
   const filtered = filterPaletteActions("commit");
-  check(filtered.length === 1 && filtered[0].value === "commit", "Query filtert auf Commit");
+  check(filtered.some((action) => action.value === "commit"), "Query findet den Commit-Befehl");
+  check(filtered.some((action) => action.value === "pr"), "Query findet Commit, Push & PR");
+  check(filterPaletteActions("pr").some((action) => action.value === "pr"), "PR ist in der Palette");
   check(filterPaletteActions("/ne").some((action) => action.value === "new"), "Filter greift auch auf den Slash-Hint");
   check(filterPaletteActions("zzz").length === 0, "Unbekannte Query bleibt leer");
 

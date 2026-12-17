@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { homedir } from "node:os";
+import type { FileChange } from "../lib/git.js";
 import { brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox, statRow } from "./box.js";
@@ -73,6 +74,11 @@ export interface SidebarInfo {
   stats: SessionStats;
   title: string;
   services: ServiceStatus[];
+  /** Offene Änderungen im Repo (▸ ÄNDERUNGEN). */
+  changes?: FileChange[];
+  branch?: string | null;
+  /** Ziel-Branch für „feat/... → main“. */
+  baseBranch?: string | null;
 }
 
 /**
@@ -135,6 +141,42 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
     ),
   );
   lines.push(statRow("Tools", bold(brand.white(String(stats.toolCalls))), width));
+  lines.push(rule(width));
+
+  // ── Änderungen: Branch → Basis mit ±Summe, dann die Dateien
+  const changes = info.changes ?? [];
+  const added = changes.reduce((sum, change) => sum + change.added, 0);
+  const removed = changes.reduce((sum, change) => sum + change.removed, 0);
+  lines.push(sectionLabel(" ▸ ÄNDERUNGEN"));
+  if (changes.length === 0) {
+    lines.push(` ${chalk.gray("sauber – keine offenen Änderungen")}`);
+  } else {
+    const branch = info.branch ?? "repo";
+    const base = info.baseBranch ?? "main";
+    lines.push(
+      padAnsi(
+        ` ${brand.sand(truncateAnsi(branch, Math.max(8, inner - 16)))} ${chalk.gray("→")} ${chalk.gray(base)} ${chalk.green(`+${added}`)} ${brand.coral(`−${removed}`)}`,
+        width,
+      ),
+    );
+    const shown = changes.slice(0, 5);
+    for (const change of shown) {
+      const status =
+        change.status === "neu" || change.status.startsWith("?")
+          ? brand.amber("neu")
+          : brand.sand(change.status.padEnd(2).slice(0, 2));
+      const pathWidth = Math.max(6, inner - 14);
+      lines.push(
+        padAnsi(
+          ` ${status} ${brand.white(truncateAnsi(change.path, pathWidth))} ${chalk.green(`+${change.added}`)} ${brand.coral(`−${change.removed}`)}`,
+          width,
+        ),
+      );
+    }
+    if (changes.length > shown.length) {
+      lines.push(` ${chalk.gray(`+${changes.length - shown.length} weitere · /diff`)}`);
+    }
+  }
   lines.push(rule(width));
 
   // ── Dienste & MCP

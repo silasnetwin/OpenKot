@@ -1,6 +1,6 @@
 {
   "name": "openkot",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "ok – openKot: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
   "bin": {
@@ -18,7 +18,7 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsx test/agent.test.ts && tsx test/sidebar.test.ts",
+    "test": "tsx test/agent.test.ts && tsx test/sidebar.test.ts && tsx test/features.test.ts",
     "test:render": "tsx test/render-smoke.ts",
     "preview": "tsx test/tui-preview.ts",
     "assets": "node tools/make-assets.mjs"

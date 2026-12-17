@@ -1,7 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { fail } from "./ui.js";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
+const MAX_DIFF_FILE_BYTES = 200_000;
 
 function git(args: string[], cwd = process.cwd()): string {
   return execFileSync("git", args, {
@@ -94,4 +97,262 @@ export function listRepoFiles(cwd = process.cwd()): string[] {
 
 export function commitWithMessage(message: string): void {
   execFileSync("git", ["commit", "-m", message], { stdio: "inherit" });
+}
+
+// ── Änderungen, Branches & Ship ───────────────────────────────────────
+
+/** Eine Datei mit offenen Änderungen im Arbeitsbaum. */
+export interface FileChange {
+  path: string;
+  /** Kurzer Status wie M, A, D, R oder "neu" für untracked. */
+  status: string;
+  added: number;
+  removed: number;
+}
+
+function parseNumstat(output: string): Map<string, { added: number; removed: number }> {
+  const map = new Map<string, { added: number; removed: number }>();
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    const [addedRaw, removedRaw, ...pathParts] = line.split("\t");
+    const path = pathParts.join("\t").trim();
+    if (!path) continue;
+    map.set(path, {
+      added: addedRaw === "-" ? 0 : Number(addedRaw) || 0,
+      removed: removedRaw === "-" ? 0 : Number(removedRaw) || 0,
+    });
+  }
+  return map;
+}
+
+/** Alle geänderten Dateien samt ±Zeilenzahl – Basis für Sidebar und /diff. */
+export function changedFiles(cwd = process.cwd()): FileChange[] {
+  let statusOut: string;
+  try {
+    statusOut = git(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+  } catch {
+    return [];
+  }
+
+  const entries = new Map<string, { path: string; status: string; untracked: boolean }>();
+  for (const raw of statusOut.split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const code = raw.slice(0, 2);
+    let path = raw.slice(3).trim();
+    if (path.includes(" -> ")) path = path.split(" -> ").pop()!.trim();
+    if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+    entries.set(path, {
+      path,
+      status: code === "??" ? "neu" : code.trim() || "M",
+      untracked: code === "??",
+    });
+  }
+
+  let unstaged = new Map<string, { added: number; removed: number }>();
+  let staged = new Map<string, { added: number; removed: number }>();
+  try {
+    unstaged = parseNumstat(git(["-c", "core.quotepath=false", "diff", "--numstat"], cwd));
+  } catch {
+    // Kein Diff – weiter ohne Zahlen.
+  }
+  try {
+    staged = parseNumstat(git(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd));
+  } catch {
+    // Kein staged Diff – weiter ohne Zahlen.
+  }
+
+  const changes: FileChange[] = [];
+  for (const entry of entries.values()) {
+    const counts = unstaged.get(entry.path) ?? staged.get(entry.path);
+    if (counts) {
+      changes.push({ path: entry.path, status: entry.status, ...counts });
+      continue;
+    }
+    if (entry.untracked) {
+      let added = 0;
+      try {
+        const abs = resolve(cwd, entry.path);
+        if (statSync(abs).isFile() && statSync(abs).size <= MAX_DIFF_FILE_BYTES) {
+          const content = readFileSync(abs, "utf8");
+          added = content ? content.replace(/\r?\n$/, "").split(/\r?\n/).length : 0;
+        }
+      } catch {
+        // Nicht lesbar – 0 Zeilen anzeigen.
+      }
+      changes.push({ path: entry.path, status: entry.status, added, removed: 0 });
+      continue;
+    }
+    changes.push({ path: entry.path, status: entry.status, added: 0, removed: 0 });
+  }
+  return changes.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** Untracked Dateien als echten Unified-Diff – für /diff und @diff. */
+function untrackedDiff(cwd: string): string {
+  let files: string[] = [];
+  try {
+    files = git(["ls-files", "--others", "--exclude-standard"], cwd)
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .slice(0, 24);
+  } catch {
+    return "";
+  }
+  const blocks: string[] = [];
+  for (const file of files) {
+    try {
+      const abs = resolve(cwd, file);
+      const stat = statSync(abs);
+      if (!stat.isFile() || stat.size > MAX_DIFF_FILE_BYTES) continue;
+      const content = readFileSync(abs, "utf8");
+      if (content.slice(0, 4096).includes("\0")) continue;
+      const lines = content.split(/\r?\n/);
+      if (lines.at(-1) === "") lines.pop();
+      blocks.push(
+        `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${lines
+          .map((line) => `+${line}`)
+          .join("\n")}`,
+      );
+    } catch {
+      // Datei zwischen Scan und Lesen verschwunden – überspringen.
+    }
+  }
+  return blocks.join("\n");
+}
+
+/** Kompletter Arbeitsstand-Diff (unstaged + staged + untracked), gekappt. */
+export function workingDiff(cwd = process.cwd(), maxChars = 120_000): string {
+  const parts: string[] = [];
+  try {
+    parts.push(git(["-c", "core.quotepath=false", "diff"], cwd));
+  } catch {
+    // Kein Diff – weiter.
+  }
+  try {
+    parts.push(git(["-c", "core.quotepath=false", "diff", "--staged"], cwd));
+  } catch {
+    // Kein staged Diff – weiter.
+  }
+  parts.push(untrackedDiff(cwd));
+  const joined = parts.filter((part) => part.trim()).join("\n");
+  return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n… (Diff gekürzt)` : joined;
+}
+
+/** Die letzten Commits kompakt: Hash, Datum, Betreff. */
+export function recentCommits(cwd = process.cwd(), count = 10): string {
+  try {
+    return git(["log", `-n`, String(count), "--pretty=format:%h %ad %s", "--date=short"], cwd).trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Projektstruktur als Baum aus den Repo-Dateien (gekappt). */
+export function projectTree(cwd = process.cwd(), maxEntries = 250): string {
+  const files = listRepoFiles(cwd);
+  if (files.length === 0) return "";
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const file of [...files].sort()) {
+    const parts = file.replace(/\\/g, "/").split("/");
+    for (let depth = 0; depth < parts.length; depth++) {
+      const key = parts.slice(0, depth + 1).join("/");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      lines.push(`${"  ".repeat(depth)}${parts[depth]}${depth < parts.length - 1 ? "/" : ""}`);
+      if (lines.length >= maxEntries) return `${lines.join("\n")}\n… (gekürzt)`;
+    }
+  }
+  return lines.join("\n");
+}
+
+/** Der Standard-Branch des Repos (origin/HEAD, sonst main/master). */
+export function defaultBranch(cwd = process.cwd()): string | null {
+  try {
+    const ref = git(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd).trim();
+    const name = ref.split("/").pop();
+    if (name) return name;
+  } catch {
+    // Kein origin/HEAD – lokal weiterschauen.
+  }
+  for (const candidate of ["main", "master"]) {
+    try {
+      git(["rev-parse", "--verify", "--quiet", candidate], cwd);
+      return candidate;
+    } catch {
+      // Branch existiert nicht – nächster Kandidat.
+    }
+  }
+  return null;
+}
+
+/** Legt einen Branch an oder wechselt auf ihn (Thread-Branches pro Tab). */
+export function createOrSwitchBranch(name: string, cwd = process.cwd()): { ok: boolean; message: string } {
+  const clean = name.trim().replace(/^refs\/heads\//, "");
+  if (!clean) return { ok: false, message: "Branch-Name fehlt." };
+  if (!isInsideGitRepo(cwd)) return { ok: false, message: "Kein Git-Repo in diesem Ordner." };
+  try {
+    const exists = git(["branch", "--list", clean], cwd).trim().length > 0;
+    if (exists) {
+      git(["checkout", clean], cwd);
+      return { ok: true, message: `Gewechselt zu ${clean}.` };
+    }
+    git(["checkout", "-b", clean], cwd);
+    return { ok: true, message: `Branch ${clean} angelegt & ausgecheckt.` };
+  } catch (error) {
+    const text = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    return { ok: false, message: `Branch-Wechsel fehlgeschlagen: ${text}` };
+  }
+}
+
+/** Ergebnis eines externen Kommandos – Fehlertexte inklusive stderr. */
+export interface CommandOutcome {
+  ok: boolean;
+  output: string;
+}
+
+function outcomeFromError(error: unknown): CommandOutcome {
+  if (error && typeof error === "object") {
+    const withStreams = error as { stderr?: Buffer | string; stdout?: Buffer | string; message?: string };
+    const stderr = withStreams.stderr ? String(withStreams.stderr).trim() : "";
+    const stdout = withStreams.stdout ? String(withStreams.stdout).trim() : "";
+    return { ok: false, output: stderr || stdout || withStreams.message || "Kommando fehlgeschlagen" };
+  }
+  return { ok: false, output: String(error) };
+}
+
+/** Führt ein schreibendes Git-Kommando aus und fängt Fehler ein. */
+export function runGit(args: string[], cwd = process.cwd()): CommandOutcome {
+  try {
+    const output = git(args, cwd).trim();
+    return { ok: true, output: output || args.join(" ") };
+  } catch (error) {
+    return outcomeFromError(error);
+  }
+}
+
+/** Ist die GitHub-CLI installiert? */
+export function ghAvailable(): boolean {
+  try {
+    execFileSync("gh", ["--version"], { stdio: "ignore", windowsHide: true, timeout: 4000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Führt ein gh-Kommando aus (z. B. gh pr create) und fängt Fehler ein. */
+export function runGh(args: string[], cwd = process.cwd()): CommandOutcome {
+  try {
+    const output = execFileSync("gh", args, {
+      cwd,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+      maxBuffer: 16 * 1024 * 1024,
+    }).trim();
+    return { ok: true, output: output || args.join(" ") };
+  } catch (error) {
+    return outcomeFromError(error);
+  }
 }

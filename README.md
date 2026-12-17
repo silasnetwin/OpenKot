@@ -113,6 +113,13 @@ ok check        # oder direkt: Änderungen prüfen
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
 | `/check` | Diff-Review starten |
 | `/commit` | Commit-Message generieren & bestätigen |
+| `/pr` / `/ship` | Commit, Push & GitHub-PR: Thread + Diff analysieren, Vorschau-Karte, dann ausführen (ohne `gh` landet der PR-Text in der Zwischenablage) |
+| `/diff` | Farbiger Unified-Diff aller Änderungen als schwebendes Overlay (scrollbar, `[r]` lädt neu) |
+| `/branch <name>` | Thread-Branch: eigenen Git-Branch für den Tab anlegen oder wechseln |
+| `/compact` | Langen Verlauf zu einem dichten Kontext-Block zusammenfassen (letzte Turn-Gruppe bleibt frisch) |
+| `/harnesses` | Erkannte Abo-CLIs (`opencode`, `claude`, `codex`, `muse`) als Engine wählen |
+| `/engine <name>` | Engine des Tabs direkt setzen – `/engine ok` schaltet zurück auf das eingebaute Modell |
+| `/race [name] <aufgabe>` | Zwei Agenten parallel auf dieselbe Aufgabe: aktives Modell + Harness-CLI, Ergebnisse nebeneinander |
 | `/model` | Alias für `/models` (Model-Hub) |
 | `/clear` | Chat-Verlauf zurücksetzen |
 | `/copy` | Letzten Codeblock in die Zwischenablage kopieren |
@@ -120,7 +127,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
 
-Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet Datei-Vorschläge (`Tab` vervollständigt), `Ctrl+P` öffnet die Palette, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9` und `Ctrl+Tab` wechseln, `Ctrl+←/→` springt wortweise, `Ctrl+A` wählt alles aus, `Ctrl+U` leert die Zeile, `Ctrl+C` bricht einen laufenden Turn ab, `PageUp/PageDown` scrollt im Verlauf.
+Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Context-Dropdown (Dateien/Ordner + `@diff`, `@staged`, `@log`, `@tree`, `@memory`; `↑↓` wählt, `Tab`/`Enter` hängt an), angehängte Pills lassen sich per Klick auf `[× …]` oder `Backspace` bei leerer Eingabe entfernen. `Ctrl+P` öffnet die Palette, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9` und `Ctrl+Tab` wechseln, `Ctrl+←/→` springt wortweise, `Ctrl+A` wählt alles aus, `Ctrl+U` leert die Zeile, `Ctrl+C` bricht einen laufenden Turn ab, `PageUp/PageDown` scrollt im Verlauf.
 
 ## TUI-Workspace
 
@@ -134,16 +141,17 @@ Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter eine
 | --- | --- |
 | Kontext | Verbrauchte Tokens (`12.4k / 32k`), Prozent, feiner Balken `▰▰▰▱▱` mit Farbampel (Gold → Amber → Korallrot ab 85 %) |
 | Speed | Stoppuhr, tok/s live + Sparkline `▁▂▃▅▇█`, TTFT, ETA, Tool-Calls |
-| Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep` … plus MCP-Server aus `~/.config/openkot/mcp.json` |
+| Änderungen | `feat/x → main +142 −38` plus die geänderten Dateien mit `+Added / −Deleted` – live aktualisiert |
+| Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep`, erkannte Harness-CLIs (`● Claude Code`) … plus MCP-Server aus `~/.config/openkot/mcp.json` |
 
 Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames werden in **einem** String gebündelt und mit genau einem `process.stdout.write` in Synchronized-Output-Klammern (`\x1b[?2026h … \x1b[?2026l`) geschrieben – gedrosselt auf max. 60 FPS (16 ms) beim Tippen. Der OSC-Tab-Titel wird nur bei echter Titeländerung gesendet, Maus-Tracking ist strikt auf reine Klicks (1000/1006, niemals Motion-Events) beschränkt. Kein Flackern, kein Lag unter Windows Terminal, auch beim Resize.
 
 ## Sessions & Smart Context
 
 - **Sessions**: jeder Chat liegt als JSON unter `~/.config/openkot/sessions/<id>.json` (Verlauf, Transkript, Kennzahlen). `/sessions` lädt frühere Chats, `/new` startet frisch, `/rename` gibt ihnen Namen.
-- **@-Mentions**: `@AppController.cs` oder `@src/` löst per `git ls-files` auf, hängt den Dateiinhalt als `<smart-context>` an den Prompt und zeigt vorher die Token-Vorschau im Input.
+- **@-Mentions & Context-Pills**: `@AppController.cs` oder `@src/` löst per `git ls-files` auf, hängt den Dateiinhalt als `<smart-context>` an den Prompt und zeigt vorher Größe, Zeilen und Token-Vorschau im Dropdown. Zusätzlich gibt es die Pills `@diff` (Arbeitskopie), `@staged`, `@log` (letzte 10 Commits), `@tree` (Projektstruktur) und `@memory` (Langzeitgedächtnis). Angehängtes steht als entfernbare Pill über der Eingabe (`[× @AppController.cs · 1.2k tok]`).
 - **Auto-Kontext**: bei projektbezogenen Fragen werden git status, Diff bzw. Diffstat und geladene Projektregeln automatisch beigelegt – gekappt, damit das Kontextfenster lebt.
-- **Kompression**: ab 80 % Kontext-Auslastung werden die ältesten kompletten Turns zusammengefasst, Tool-Call/Ergebnis-Paare bleiben dabei zusammen.
+- **Kompression**: ab 80 % Kontext-Auslastung werden die ältesten kompletten Turns zusammengefasst, Tool-Call/Ergebnis-Paare bleiben dabei zusammen. `/compact` fasst den Verlauf auf Wunsch sofort zusammen – Entscheidungen, Dateien und offene Aufgaben bleiben erhalten.
 
 ## Tools des Agenten
 

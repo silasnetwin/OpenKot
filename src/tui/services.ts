@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { configDir, ollamaBaseURL, type CkConfig } from "../agent/config.js";
+import { detectHarnesses } from "../agent/harness.js";
 import { currentBranch, isInsideGitRepo } from "../lib/git.js";
 
 export interface ServiceStatus {
@@ -72,6 +73,10 @@ export async function detectServices(config: CkConfig, cwd = process.cwd()): Pro
 
   for (const server of readMcpServers()) {
     services.push({ name: `MCP ${server}`, ok: true, detail: "konfiguriert" });
+  }
+  // Installierte Abo-CLIs (opencode, claude, codex, muse) als Engine-Optionen.
+  for (const harness of detectHarnesses()) {
+    if (harness.installed) services.push({ name: harness.name, ok: true, detail: "CLI" });
   }
   return services;
 }

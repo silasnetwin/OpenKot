@@ -22,6 +22,7 @@ import {
 } from "../agent/config.js";
 import {
   addMemory,
+  buildSpecialContext,
   ensureGlobalMemory,
   ensureGlobalSoul,
   globalMemoryPath,
@@ -30,24 +31,36 @@ import {
   memoryEntries,
   projectMemoryPath,
   removeMemory,
+  type SpecialContextKind,
 } from "../agent/context.js";
 import { AgentSession } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
+import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
 import { listOllamaModels, pullOllamaModel } from "../agent/ollama.js";
 import {
   collectAutoContext,
   currentMention,
+  expandAttachments,
   expandMentions,
-  matchMention,
   repoFiles,
+  type ContextAttachment,
 } from "../agent/smartContext.js";
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
+import { executeShip, generateShipPlan } from "../commands/ship.js";
 import { copyToClipboard } from "../lib/clipboard.js";
-import { currentBranch } from "../lib/git.js";
+import {
+  changedFiles,
+  createOrSwitchBranch,
+  currentBranch,
+  defaultBranch,
+  isInsideGitRepo,
+  workingDiff,
+  type FileChange,
+} from "../lib/git.js";
 import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
 import {
   createSession,
@@ -60,6 +73,8 @@ import {
 import { padAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
+import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
+import { diffVisibleRows, createDiffView, renderDiffView, scrollDiffView, type DiffViewState } from "./diffView.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
 import { testConnection } from "./connect.js";
 import {
@@ -70,7 +85,7 @@ import {
   type ConnectState,
 } from "./connectModal.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
-import { createHubState, formatBytes, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
+import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
 import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { createStreamRenderer, highlightCode } from "./render.js";
@@ -78,7 +93,9 @@ import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
 import { prepareOllama } from "./setup.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
+import { createShipView, renderShipBox, type ShipViewState } from "./shipView.js";
 import { renderSoulBox, type SoulViewState } from "./soulView.js";
 import { formatDuration, formatTokens, SessionStats } from "./stats.js";
 import { Terminal, type Key } from "./term.js";
@@ -171,6 +188,11 @@ interface TurnRecord {
   answer: string;
 }
 
+/** Angehängter Kontext mit stabiler ID für die entfernbare Pill. */
+interface TabAttachment extends ContextAttachment {
+  id: number;
+}
+
 /** Ein Workspace-Tab: eigener Verlauf, cwd, Branch, Stats, Eingabe und Turn-Zustand. */
 interface ChatTab {
   /** Turns dieses Tabs (in Absende-Reihenfolge) für Bearbeiten/Löschen/Neu. */
@@ -181,6 +203,10 @@ interface ChatTab {
   autoTitle: string;
   cwd: string;
   branch: string | null;
+  /** Thread-Branch: eigener Git-Branch pro Tab (/branch). */
+  engine: HarnessId | null;
+  /** Angehängte Kontext-Pills (@datei, @diff …) für die nächste Nachricht. */
+  attachments: TabAttachment[];
   session: AgentSession;
   stats: SessionStats;
   current: SessionRecord;
@@ -266,14 +292,29 @@ export async function runChatTui(): Promise<void> {
   let cursor = 0;
   let selectionAnchor: number | null = null;
   let followUp: string | null = null;
-  /** @-Datei-Dropdown über der Eingabe (null = geschlossen). */
-  let mentionMenu: {
-    token: string;
-    index: number;
-    items: Array<{ path: string; size: number; tokens: number }>;
-  } | null = null;
-  let history: string[] = [];
-  let historyIndex = -1;
+  /** @-Context-Dropdown über der Eingabe (null = geschlossen). */
+  let mentionMenu: { token: string; index: number; items: ContextItem[] } | null = null;
+  /** Angehängte Kontext-Pills des aktiven Tabs. */
+  let attachments: TabAttachment[] = [];
+  let attachmentCounter = 0;
+  /** Erkannte Harness-CLIs (gecacht) + Engine-Auswahl-Overlay. */
+  let harnessCache: DetectedHarness[] | null = null;
+  let harnessView: HarnessViewState | null = null;
+  /** Offener Diff-Viewer (/diff). */
+  let diffView: DiffViewState | null = null;
+  /** Offene Ship-Vorschau (/pr). */
+  let shipView: ShipViewState | null = null;
+  let shipController: AbortController | null = null;
+  let raceCounter = 0;
+  const raceControllers = new Set<AbortController>();
+  /** Live-Änderungen für die Sidebar. */
+  let repoChanges: FileChange[] = [];
+  let changesBase: string | null = null;
+  /** null = noch nie berechnet (erzwingt auch bei leerem Repo ein Update). */
+  let changesKey: string | null = null;
+  let changesTimer: NodeJS.Timeout | null = null;
+  let changesInterval: NodeJS.Timeout | null = null;
+  let history: string[] = [];  let historyIndex = -1;
   let historyDraft = "";
 
   const selectionRange = (): { start: number; end: number } | null => {
@@ -357,6 +398,8 @@ export async function runChatTui(): Promise<void> {
       autoTitle: record.title,
       cwd: folder,
       branch: currentBranch(folder),
+      engine: null,
+      attachments: [],
       session: null as unknown as AgentSession,
       stats: tabStats,
       current: record,
@@ -381,7 +424,10 @@ export async function runChatTui(): Promise<void> {
         tab.recorder.line(message);
         if (tab === activeTab) screen.scheduleRender();
       },
-      onFileWrite: (path, before) => tabJournal.record({ path, before }),
+      onFileWrite: (path, before) => {
+        tabJournal.record({ path, before });
+        scheduleChangesRefresh();
+      },
     };
     tab.session = new AgentSession({
       model: activeModel,
@@ -406,6 +452,7 @@ export async function runChatTui(): Promise<void> {
     activeTab.current = current;
     activeTab.recorder = recorder;
     activeTab.turns = turns;
+    activeTab.attachments = attachments;
   };
 
   const installTab = (tab: ChatTab): void => {
@@ -427,6 +474,8 @@ export async function runChatTui(): Promise<void> {
     busy = tab.busy;
     turnState.controller = tab.controller;
     liveTimer = tab.liveTimer;
+    attachments = tab.attachments;
+    mentionMenu = null;
   };
 
   /**
@@ -493,6 +542,40 @@ export async function runChatTui(): Promise<void> {
     );
   };
 
+  // ── Live-Änderungen, Harness-Erkennung & Kontext-Pills ─────────────
+  const detectedHarnesses = (force = false): DetectedHarness[] => {
+    if (!harnessCache || force) harnessCache = detectHarnesses();
+    return harnessCache;
+  };
+
+  /** Aktualisiert ▸ ÄNDERUNGEN in der Sidebar – nur wenn sich wirklich etwas geändert hat. */
+  const refreshChanges = (): void => {
+    if (exiting || !activeTab) return;
+    const files = changedFiles(cwd);
+    changesBase ??= defaultBranch(cwd);
+    const key = files.map((file) => `${file.status}:${file.path}:${file.added}:${file.removed}`).join("|");
+    if (changesKey !== null && key === changesKey) return;
+    changesKey = key;
+    repoChanges = files;
+    screen.setChanges(files, changesBase);
+    screen.scheduleRender();
+  };
+
+  /** Kurz entprellt – Datei-Writes des Agenten dürfen die TUI nicht ausbremsen. */
+  const scheduleChangesRefresh = (): void => {
+    if (exiting || changesTimer) return;
+    changesTimer = setTimeout(() => {
+      changesTimer = null;
+      refreshChanges();
+    }, 350);
+  };
+
+  const syncContextPills = (): void => {
+    screen.setContextPills(
+      attachments.map((attachment) => ({ id: attachment.id, label: attachment.label, tokens: attachment.tokens })),
+    );
+  };
+
   const rebuildView = (): void => {
     screen = new Screen(term, stats, {
       title: current.title,
@@ -501,9 +584,11 @@ export async function runChatTui(): Promise<void> {
       sidebar: true,
     });
     screen.setServices([...services, ...contextServiceEntries()]);
+    screen.setChanges(repoChanges, changesBase);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
     replayTranscript(activeTab);
     screen.setInput(inputValue, cursor, selectionRange());
+    syncContextPills();
     updateCompletions();
     screen.setStatus(busy ? stats.status : "Bereit");
     screen.setBusy(busy);
@@ -521,7 +606,11 @@ export async function runChatTui(): Promise<void> {
     screen.dispose();
     target.branch = currentBranch(target.cwd);
     installTab(target);
+    // Branch/Änderungen gehören zum Repo des Tabs – neu berechnen.
+    changesBase = null;
+    changesKey = null;
     rebuildView();
+    refreshChanges();
   };
 
   const cycleTab = (delta: number): void => {
@@ -554,7 +643,10 @@ export async function runChatTui(): Promise<void> {
       screen.dispose();
       installTab(tabs[Math.min(index, tabs.length - 1)]);
       activeTab.branch = currentBranch(activeTab.cwd);
+      changesBase = null;
+      changesKey = null;
       rebuildView();
+      refreshChanges();
       return;
     }
     syncTabBar();
@@ -567,6 +659,7 @@ export async function runChatTui(): Promise<void> {
   installTab(firstTab);
   screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
   syncTabBar();
+  refreshChanges();
 
   // Spinner aus Tools & Commands landen im Log statt im Layout.
   setUiOutput({
@@ -626,17 +719,9 @@ export async function runChatTui(): Promise<void> {
     screen.setGhost(null);
   };
 
-  /** Kompakte @-Dateiliste: Pfad + Größe/Token-Schätzung, max. 6 Treffer. */
-  const renderMentionMenu = (): string[] => {
-    if (!mentionMenu) return [];
-    return mentionMenu.items.map((item, index) => {
-      const selected = index === mentionMenu?.index;
-      const marker = selected ? brand.amber("▸") : " ";
-      const path = selected ? bold(brand.white(item.path)) : brand.white(item.path);
-      const meta = chalk.gray(`${formatBytes(item.size)} · ~${formatTokens(item.tokens)} tok`);
-      return ` ${marker} ${path}  ${meta}`;
-    });
-  };
+  /** Kompaktes @-Dropdown: Dateien/Ordner + Spezial-Pills (@diff, @log …). */
+  const renderMentionMenu = (): string[] =>
+    mentionMenu ? renderContextMenu(mentionMenu.items, mentionMenu.index) : [];
 
   const closeMentionMenu = (): void => {
     mentionMenu = null;
@@ -651,12 +736,13 @@ export async function runChatTui(): Promise<void> {
       return;
     }
     const mention = currentMention(inputValue, cursor);
-    if (!mention || mention.token.length === 0) {
+    if (!mention) {
       screen.setInputHint(null);
       closeMentionMenu();
       return;
     }
-    const matches = matchMention(repoFiles(cwd), mention.token, 6);
+    // Schon ein nacktes @ öffnet das Dropdown – Spezial-Pills zuerst.
+    const matches = pickContextItems({ token: mention.token, files: repoFiles(cwd), cwd, limit: 8 });
     if (matches.length === 0) {
       screen.setInputHint(`@${mention.token} – keine Treffer`);
       closeMentionMenu();
@@ -667,15 +753,7 @@ export async function runChatTui(): Promise<void> {
     mentionMenu = {
       token: mention.token,
       index: Math.min(keep, matches.length - 1),
-      items: matches.map((file) => {
-        let size = 0;
-        try {
-          size = statSync(resolve(cwd, file)).size;
-        } catch {
-          // Datei zwischen Scan und Zugriff verschwunden – Größe 0 anzeigen.
-        }
-        return { path: file, size, tokens: Math.ceil(size / 4) };
-      }),
+      items: matches,
     };
     screen.setInputMenu(renderMentionMenu());
     screen.setInputHint(null);
@@ -684,6 +762,47 @@ export async function runChatTui(): Promise<void> {
   const updateCompletions = (): void => {
     updateGhost();
     updateHint();
+  };
+
+  // ── Angehängte Kontext-Pills ────────────────────────────────────────
+  const attachContext = (attachment: Omit<ContextAttachment, "id">): void => {
+    if (attachments.some((existing) => existing.kind === attachment.kind && existing.value === attachment.value)) {
+      flash(`@${attachment.value} hängt schon an`);
+      return;
+    }
+    attachments.push({ ...attachment, id: ++attachmentCounter });
+    activeTab.attachments = attachments;
+    syncContextPills();
+  };
+
+  const detachContext = (id: number): void => {
+    attachments = attachments.filter((attachment) => attachment.id !== id);
+    activeTab.attachments = attachments;
+    syncContextPills();
+    screen.renderNow();
+  };
+
+  /** Tab/Enter im @-Dropdown: Datei/Pill anhängen, Ordner öffnet weiter. */
+  const acceptContextItem = (): void => {
+    const mention = currentMention(inputValue, cursor);
+    const item = mentionMenu?.items[mentionMenu.index];
+    if (!mention || !item) return;
+    if (item.kind === "dir") {
+      const value = `${inputValue.slice(0, mention.start)}@${item.value}${inputValue.slice(mention.end)}`;
+      setInput(value, mention.start + 1 + item.value.length);
+      updateCompletions();
+      return;
+    }
+    if (item.kind === "special") {
+      const content = buildSpecialContext(item.value as SpecialContextKind, cwd);
+      attachContext({ kind: "special", value: item.value, label: `@${item.value}`, tokens: content.tokens });
+    } else {
+      attachContext({ kind: "file", value: item.value, label: `@${item.value}`, tokens: item.tokens });
+    }
+    // Das @-Token verschwindet – der Kontext lebt als Pill weiter.
+    setInput(inputValue.slice(0, mention.start) + inputValue.slice(mention.end));
+    closeMentionMenu();
+    updateCompletions();
   };
 
   // ── Statistik-Events ────────────────────────────────────────────────
@@ -827,7 +946,121 @@ export async function runChatTui(): Promise<void> {
         turnTab.followUp = nextFollowUp;
       }
       persistTab(turnTab);
+      if (turnTab === activeTab) refreshChanges();
     }
+  };
+
+  // ── Harness-Engine: Prompt an eine Abo-CLI ─────────────────────────
+  const runHarnessTurn = async (prompt: string, turn: TurnRecord, harness: DetectedHarness): Promise<void> => {
+    const turnTab = activeTab;
+    const turnRecorder = recorder;
+    const controller = new AbortController();
+    const isActive = (): boolean => turnTab === activeTab;
+
+    turnTab.busy = true;
+    busy = true;
+    turnTab.controller = controller;
+    turnState.controller = controller;
+    screen.setBusy(true);
+    screen.setGhost(null);
+    syncTabBar();
+    screen.setStatus(`Tool: ${harness.name}`);
+    const timer = setInterval(() => {
+      if (isActive()) screen.scheduleRender();
+    }, 250);
+    turnTab.liveTimer = timer;
+    liveTimer = timer;
+
+    let streamed = "";
+    try {
+      const result = await runHarness({
+        harness,
+        prompt,
+        cwd,
+        signal: controller.signal,
+        onOutput: (chunk) => {
+          streamed += chunk;
+          turn.answer += chunk;
+          turnRecorder.write(chunk);
+          if (isActive()) screen.scheduleRender();
+        },
+      });
+      if (result.code !== 0) {
+        if (!streamed.trim()) turnRecorder.line(fail(`${harness.name} ist mit Code ${result.code ?? "?"} rausgegangen.`));
+        else turnRecorder.line(hint(`· ${harness.name} · Exit-Code ${result.code}`));
+      }
+      if (!streamed.trim() && result.code === 0) turnRecorder.line(hint(`· ${harness.name} hat nichts ausgegeben.`));
+    } catch (error) {
+      turnRecorder.line(fail(`Harness-Fehler: ${error instanceof Error ? error.message : String(error)}`));
+    } finally {
+      clearInterval(timer);
+      turnTab.liveTimer = null;
+      if (liveTimer === timer) liveTimer = null;
+      turnRecorder.line("");
+      turnTab.busy = false;
+      turnTab.controller = null;
+      syncTabBar();
+      if (isActive()) {
+        busy = false;
+        turnState.controller = null;
+        screen.setStatus("Bereit");
+        screen.setBusy(false);
+        updateCompletions();
+        screen.renderNow();
+      }
+      persistTab(turnTab);
+      if (turnTab === activeTab) refreshChanges();
+    }
+  };
+
+  /** /race: aktives Modell und eine Harness-CLI parallel, Ergebnisse nebeneinander. */
+  const runRace = async (task: string, requested?: string): Promise<void> => {
+    const detected = detectedHarnesses();
+    const harness = requested
+      ? detected.find(
+          (entry) =>
+            entry.id === requested.toLowerCase() ||
+            entry.name.toLowerCase().includes(requested.toLowerCase()),
+        )
+      : detected.find((entry) => entry.installed);
+    if (!harness || !harness.installed) {
+      recorder.line(
+        hint(
+          requested
+            ? `${requested} ist nicht installiert – /harnesses zeigt, was da ist.`
+            : "Keine Harness-CLI installiert – /harnesses zeigt die Optionen.",
+        ),
+      );
+      screen.renderNow();
+      return;
+    }
+
+    const id = ++raceCounter;
+    const controller = new AbortController();
+    raceControllers.add(controller);
+    screen.writeRace(id, `openKot · ${config.model}`, harness.name, task);
+    screen.renderNow();
+
+    const auto = collectAutoContext(task, cwd);
+    const left = generateText({
+      model: activeModel,
+      system: baseSystemPrompt(cwd),
+      prompt: [task, auto.text].filter(Boolean).join("\n\n"),
+      maxOutputTokens: 900,
+      abortSignal: controller.signal,
+    })
+      .then((result) => screen.updateRace(id, "left", result.text.trim() || "(keine Antwort)", true))
+      .catch((error) =>
+        screen.updateRace(id, "left", isAbortError(error) ? "(abgebrochen)" : `Fehler: ${describeAgentError(error)}`, true),
+      );
+
+    const right = runHarness({ harness, prompt: task, cwd, signal: controller.signal })
+      .then((result) => screen.updateRace(id, "right", result.output.trim() || `(Exit ${result.code ?? "?"} ohne Ausgabe)`, true))
+      .catch((error) => screen.updateRace(id, "right", `Fehler: ${error instanceof Error ? error.message : String(error)}`, true));
+
+    await Promise.allSettled([left, right]);
+    raceControllers.delete(controller);
+    screen.scheduleRender();
   };
 
   // ── /btw: parallele, read-only Nebenfrage ───────────────────────────
@@ -904,7 +1137,11 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     session.restore(record.messages);
     journal.clear();
     followUp = null;
-    // Geladene Session: alte Turn-Anker gelten nicht mehr, neu aufbauen.
+    // Geladene Session: alte Pills und Turn-Anker gelten nicht mehr, neu aufbauen.
+    attachments = [];
+    activeTab.attachments = attachments;
+    syncContextPills();
+    closeMentionMenu();
     turns = [];
     activeTab.turns = turns;
     lastCodePayload = null;
@@ -1033,6 +1270,10 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     }
     const memories = memoryEntries(cwd);
     entries.push({ name: "Memory", ok: true, detail: `${memories.length} Einträge` });
+    if (activeTab.engine) {
+      const harness = detectedHarnesses().find((entry) => entry.id === activeTab.engine);
+      entries.push({ name: "Engine", ok: true, detail: harness?.name ?? activeTab.engine });
+    }
     return entries;
   };
 
@@ -1262,6 +1503,215 @@ Bei Konflikten gilt diese Datei.
     screen.renderNow();
   };
 
+  // ── /diff: schwebender Unified-Diff der Arbeitskopie ───────────────
+  const openDiffView = (): void => {
+    diffView = createDiffView(workingDiff(cwd), activeTab.branch ?? "Arbeitskopie");
+    screen.setOverlay((width) => (diffView ? renderDiffView(diffView, width, term.size().rows) : []));
+    screen.renderNow();
+  };
+
+  const closeDiffView = (): void => {
+    diffView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleDiffKey = (key: Key): void => {
+    if (!diffView) return;
+    const height = term.size().rows;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeDiffView();
+        return;
+      case "up":
+        scrollDiffView(diffView, -1, height);
+        break;
+      case "down":
+        scrollDiffView(diffView, 1, height);
+        break;
+      case "page-up":
+        scrollDiffView(diffView, -diffVisibleRows(diffView, height).budget, height);
+        break;
+      case "page-down":
+        scrollDiffView(diffView, diffVisibleRows(diffView, height).budget, height);
+        break;
+      case "char": {
+        if ((key.text ?? "").toLowerCase() !== "r") return;
+        const previous = diffView.scroll;
+        diffView = createDiffView(workingDiff(cwd), activeTab.branch ?? "Arbeitskopie");
+        diffView.scroll = Math.min(previous, Math.max(0, diffView.lines.length - 1));
+        break;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  // ── /harnesses: Abo-CLIs als Engine wählen ─────────────────────────
+  const openHarnessView = (): void => {
+    detectedHarnesses(true);
+    harnessView = { index: 0, status: null };
+    screen.setOverlay((width) =>
+      harnessView ? renderHarnessBox(detectedHarnesses(), activeTab.engine, harnessView, width) : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeHarnessView = (): void => {
+    harnessView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleHarnessKey = (key: Key): void => {
+    if (!harnessView) return;
+    const all = detectedHarnesses();
+    const count = all.length + 1; // openKot zuerst
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeHarnessView();
+        return;
+      case "up":
+        harnessView.index = (harnessView.index - 1 + count) % count;
+        break;
+      case "down":
+        harnessView.index = (harnessView.index + 1) % count;
+        break;
+      case "enter": {
+        if (harnessView.index === 0) {
+          activeTab.engine = null;
+          harnessView.status = "Engine: openKot (eingebaut).";
+        } else {
+          const harness = all[harnessView.index - 1];
+          if (!harness) return;
+          if (!harness.installed) {
+            harnessView.status = `${harness.name} ist nicht installiert.`;
+            break;
+          }
+          activeTab.engine = harness.id;
+          harnessView.status = `Engine: ${harness.name} – nächste Prompts laufen darüber.`;
+        }
+        refreshContextServices();
+        break;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  // ── /pr: Commit, Push & Pull Request ───────────────────────────────
+  const threadText = (): string => {
+    const lines: string[] = [];
+    for (const message of session.history.slice(-12)) {
+      const content = typeof message.content === "string" ? message.content : JSON.stringify(message.content);
+      lines.push(`${message.role}: ${content}`);
+    }
+    return lines.join("\n").slice(0, 8000);
+  };
+
+  const openShip = async (): Promise<void> => {
+    if (shipView) return;
+    if (!isInsideGitRepo(cwd)) {
+      recorder.line(hint("Kein Git-Repo – /pr braucht eins."));
+      screen.renderNow();
+      return;
+    }
+    if (changedFiles(cwd).length === 0) {
+      recorder.line(hint("Keine Änderungen – nichts zu committen."));
+      screen.renderNow();
+      return;
+    }
+    shipView = createShipView();
+    shipController = new AbortController();
+    screen.setOverlay((width) => (shipView ? renderShipBox(shipView, width, term.size().rows) : []));
+    screen.renderNow();
+    slashBusy = true;
+    try {
+      const plan = await generateShipPlan({
+        model: activeModel,
+        cwd,
+        thread: threadText(),
+        signal: shipController.signal,
+      });
+      if (!shipView) return;
+      if (plan) {
+        shipView.plan = plan;
+        shipView.phase = "preview";
+        shipView.status = null;
+      } else {
+        shipView.phase = "done";
+        shipView.status = "Konnte keinen Plan erzeugen – nochmal versuchen?";
+      }
+    } catch (error) {
+      if (shipView) {
+        shipView.phase = "done";
+        shipView.status = isAbortError(error) ? "Abgebrochen." : `Fehler: ${describeAgentError(error)}`;
+      }
+    } finally {
+      slashBusy = false;
+      shipController = null;
+      screen.renderNow();
+    }
+  };
+
+  const closeShip = (): void => {
+    shipController?.abort();
+    shipController = null;
+    shipView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleShipKey = (key: Key): void => {
+    if (!shipView) return;
+    if (shipView.phase === "generating" || shipView.phase === "running") {
+      if (key.name === "escape" || key.name === "ctrl-c") closeShip();
+      return;
+    }
+    if (key.name === "escape" || key.name === "ctrl-c") {
+      closeShip();
+      return;
+    }
+    if (key.name === "char" && (key.text ?? "").toLowerCase() === "c" && shipView.plan) {
+      const text = `# ${shipView.plan.title}\n\n${shipView.plan.body}`;
+      shipView.status = copyToClipboard(text) ? "PR-Text kopiert." : "Zwischenablage nicht erreichbar.";
+      screen.renderNow();
+      return;
+    }
+    if (key.name !== "enter") return;
+    if (shipView.phase === "done") {
+      closeShip();
+      return;
+    }
+    const plan = shipView.plan;
+    if (!plan) {
+      closeShip();
+      return;
+    }
+    shipView.phase = "running";
+    shipView.status = "Führe git commit, push & PR aus …";
+    screen.renderNow();
+    const result = executeShip(plan);
+    shipView.phase = "done";
+    shipView.result = result;
+    shipView.status = result.prUrl
+      ? `PR erstellt: ${result.prUrl}`
+      : result.copied
+        ? "gh fehlt – PR-Text liegt in der Zwischenablage."
+        : result.steps.some((step) => step.ok)
+          ? "Fertig – Details unten."
+          : "Fehlgeschlagen – Details unten.";
+    refreshChanges();
+    screen.renderNow();
+  };
+
   // ── Model-Hub (/models) ─────────────────────────────────────────────
   const refreshHubModels = async (): Promise<void> => {
     if (!hub) return;
@@ -1305,6 +1755,11 @@ Bei Konflikten gilt diese Datei.
 
   const openHub = (tab: HubTab = "local"): void => {
     hub = createHubState(tab, { provider: config.provider, model: config.model });
+    hub.harnesses = detectedHarnesses().map((harness) => ({
+      name: harness.name,
+      installed: harness.installed,
+      description: harness.description,
+    }));
     screen.setOverlay((width) => {
       if (hub) hub.viewport = term.size().rows;
       return hub ? renderModelHub(hub, width, config) : [];
@@ -1635,6 +2090,13 @@ Bei Konflikten gilt diese Datei.
       "  /sidebar  – Sidebar ein-/ausblenden",
       "  /check    – Änderungen prüfen lassen (Diff-Review)",
       "  /commit   – Conventional Commit vorschlagen & bestätigen",
+      "  /pr       – Commit, Push & GitHub-PR (Vorschau, dann ausführen) · /ship = Alias",
+      "  /diff     – farbiger Unified-Diff aller Änderungen als Overlay",
+      "  /branch <name> – Thread-Branch anlegen oder wechseln",
+      "  /compact  – langen Verlauf zu einem dichten Kontext-Block zusammenfassen",
+      "  /harnesses – installierte Abo-CLIs als Engine wählen (opencode, claude, codex, muse)",
+      "  /engine <name> – Engine des Tabs direkt setzen (/engine ok = eingebaut)",
+      "  /race [name] <aufgabe> – zwei Agenten parallel, Ergebnisse nebeneinander",
       "  /model    – Alias für /models",
       "  /clear    – aktuellen Chat-Verlauf zurücksetzen",
       "  /copy     – letzten Codeblock in die Zwischenablage kopieren",
@@ -1874,6 +2336,9 @@ Bei Konflikten gilt diese Datei.
         journal.clear();
         stats.reset();
         followUp = null;
+        attachments = [];
+        activeTab.attachments = attachments;
+        syncContextPills();
         turns = [];
         activeTab.turns = turns;
         lastCodePayload = null;
@@ -1919,6 +2384,91 @@ Bei Konflikten gilt diese Datei.
           slashBusy = false;
         }
         return;
+      case "compact": {
+        slashBusy = true;
+        recorder.line(hint("  · Komprimiere den Verlauf …"));
+        screen.renderNow();
+        try {
+          const result = await session.compact();
+          if (result) {
+            // Nach dem Umschreiben des Verlaufs sind alte Turn-Anker ungültig.
+            turns = [];
+            activeTab.turns = turns;
+            recorder.line(
+              kot(
+                `Kontext komprimiert: ${result.removed} Nachrichten (${result.turns} Turns) – ~${formatTokens(result.before)} → ~${formatTokens(result.after)} Tokens.`,
+              ),
+            );
+            persist();
+          } else {
+            recorder.line(hint("Verlauf ist noch klein genug – nichts zu komprimieren."));
+          }
+        } catch (error) {
+          recorder.line(fail(`Komprimieren fehlgeschlagen: ${describeAgentError(error)}`));
+        } finally {
+          slashBusy = false;
+        }
+        break;
+      }
+      case "branch": {
+        if (!rest) {
+          recorder.line(hint("Nutzung: /branch <name>  ·  /branch main"));
+          break;
+        }
+        const result = createOrSwitchBranch(rest, cwd);
+        if (result.ok) {
+          activeTab.branch = currentBranch(cwd);
+          screen.setBranch(activeTab.branch);
+          recorder.line(kot(result.message));
+          changesBase = null;
+          changesKey = null;
+          refreshChanges();
+        } else {
+          recorder.line(fail(result.message));
+        }
+        break;
+      }
+      case "diff":
+        openDiffView();
+        return;
+      case "pr":
+      case "ship":
+        await openShip();
+        return;
+      case "harnesses":
+        openHarnessView();
+        return;
+      case "engine": {
+        const wanted = rest.trim().toLowerCase();
+        if (!wanted || wanted === "ok" || wanted === "openkot") {
+          activeTab.engine = null;
+          recorder.line(kot("Engine: openKot (eingebaut)."));
+        } else {
+          const harness = detectedHarnesses().find(
+            (entry) => entry.id === wanted || entry.name.toLowerCase().includes(wanted),
+          );
+          if (!harness || !harness.installed) {
+            recorder.line(hint(`${rest} nicht gefunden – /harnesses zeigt installierte CLIs.`));
+          } else {
+            activeTab.engine = harness.id;
+            recorder.line(kot(`Engine: ${harness.name} – nächste Prompts laufen über die CLI.`));
+          }
+        }
+        refreshContextServices();
+        break;
+      }
+      case "race": {
+        const spec = /^([a-z]+)\s+(.+)$/i.exec(rest);
+        const known = spec
+          ? detectedHarnesses().find(
+              (entry) => entry.id === spec[1].toLowerCase() || entry.name.toLowerCase().includes(spec[1].toLowerCase()),
+            )
+          : undefined;
+        if (known && spec) void runRace(spec[2], spec[1]);
+        else if (rest) void runRace(rest);
+        else recorder.line(hint("Nutzung: /race <aufgabe>  ·  /race claude <aufgabe>"));
+        break;
+      }
       case "stats":
         recorder.lines(renderStatsReport(stats));
         break;
@@ -2005,19 +2555,32 @@ Bei Konflikten gilt diese Datei.
       syncTabBar();
     }
 
-    // Smart Context aus @mentions + automatischer Projekt-Kontext.
-    const { prompt, attachments } = expandMentions(line, cwd);
+    // Smart Context aus @mentions + angehängten Pills + automatischem Projekt-Kontext.
+    const mentioned = expandMentions(line, cwd);
+    const pinned = expandAttachments(attachments, cwd);
     const auto = collectAutoContext(line, cwd);
-    if (attachments.length > 0) {
-      recorder.line(
-        hint(`  ▸ Smart Context: ${attachments.map((a) => `${a.path} (~${formatTokens(a.tokens)} tok)`).join(", ")}`),
-      );
+    const attachedLabels = [
+      ...mentioned.attachments.map((a) => `${a.path} (~${formatTokens(a.tokens)} tok)`),
+      ...pinned.attachments.map((a) => `${a.path} (~${formatTokens(a.tokens)} tok)`),
+    ];
+    if (attachedLabels.length > 0) {
+      recorder.line(hint(`  ▸ Smart Context: ${attachedLabels.join(", ")}`));
     }
     if (auto.parts.length > 0) {
       recorder.line(hint(`  • Auto-Kontext: ${auto.parts.join(", ")} (~${formatTokens(auto.tokens)} tok)`));
     }
-    const fullPrompt = [prompt, auto.text].filter(Boolean).join("\n\n");
-    void runTurn(fullPrompt, turn);
+    const fullPrompt = [mentioned.prompt, pinned.prompt, auto.text].filter(Boolean).join("\n\n");
+    // Angehängte Pills gelten für genau diese Nachricht.
+    if (attachments.length > 0) {
+      attachments = [];
+      activeTab.attachments = attachments;
+      syncContextPills();
+    }
+    const engine = activeTab.engine
+      ? detectedHarnesses().find((entry) => entry.id === activeTab.engine && entry.installed)
+      : undefined;
+    if (engine) void runHarnessTurn(fullPrompt, turn, engine);
+    else void runTurn(fullPrompt, turn);
   };
 
   // ── Turn-Aktionen: Kopieren, Neu, Bearbeiten, Löschen ──────────────
@@ -2188,7 +2751,7 @@ Bei Konflikten gilt diese Datei.
   };
 
   const handleEditKey = async (key: Key): Promise<void> => {
-    // @-Datei-Dropdown: Pfeile wählen, Tab übernimmt, Esc schließt.
+    // @-Context-Dropdown: Pfeile wählen, Tab/Enter übernimmt, Esc schließt.
     if (mentionMenu) {
       if (key.name === "down" || key.name === "up") {
         const delta = key.name === "down" ? 1 : -1;
@@ -2198,16 +2761,8 @@ Bei Konflikten gilt diese Datei.
         screen.scheduleRender();
         return;
       }
-      if (key.name === "tab") {
-        const mention = currentMention(inputValue, cursor);
-        const item = mentionMenu.items[mentionMenu.index];
-        if (mention && item) {
-          // Pfad einsetzen + Leerzeichen: schließt das Token und damit das Menü.
-          const value = `${inputValue.slice(0, mention.start)}@${item.path} ${inputValue.slice(mention.end)}`;
-          setInput(value, mention.start + 1 + item.path.length + 1);
-          closeMentionMenu();
-        }
-        updateCompletions();
+      if (key.name === "tab" || key.name === "enter") {
+        acceptContextItem();
         screen.scheduleRender();
         return;
       }
@@ -2236,6 +2791,11 @@ Bei Konflikten gilt diese Datei.
         break;
       case "backspace": {
         if (deleteSelection()) break;
+        // Leere Eingabe: Backspace entfernt die letzte Kontext-Pill.
+        if (cursor === 0 && inputValue.length === 0 && attachments.length > 0) {
+          detachContext(attachments[attachments.length - 1].id);
+          break;
+        }
         if (cursor === 0) break;
         const start = graphemesBefore(inputValue, cursor);
         setInput(inputValue.slice(0, start) + inputValue.slice(cursor), start);
@@ -2388,6 +2948,10 @@ Bei Konflikten gilt diese Datei.
     screen.invalidate();
     screen.renderNow();
   });
+  // Änderungen regelmäßig auffrischen – nur wenn gerade nichts läuft.
+  changesInterval = setInterval(() => {
+    if (!busy && !exiting) refreshChanges();
+  }, 5000);
   updateCompletions();
   screen.renderNow();
 
@@ -2440,6 +3004,15 @@ Bei Konflikten gilt diese Datei.
     if (mouse.button === 65) {
       if (!screen.isEmptyState) screen.scrollBy(-1);
       return;
+    }
+
+    // Linksklick auf eine Kontext-Pill ([× @datei · 1.2k tok]) entfernt sie.
+    if (mouse.button === 0) {
+      const pillId = screen.contextPillAt(mouse.x - 1, mouse.y - 1);
+      if (pillId !== null) {
+        detachContext(pillId);
+        return;
+      }
     }
 
     // Links- oder Rechtsklick auf Pills / User-Karten (Rechtsklick nur dort).
@@ -2525,6 +3098,18 @@ Bei Konflikten gilt diese Datei.
         await handleMemoryKey(key);
         continue;
       }
+      if (diffView) {
+        handleDiffKey(key);
+        continue;
+      }
+      if (harnessView) {
+        handleHarnessKey(key);
+        continue;
+      }
+      if (shipView) {
+        handleShipKey(key);
+        continue;
+      }
       if (hub) {
         await handleHubKey(key);
         continue;
@@ -2561,6 +3146,10 @@ Bei Konflikten gilt diese Datei.
     }
   } finally {
     offResize();
+    if (changesInterval) clearInterval(changesInterval);
+    if (changesTimer) clearTimeout(changesTimer);
+    for (const controller of raceControllers.values()) controller.abort();
+    raceControllers.clear();
     for (const controller of btwControllers.values()) controller.abort();
     btwControllers.clear();
     for (const tab of tabs) persistTab(tab);

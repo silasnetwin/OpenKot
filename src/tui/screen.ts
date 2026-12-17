@@ -1,7 +1,8 @@
 import chalk from "chalk";
 import stringWidth from "string-width";
 import { openKotBanner, openKotVersion } from "../lib/banner.js";
-import { brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
+import type { FileChange } from "../lib/git.js";
+import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
 import { padAnsi, sliceAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { ServiceStatus } from "./services.js";
 import {
@@ -11,7 +12,7 @@ import {
   SIDEBAR_MIN_COLUMNS,
   SIDEBAR_WIDTH,
 } from "./sidebar.js";
-import type { AgentStatus, SessionStats } from "./stats.js";
+import { formatTokens, type AgentStatus, type SessionStats } from "./stats.js";
 import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT, type TabHit } from "./tabs.js";
 import type { Terminal } from "./term.js";
 
@@ -34,13 +35,36 @@ export interface ScreenPill {
   label: string;
 }
 
+/** Angehängter Kontext über der Eingabe: [× @datei · 1.2k tok]. */
+export interface InputPill {
+  id: number;
+  label: string;
+  tokens: number;
+}
+
+/** Eine Seite eines /race-Vergleichs. */
+export interface RaceSide {
+  label: string;
+  text: string;
+  done: boolean;
+}
+
+/** Zwei Agenten parallel auf dieselbe Aufgabe – Ergebnisse nebeneinander. */
+export interface RaceEntry {
+  id: number;
+  prompt: string;
+  left: RaceSide;
+  right: RaceSide;
+}
+
 /** Eintrag im Chat-Log: Zeile, User-Karte, Meta-Zeile mit Pills oder Code-Box. */
 type LogEntry =
   | string
   | { card: string; ref?: number }
   | { actions: string; pills: ScreenPill[] }
   | { code: { language: string; code: string; highlighted: string[]; ref: number } }
-  | { btw: { id: number; text: string; pending: boolean } };
+  | { btw: { id: number; text: string; pending: boolean } }
+  | { race: RaceEntry };
 
 interface LogHit extends ScreenPill {
   row: number;
@@ -126,6 +150,13 @@ export class Screen {
   private overlayPlacement: { x: number; y: number } | null = null;
   /** Kompakte Vorschlagsliste direkt über der Eingabe (z. B. @-Dateien). */
   private inputMenu: string[] = [];
+  /** Angehängte Kontext-Pills über der Eingabe. */
+  private contextPills: InputPill[] = [];
+  /** Klick-Regionen der Pills im zuletzt gezeichneten Frame. */
+  private contextHits: Array<{ row: number; start: number; end: number; id: number }> = [];
+  /** Offene Änderungen für die Sidebar (▸ ÄNDERUNGEN). */
+  private changes: FileChange[] = [];
+  private changesBase: string | null = null;
   private suspended = false;
   private cursorPosition: { row: number; col: number } | null = null;
   private overlay: ((width: number) => string[]) | null = null;
@@ -203,9 +234,51 @@ export class Screen {
     this.inputMenu = lines ?? [];
   }
 
+  /** Angehängte Kontext-Pills über der Eingabe (leere Liste blendet sie aus). */
+  setContextPills(pills: InputPill[]): void {
+    this.contextPills = pills;
+  }
+
+  /** Klick-Treffer auf einer Kontext-Pill (x/y 0-basiert) – liefert die Pill-ID. */
+  contextPillAt(x: number, y: number): number | null {
+    for (const hit of this.contextHits) {
+      if (hit.row === y && x >= hit.start && x < hit.end) return hit.id;
+    }
+    return null;
+  }
+
+  /** Offene Änderungen für die Sidebar setzen (Basis-Branch für „feat → main“). */
+  setChanges(changes: FileChange[], base: string | null = null): void {
+    this.changes = changes;
+    this.changesBase = base;
+  }
+
   /** BTW-Nebenfrage als abgesetzte Notizkarte anhängen. */
   writeBtw(id: number, text: string, pending = false): void {
     this.pushLog({ btw: { id, text, pending } });
+  }
+
+  /** /race: zwei Agenten auf derselben Aufgabe – linke und rechte Spalte. */
+  writeRace(id: number, leftLabel: string, rightLabel: string, prompt: string): void {
+    this.pushLog({
+      race: {
+        id,
+        prompt,
+        left: { label: leftLabel, text: "", done: false },
+        right: { label: rightLabel, text: "", done: false },
+      },
+    });
+  }
+
+  /** Ergebnis einer Race-Seite nachtragen (Streaming oder final). */
+  updateRace(id: number, side: "left" | "right", text: string, done = false): void {
+    for (const entry of this.logLines) {
+      if (typeof entry !== "object" || !("race" in entry) || entry.race.id !== id) continue;
+      entry.race[side].text = text;
+      entry.race[side].done = done;
+      this.logVersion++;
+      return;
+    }
   }
 
   /** Antwort einer laufenden BTW-Karte nachträglich einsetzen. */
@@ -552,6 +625,38 @@ export class Screen {
     return card(rows, cursorPosition, hintRows);
   }
 
+  /**
+   * Angehängte Kontext-Pills als Zeilen mit Klick-Regionen:
+   * [× @AppController.cs · 1.2k tok] – die ×-Region ist die ganze Pill.
+   */
+  private renderContextPills(width: number): Array<{
+    line: string;
+    hits: Array<{ start: number; end: number; id: number }>;
+  }> {
+    if (this.contextPills.length === 0) return [];
+    const rows: Array<{ line: string; hits: Array<{ start: number; end: number; id: number }> }> = [];
+    let line = "";
+    let hits: Array<{ start: number; end: number; id: number }> = [];
+    const flush = (): void => {
+      if (!line) return;
+      rows.push({ line, hits });
+      line = "";
+      hits = [];
+    };
+    for (const pill of this.contextPills) {
+      const tokens = formatTokens(pill.tokens);
+      const plain = `[× ${pill.label} · ${tokens} tok]`;
+      const pillWidth = visibleWidth(plain);
+      if (line && visibleWidth(line) + 1 + pillWidth > width) flush();
+      const start = line ? visibleWidth(line) + 1 : 0;
+      const styled = `[${brand.amber("×")} ${brand.white(pill.label)} ${chalk.gray(`· ${tokens} tok`)}]`;
+      line += `${line ? " " : ""}${styled}`;
+      hits.push({ start, end: start + pillWidth, id: pill.id });
+    }
+    flush();
+    return rows;
+  }
+
   /** Hebt die Auswahl innerhalb einer VisualLine hervor (Ctrl+A). */
   private styledLineText(line: VisualLine): string {
     if (!this.selection) return line.text;
@@ -578,7 +683,43 @@ export class Screen {
     }
     if ("actions" in entry) return this.actionLines(entry.actions, entry.pills, width);
     if ("btw" in entry) return this.btwLines(entry.btw, width);
+    if ("race" in entry) return this.raceLines(entry.race, width);
     return this.codeBlockLines(entry.code, width);
+  }
+
+  /** /race-Vergleich: zwei Spalten mit eigenem Kopf, bei schmaler Breite gestapelt. */
+  private raceLines(race: RaceEntry, width: number): EntryRender {
+    const gap = 3;
+    const hairline = chalk.hex("#3B342B");
+    const header = (side: RaceSide, color: (value: string) => string): string =>
+      `${brand.amber("◆")} ${bold(color(side.label))} ${side.done ? chalk.gray("· fertig") : brand.amber("· …")}`;
+    const body = (side: RaceSide, columnWidth: number): string[] => {
+      const text = side.text || "denkt nach …";
+      return wrapAnsi(side.done ? text : chalk.gray(text), columnWidth);
+    };
+
+    const lines: string[] = [chalk.gray(` ${truncateAnsi(race.prompt, Math.max(10, width - 2))}`)];
+    if (width < 64) {
+      for (const [side, color] of [
+        [race.left, brand.amber],
+        [race.right, brand.sand],
+      ] as const) {
+        lines.push(header(side, color), hairline("─".repeat(width)));
+        lines.push(...body(side, width));
+        lines.push("");
+      }
+      return { lines, hits: [] };
+    }
+
+    const columnWidth = Math.floor((width - gap) / 2);
+    lines.push(padAnsi(header(race.left, brand.amber), columnWidth) + " ".repeat(gap) + header(race.right, brand.sand));
+    lines.push(hairline("─".repeat(columnWidth)) + " ".repeat(gap) + hairline("─".repeat(columnWidth)));
+    const left = body(race.left, columnWidth);
+    const right = body(race.right, columnWidth);
+    for (let index = 0; index < Math.max(left.length, right.length); index++) {
+      lines.push(padAnsi(left[index] ?? "", columnWidth) + " ".repeat(gap) + (right[index] ?? ""));
+    }
+    return { lines, hits: [] };
   }
 
   /** BTW-Nebenfrage: eigener Rahmen mit [Schließen]-Pill im Header. */
@@ -711,6 +852,7 @@ export class Screen {
     this.cursorPosition = null;
     this.emptyHits = [];
     this.logHits = [];
+    this.contextHits = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -719,11 +861,19 @@ export class Screen {
   private composeEmpty(width: number, height: number, tabHeight: number, bodyHeight: number): string[] {
     const cardWidth = Math.min(EMPTY_CARD_MAX_WIDTH, Math.max(20, width - 4));
     const input = this.composeInput(cardWidth);
+    const pillRows = this.renderContextPills(cardWidth);
     const logo = openKotBanner()
       .replace(/^\n+|\n+$/g, "")
       .split("\n");
     const blockHeight =
-      logo.length + EMPTY_META_HEIGHT + EMPTY_GAP + this.inputMenu.length + input.rows.length + EMPTY_GAP + 1;
+      logo.length +
+      EMPTY_META_HEIGHT +
+      EMPTY_GAP +
+      this.inputMenu.length +
+      pillRows.length +
+      input.rows.length +
+      EMPTY_GAP +
+      1;
     const top = tabHeight + Math.max(0, Math.floor((bodyHeight - blockHeight) / 2));
     const frame: string[] = new Array(height).fill("");
     const centered = (line: string): string =>
@@ -749,6 +899,19 @@ export class Screen {
     // @-Datei-Menü direkt über der Eingabe-Card, bündig mit ihr.
     for (const line of this.inputMenu) {
       if (row < height) frame[row] = `${" ".repeat(cardOffset)}${padAnsi(line, cardWidth)}`;
+      row++;
+    }
+    // Angehängte Kontext-Pills zwischen Menü und Eingabe – klickbar.
+    for (const pill of pillRows) {
+      if (row < height) frame[row] = `${" ".repeat(cardOffset)}${padAnsi(pill.line, cardWidth)}`;
+      for (const hit of pill.hits) {
+        this.contextHits.push({
+          row,
+          start: cardOffset + hit.start,
+          end: cardOffset + hit.end,
+          id: hit.id,
+        });
+      }
       row++;
     }
     const inputTop = row;
@@ -816,8 +979,9 @@ export class Screen {
     const leftWidth = width - sidebarWidth - separatorWidth;
 
     const input = this.composeInput(leftWidth);
+    const pillRows = this.renderContextPills(leftWidth);
     const menuHeight = this.inputMenu.length;
-    const inputHeight = input.inputHeight + input.hintHeight + menuHeight;
+    const inputHeight = input.inputHeight + input.hintHeight + menuHeight + pillRows.length;
     // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
     const spacerHeight = 1;
@@ -837,13 +1001,21 @@ export class Screen {
     for (let row = 0; row < chatHeight; row++) left.push(log.lines[row] ?? "");
     // Datei-Menü sitzt direkt über der Eingabe-Card.
     left.push(...this.inputMenu);
+    // Kontext-Pills zwischen Menü und Eingabe (klickbar zum Entfernen).
+    const pillsTop = tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight;
+    pillRows.forEach((pill, index) => {
+      left.push(pill.line);
+      for (const hit of pill.hits) {
+        this.contextHits.push({ row: pillsTop + index, start: hit.start, end: hit.end, id: hit.id });
+      }
+    });
     left.push(...input.rows);
     left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
 
-    // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü davor).
+    // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).
     this.cursorPosition = input.cursor
       ? {
-          row: tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight + input.cursor.row,
+          row: tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight + pillRows.length + input.cursor.row,
           col: input.cursor.col,
         }
       : null;
@@ -851,7 +1023,18 @@ export class Screen {
     if (this.overlay) this.cursorPosition = null;
 
     const right = sidebarOn
-      ? renderSidebarPanel({ stats: this.stats, title: this.title, services: this.services }, sidebarWidth, bodyHeight)
+      ? renderSidebarPanel(
+          {
+            stats: this.stats,
+            title: this.title,
+            services: this.services,
+            changes: this.changes,
+            branch: this.branch,
+            baseBranch: this.changesBase,
+          },
+          sidebarWidth,
+          bodyHeight,
+        )
       : [];
 
     const frame: string[] = [];

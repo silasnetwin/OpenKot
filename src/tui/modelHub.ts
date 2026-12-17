@@ -44,6 +44,8 @@ export interface HubState {
   status: string | null;
   active: { provider: ProviderName; model: string };
   opencode: HubOpenCode;
+  /** Erkannte Harness-CLIs (opencode, claude, codex, muse) für die Anzeige. */
+  harnesses?: Array<{ name: string; installed: boolean; description: string }>;
   /** Terminalhöhe für das Scroll-Fenster (fehlt in Tests → alles rendern). */
   viewport?: number;
 }
@@ -256,6 +258,19 @@ export function hubRows(state: HubState, config: CkConfig): HubRow[] {
           keyed,
           active: state.active.provider === offer.provider && state.active.model === offer.model,
         },
+      });
+    }
+  }
+
+  // Abo-CLIs als eigener Block – Engine-Wahl läuft über /harnesses.
+  if (state.harnesses && state.harnesses.length > 0) {
+    const installed = state.harnesses.filter((harness) => harness.installed).length;
+    rows.push({ header: "HARNESS · ABO-CLIS", right: installed > 0 ? `${installed} erkannt` : "keine installiert" });
+    for (const harness of state.harnesses) {
+      rows.push({
+        note: ` ${harness.installed ? chalk.green("●") : chalk.red("●")} ${harness.name}  ${
+          harness.installed ? chalk.gray(harness.description) : chalk.gray("nicht installiert")
+        }  ${chalk.gray("· /harnesses")}`,
       });
     }
   }

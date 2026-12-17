@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import chalk from "chalk";
+import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
+import { buildSpecialContext, addMemory, SPECIAL_CONTEXTS } from "../src/agent/context.js";
+import { AgentSession } from "../src/agent/engine.js";
+import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
+import { expandAttachments } from "../src/agent/smartContext.js";
+import { executeShip, parseShipPlan } from "../src/commands/ship.js";
+import { changedFiles, createOrSwitchBranch, currentBranch, defaultBranch, workingDiff } from "../src/lib/git.js";
+import { stripAnsi, visibleWidth } from "../src/tui/ansi.js";
+import { pickContextItems, renderContextMenu } from "../src/tui/contextPicker.js";
+import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "../src/tui/diffView.js";
+import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
+import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
+import { Screen } from "../src/tui/screen.js";
+import { SessionStats } from "../src/tui/stats.js";
+import { renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
+import type { CkConfig } from "../src/agent/config.js";
+import type { Terminal } from "../src/tui/term.js";
+
+let checks = 0;
+function check(condition: boolean, label: string): void {
+  assert.ok(condition, label);
+  checks++;
+}
+
+const usage = {
+  inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 1, text: 1, reasoning: 0 },
+};
+
+function textStream(text: string) {
+  return {
+    stream: convertArrayToReadableStream([
+      { type: "text-start" as const, id: "t1" },
+      { type: "text-delta" as const, id: "t1", delta: text },
+      { type: "text-end" as const, id: "t1" },
+      { type: "finish" as const, usage, finishReason: { unified: "stop" as const, raw: undefined } },
+    ]),
+  };
+}
+
+const fakeTerm = (columns: number, rows: number) =>
+  ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+
+const dir = mkdtempSync(join(tmpdir(), "ok-features-"));
+const remote = mkdtempSync(join(tmpdir(), "ok-remote-"));
+const home = join(dir, "home");
+try {
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+  writeFileSync(join(dir, "a.txt"), "eins\nzwei\n", "utf8");
+  execFileSync("git", ["add", "."], { cwd: dir });
+  execFileSync("git", ["commit", "-qm", "initial commit"], { cwd: dir });
+
+  // 1) @-Context-Dropdown: Spezial-Pills, Dateien, Ordner zum Weiterbohren.
+  {
+    const files = ["src/a.ts", "src/deep/b.ts", "readme.md"];
+    const bare = pickContextItems({ token: "", files, cwd: dir, statSize: () => 4000 });
+    check(bare.length === SPECIAL_CONTEXTS.length, "Nacktes @ zeigt alle Spezial-Pills");
+    check(bare.every((item) => item.kind === "special"), "Ohne Pfad-Token nur Pills");
+    check(bare.map((item) => item.value).join(",") === "diff,staged,log,tree,memory", "Pill-Reihenfolge ist stabil");
+
+    const filtered = pickContextItems({ token: "di", files, cwd: dir, statSize: () => 4000 });
+    check(filtered[0]?.kind === "special" && filtered[0]?.value === "diff", "@di filtert auf @diff");
+
+    const fileItems = pickContextItems({
+      token: "a.ts",
+      files,
+      cwd: dir,
+      statSize: () => 4000,
+      countLines: () => 120,
+    });
+    const file = fileItems.find((item) => item.kind === "file");
+    check(file?.value === "src/a.ts", "Datei-Treffer per Suffix");
+    check(file?.meta.includes("~1.0k tok"), "Token-Vorschau aus der Dateigröße");
+    check(file?.meta.includes("120 Z"), "Zeilenanzahl steht in der Vorschau");
+
+    const drill = pickContextItems({ token: "src/", files, cwd: dir, statSize: () => 10 });
+    check(drill.some((item) => item.kind === "dir" && item.value === "src/deep/"), "Ordner zum Weiterbohren");
+    check(drill.some((item) => item.kind === "file" && item.value === "src/a.ts"), "Dateien unter src/");
+
+    const menu = renderContextMenu(filtered, 0);
+    check(stripAnsi(menu[0]).includes("▸") && stripAnsi(menu[0]).includes("@diff"), "Menü markiert die Auswahl");
+  }
+
+  // 2) Git-Änderungen: +/-Zahlen, untracked, Branch-Wechsel, Diff.
+  {
+    writeFileSync(join(dir, "a.txt"), "eins\nzwei\ndrei\n", "utf8");
+    writeFileSync(join(dir, "neu.txt"), "x\ny\n", "utf8");
+    const changes = changedFiles(dir);
+    const modified = changes.find((change) => change.path === "a.txt");
+    check(modified?.status === "M" && modified.added === 1 && modified.removed === 0, "Geänderte Datei mit +1 −0");
+    const untracked = changes.find((change) => change.path === "neu.txt");
+    check(untracked?.status === "neu" && untracked.added === 2, "Untracked Datei zählt ihre Zeilen");
+
+    const base = currentBranch(dir);
+    check(defaultBranch(dir) === base, "defaultBranch erkennt den Haupt-Branch");
+    const created = createOrSwitchBranch("feat/thread", dir);
+    check(created.ok && currentBranch(dir) === "feat/thread", "/branch legt einen Branch an");
+    check(createOrSwitchBranch(base!, dir).ok && currentBranch(dir) === base, "/branch wechselt zurück");
+
+    const diff = workingDiff(dir);
+    check(diff.includes("a.txt") && diff.includes("+drei"), "workingDiff enthält die Änderung");
+    check(diff.includes("neu.txt") && diff.includes("+x"), "workingDiff zeigt untracked Dateien als neuen File-Diff");
+  }
+
+  // 3) Spezial-Pills: @diff, @staged, @log, @tree, @memory frisch aus dem Repo.
+  {
+    const diff = buildSpecialContext("diff", dir);
+    check(diff.text.includes("+drei") && diff.tokens > 0, "@diff liefert den Arbeitskopie-Diff");
+    execFileSync("git", ["add", "a.txt"], { cwd: dir });
+    check(buildSpecialContext("staged", dir).text.includes("+drei"), "@staged liefert nur Gestagetes");
+    check(buildSpecialContext("log", dir).text.includes("initial commit"), "@log enthält die letzten Commits");
+    check(buildSpecialContext("tree", dir).text.includes("a.txt"), "@tree listet die Projektstruktur");
+    addMemory("Nutzt pnpm als Paketmanager", "project", dir, home);
+    check(buildSpecialContext("memory", dir).text.includes("pnpm"), "@memory enthält das Langzeitgedächtnis");
+    check(buildSpecialContext("tree", join(dir, "gibt-es-nicht")).text.includes("keine Inhalte"), "Fehlende Quelle bleibt stabil");
+  }
+
+  // 4) Angehängte Pills werden beim Senden aufgelöst.
+  {
+    const expanded = expandAttachments(
+      [
+        { kind: "file", value: "a.txt", label: "@a.txt", tokens: 10 },
+        { kind: "special", value: "log", label: "@log", tokens: 10 },
+      ],
+      dir,
+    );
+    check(expanded.prompt.includes('<smart-context datei="a.txt">'), "Datei-Pill wird gelesen");
+    check(expanded.prompt.includes("eins"), "Dateiinhalt landet im Prompt");
+    check(expanded.prompt.includes('<smart-context kontext="log">'), "Spezial-Pill wird gebaut");
+    check(expanded.prompt.includes("initial commit"), "Git-Log steckt im Spezial-Pill");
+    check(expanded.attachments.length === 2, "Beide Anhänge werden gemeldet");
+  }
+
+  // 5) Diff-Viewer: Färbung, Boxbreite und Scroll-Klemmung.
+  {
+    const sample = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-alt\n+neu\n kontext";
+    const colored = colorizeDiff(sample);
+    check(colored.some((line) => stripAnsi(line) === "+neu"), "Hinzugefügte Zeile bleibt lesbar");
+    const state = createDiffView(sample, "main");
+    const box = renderDiffView(state, 120, 30);
+    check(box[0].startsWith("╭─") && box[0].includes("DIFF"), "Diff-Viewer ist eine Box mit Titel");
+    check(box.every((line) => visibleWidth(line) === 112), "Diff-Zeilen halten die Boxbreite exakt");
+    check(stripAnsi(box.join("\n")).includes("+neu"), "Diff-Inhalt wird gerendert");
+
+    const long = createDiffView(Array.from({ length: 100 }, (_, index) => `+Zeile ${index}`).join("\n"));
+    scrollDiffView(long, 10_000, 30);
+    check(long.scroll === 100 - (30 - 9), "Scrollen wird am Maximum geklemmt");
+    scrollDiffView(long, -10_000, 30);
+    check(long.scroll === 0, "Zurück scrollen landet bei 0");
+  }
+
+  // 6) Kontext-Pills auf dem Screen: Anzeige, Breite und Klick-Treffer.
+  {
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const screen = new Screen(fakeTerm(100, 24), stats, { title: "Pills" });
+    screen.setContextPills([
+      { id: 1, label: "@AppController.cs", tokens: 1200 },
+      { id: 2, label: "@diff", tokens: 340 },
+    ]);
+    const rows = screen.compose().map((line) => stripAnsi(line));
+    const pillRow = rows.findIndex((row) => row.includes("@AppController.cs"));
+    check(pillRow > 0, "Pills erscheinen über der Eingabe");
+    check(rows[pillRow].includes("1.2k tok") && rows[pillRow].includes("@diff"), "Pills zeigen Tokens und weitere Anhänge");
+    const x = rows[pillRow].indexOf("[×") + 1;
+    check(screen.contextPillAt(x, pillRow) === 1, "Klick auf die erste Pill trifft ihre ID");
+    check(screen.contextPillAt(0, pillRow) === null, "Neben der Pill trifft nichts");
+  }
+
+  // 7) Race-Karte: beide Spalten nebeneinander, live aktualisierbar.
+  {
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const screen = new Screen(fakeTerm(100, 30), stats, { title: "Race", sidebar: false });
+    screen.writeRace(7, "openKot · m", "claude", "erkläre den code");
+    screen.updateRace(7, "left", "Antwort links", true);
+    screen.updateRace(7, "right", "Antwort rechts", true);
+    const rows = screen.compose().map((line) => stripAnsi(line));
+    const raceRow = rows.findIndex((row) => row.includes("Antwort links"));
+    check(raceRow > 0 && rows[raceRow].includes("Antwort rechts"), "Race zeigt beide Antworten nebeneinander");
+    const headerRow = rows.findIndex((row) => row.includes("openKot · m"));
+    check(headerRow > 0 && rows[headerRow].includes("claude"), "Race-Header nennt beide Agenten");
+
+    const narrow = new Screen(fakeTerm(60, 30), stats, { title: "Race", sidebar: false });
+    narrow.writeRace(8, "openKot · m", "claude", "kurz");
+    narrow.updateRace(8, "left", "Links", true);
+    narrow.updateRace(8, "right", "Rechts", true);
+    const narrowText = narrow.compose().map((line) => stripAnsi(line)).join("\n");
+    check(narrowText.indexOf("Links") < narrowText.indexOf("Rechts"), "Schmale Terminals stapeln die Ergebnisse");
+  }
+
+  // 8) Sidebar: ÄNDERUNGEN mit Branch → Basis und ±Summen.
+  {
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const lines = renderSidebarPanel(
+      {
+        stats,
+        title: "Chat",
+        services: [],
+        changes: [
+          { path: "src/a.ts", status: "M", added: 12, removed: 3 },
+          { path: "neu.ts", status: "neu", added: 5, removed: 0 },
+        ],
+        branch: "feat/thread",
+        baseBranch: "main",
+      },
+      SIDEBAR_WIDTH,
+    );
+    const text = stripAnsi(lines.join("\n"));
+    check(text.includes("ÄNDERUNGEN"), "Sidebar zeigt die Änderungs-Sektion");
+    check(text.includes("feat/thread") && text.includes("→ main"), "Änderungen zeigen Branch → Basis");
+    check(text.includes("+17") && text.includes("−3"), "Änderungen summieren + und −");
+    check(text.includes("src/a.ts") && text.includes("neu"), "Einzelne Dateien stehen darunter");
+    check(lines.every((line) => visibleWidth(line) === SIDEBAR_WIDTH), "Änderungs-Zeilen halten die Sidebar-Breite");
+  }
+
+  // 9) Harness-Erkennung: alle vier CLIs, Argumente und Engine-Auswahl.
+  {
+    const detected = detectHarnesses();
+    check(detected.length === HARNESSES.length && HARNESSES.length === 4, "Alle vier Harnisse werden geprüft");
+    check(detected.every((harness) => typeof harness.installed === "boolean"), "Installiert-Status ist ein Boolean");
+    check(harnessArgs("claude", "hallo")[0] === "-p", "Claude läuft headless mit -p");
+    check(harnessArgs("opencode", "hallo")[0] === "run", "OpenCode läuft mit run");
+    check(harnessArgs("codex", "hallo")[0] === "exec", "Codex läuft mit exec");
+    const entries = harnessEntries(detected);
+    check(entries[0].id === null && entries[0].name === "openKot", "openKot steht als Engine an erster Stelle");
+    const view = renderHarnessBox(detected, null, { index: 0, status: null }, 120);
+    const text = stripAnsi(view.join("\n"));
+    check(view[0].startsWith("╭─") && text.includes("Bring dein eigenes Abo mit"), "Harness-View ist eine Box");
+    check(text.includes("Claude Code") && text.includes("Codex") && text.includes("Muse"), "Alle Harness-Namen erscheinen");
+    check(view.every((line) => visibleWidth(line) === visibleWidth(view[0])), "Harness-View hält die Breite");
+    check(text.includes("Enter als Engine"), "Footer erklärt das Setzen der Engine");
+  }
+
+  // 10) /models-Hub: Harness-Block zeigt die CLIs.
+  {
+    const config = { provider: "ollama", model: "x", providers: {} } as CkConfig;
+    const state = createHubState("cloud", { provider: "ollama", model: "x" });
+    state.harnesses = [
+      { name: "Claude Code", installed: true, description: "Anthropic Claude Code" },
+      { name: "Muse", installed: false, description: "Muse Agent CLI" },
+    ];
+    const text = stripAnsi(renderModelHub(state, 120, config).join("\n"));
+    check(text.includes("HARNESS · ABO-CLIS") && text.includes("Claude Code"), "Hub listet Harnisse");
+    check(text.includes("nicht installiert"), "Hub markiert fehlende Harnisse");
+  }
+
+  // 11) Ship-Plan: JSON parsen, ausführen, PR-Text ohne gh kopieren.
+  {
+    check(parseShipPlan('{"commit":"feat: x","title":"X","body":"## Was"}')?.commit === "feat: x", "Ship-Plan parst JSON");
+    check(parseShipPlan('```json\n{"commit":"fix: y","title":"Y"}\n```')?.title === "Y", "Ship-Plan überlebt einen Codefence");
+    check(parseShipPlan("kein json") === null, "Unbrauchbarer Plan bleibt null");
+
+    const remoteDir = remote;
+    execFileSync("git", ["init", "--bare", "-q", remoteDir], { cwd: dir });
+    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: dir });
+    const copied: string[] = [];
+    const result = executeShip(
+      { commit: "feat: ship test", title: "Ship Test PR", body: "## Was\n- gebaut" },
+      { cwd: dir, gh: false, copy: (text) => (copied.push(text), true) },
+    );
+    const stepLabels = result.steps.map((step) => step.label).join("\n");
+    check(stepLabels.includes("git add"), "Ship startet mit git add");
+    check(result.steps.some((step) => step.label.startsWith("git commit") && step.ok), "Ship committet");
+    check(result.steps.some((step) => step.label === "git push" && step.ok), "Ship pusht zum Remote");
+    check(result.copied && copied[0].includes("Ship Test PR"), "Ohne gh wird der PR-Text kopiert");
+    check(result.steps.some((step) => step.label === "PR-Text kopieren" && step.ok), "Kopier-Schritt wird berichtet");
+    check(
+      execFileSync("git", ["log", "-1", "--pretty=%s"], { cwd: dir }).toString().trim() === "feat: ship test",
+      "Commit-Message landet im Repo",
+    );
+    check(
+      execFileSync("git", ["--git-dir", remoteDir, "log", "-1", "--pretty=%s", currentBranch(dir)!], {
+        cwd: dir,
+      })
+        .toString()
+        .trim() === "feat: ship test",
+      "Push erreicht das Remote",
+    );
+  }
+
+  // 12) /compact: Verlauf wird zu einem dichten Block zusammengefasst.
+  {
+    const model = new MockLanguageModelV4({
+      doStream: [textStream("Dichter Kontext: alles Wichtige bleibt.")],
+      doGenerate: [
+        {
+          content: [{ type: "text", text: "Dichter Kontext: alles Wichtige bleibt." }],
+          finishReason: { unified: "stop", raw: undefined },
+          usage,
+          warnings: [],
+        },
+      ],
+    });
+    const session = new AgentSession({ model, system: "test" });
+    session.restore([
+      { role: "user", content: `frage eins ${"x".repeat(3000)}` },
+      { role: "assistant", content: `antwort eins ${"y".repeat(3000)}` },
+      { role: "user", content: `frage zwei ${"z".repeat(3000)}` },
+      { role: "assistant", content: `antwort zwei ${"w".repeat(3000)}` },
+    ]);
+    const result = await session.compact();
+    check(result !== null && result.removed === 2, "compact entfernt alte Nachrichten");
+    check(result!.after < result!.before, "compact senkt die Token-Schätzung");
+    check(JSON.stringify(session.history[0]).includes("Kontext komprimiert"), "Zusammenfassung ist markiert");
+    check(session.history.length === 3, "Zusammenfassung + letzte Turn-Gruppe bleiben");
+    check(JSON.stringify(session.history.at(-1)).includes("antwort zwei"), "Die letzte Antwort bleibt unangetastet");
+
+    const small = new AgentSession({ model, system: "test" });
+    small.restore([{ role: "user", content: "kurz" }]);
+    check((await small.compact()) === null, "Kurzer Verlauf wird nicht komprimiert");
+  }
+
+  console.log(`\n✓ ${checks} Checks bestanden`);
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(remote, { recursive: true, force: true });
+}

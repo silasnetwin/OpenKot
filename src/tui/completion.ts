@@ -22,6 +22,15 @@ export const SLASH_COMMANDS = [
   "undo",
   "help",
   "exit",
+  // Neuere Features – hinten angehängt, damit /co weiterhin /commands vervollständigt.
+  "compact",
+  "branch",
+  "diff",
+  "pr",
+  "ship",
+  "harnesses",
+  "engine",
+  "race",
 ] as const;
 
 export interface SlashCompletion {

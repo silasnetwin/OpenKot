@@ -2,7 +2,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { configDir } from "./config.js";
-import { isInsideGitRepo, repoRoot } from "../lib/git.js";
+import {
+  gitOutput,
+  isInsideGitRepo,
+  projectTree,
+  recentCommits,
+  repoRoot,
+  workingDiff,
+} from "../lib/git.js";
 
 const RULE_FILES = ["AGENTS.md", ".kotrules", ".kumpelrules"];
 const MAX_RULES_CHARS = 20_000;
@@ -242,9 +249,7 @@ export function removeMemory(
 export interface ProjectRules {
   source: string;
   content: string;
-}
-
-/**
+}/**
  * Sucht AGENTS.md / .kotrules (inkl. Legacy .kumpelrules) im Arbeitsverzeichnis
  * und (falls verschieden) im Repo-Root. Mehrere gefundene Dateien werden kombiniert.
  */
@@ -270,4 +275,72 @@ export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
     }
   }
   return found;
+}
+
+// ── Spezielle @-Kontexte: @diff, @staged, @log, @tree, @memory ─────────
+
+export type SpecialContextKind = "diff" | "staged" | "log" | "tree" | "memory";
+
+export interface SpecialContextInfo {
+  kind: SpecialContextKind;
+  label: string;
+  description: string;
+}
+
+/** Die Context-Pills, die das @-Dropdown zusätzlich zu Dateien anbietet. */
+export const SPECIAL_CONTEXTS: readonly SpecialContextInfo[] = [
+  { kind: "diff", label: "@diff", description: "aktueller git diff der Arbeitskopie" },
+  { kind: "staged", label: "@staged", description: "gestagete Änderungen" },
+  { kind: "log", label: "@log", description: "letzte 10 Commits" },
+  { kind: "tree", label: "@tree", description: "Projektstruktur" },
+  { kind: "memory", label: "@memory", description: "aktives Langzeitgedächtnis" },
+];
+
+export function isSpecialContextKind(value: string): value is SpecialContextKind {
+  return SPECIAL_CONTEXTS.some((special) => special.kind === value);
+}
+
+export interface SpecialContextContent {
+  label: string;
+  text: string;
+  tokens: number;
+}
+
+/**
+ * Baut den Inhalt einer speziellen Context-Pill frisch aus dem Repo –
+ * Diff, Staging-Bereich, Commit-Log, Projektbaum oder Langzeitgedächtnis.
+ */
+export function buildSpecialContext(kind: SpecialContextKind, cwd = process.cwd()): SpecialContextContent {
+  let body = "";
+  try {
+    switch (kind) {
+      case "diff":
+        body = workingDiff(cwd);
+        break;
+      case "staged":
+        body = gitOutput(["diff", "--staged"], cwd).trim();
+        break;
+      case "log":
+        body = recentCommits(cwd, 10);
+        break;
+      case "tree":
+        body = projectTree(cwd);
+        break;
+      case "memory": {
+        const entries = memoryEntries(cwd);
+        body =
+          entries.length > 0
+            ? entries
+                .map((entry) => `- [${entry.scope === "global" ? "global" : "projekt"}] ${entry.fact}`)
+                .join("\n")
+            : "(noch leer)";
+        break;
+      }
+    }
+  } catch {
+    body = "";
+  }
+  const label = SPECIAL_CONTEXTS.find((special) => special.kind === kind)?.label ?? `@${kind}`;
+  const text = body.trim() ? `${label}:\n${body.trim()}` : `${label}: (keine Inhalte)`;
+  return { label, text, tokens: Math.ceil(text.length / 4) };
 }

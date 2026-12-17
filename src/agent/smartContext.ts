@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
-import { loadProjectRules } from "./context.js";
+import { buildSpecialContext, loadProjectRules, type SpecialContextKind } from "./context.js";
 
 /** Grobe Schätzung für Token-Vorschauen (4 Zeichen ≈ 1 Token). */
 export function estimateTokens(text: string): number {
@@ -13,6 +13,7 @@ export function estimateTokens(text: string): number {
 interface FileCache {
   files: string[];
   at: number;
+  cwd: string;
 }
 
 const FILE_CACHE_TTL_MS = 4000;
@@ -21,9 +22,9 @@ let fileCache: FileCache | null = null;
 /** git ls-files, kurz gecacht – beim Tippen von @ darf nichts hängen. */
 export function repoFiles(cwd: string): string[] {
   const now = Date.now();
-  if (fileCache && now - fileCache.at < FILE_CACHE_TTL_MS) return fileCache.files;
+  if (fileCache && fileCache.cwd === cwd && now - fileCache.at < FILE_CACHE_TTL_MS) return fileCache.files;
   const files = listRepoFiles(cwd);
-  fileCache = { files, at: now };
+  fileCache = { files, at: now, cwd };
   return files;
 }
 
@@ -125,6 +126,61 @@ export function expandMentions(text: string, cwd = process.cwd()): ExpandedPromp
 
   if (blocks.length === 0) return { prompt: text, attachments };
   return { prompt: `${text}\n\n${blocks.join("\n\n")}`, attachments };
+}
+
+// ── Angehängte Context-Pills ──────────────────────────────────────────────
+
+/** Ein über das @-Dropdown angehängter Kontext (Datei, Ordner oder Spezial-Pill). */
+export interface ContextAttachment {
+  kind: "file" | "dir" | "special";
+  /** Dateipfad, Ordnerpfad oder SpecialContextKind. */
+  value: string;
+  /** Anzeige-Label für die Pill, z. B. "@src/AppController.cs". */
+  label: string;
+  /** Token-Schätzung für die Anzeige (wird beim Senden frisch berechnet). */
+  tokens: number;
+}
+
+/**
+ * Löst angehängte Pills beim Senden auf: Dateien werden gelesen, Ordner als
+ * Dateiliste und Spezial-Pills (@diff, @log …) frisch aus dem Repo gebaut.
+ */
+export function expandAttachments(
+  attachments: readonly ContextAttachment[],
+  cwd = process.cwd(),
+): ExpandedPrompt {
+  const resolved: SmartAttachment[] = [];
+  const blocks: string[] = [];
+  let budget = MAX_TOTAL_CHARS;
+
+  for (const attachment of attachments) {
+    if (budget <= 0) break;
+    if (attachment.kind === "special") {
+      const content = buildSpecialContext(attachment.value as SpecialContextKind, cwd);
+      const block = `<smart-context kontext="${attachment.value}">\n${content.text}\n</smart-context>`;
+      blocks.push(block);
+      resolved.push({ path: attachment.label, tokens: content.tokens });
+      budget -= block.length;
+      continue;
+    }
+    if (attachment.kind === "dir") {
+      const prefix = attachment.value.endsWith("/") ? attachment.value : `${attachment.value}/`;
+      const listing = repoFiles(cwd)
+        .filter((file) => file.replace(/\\/g, "/").startsWith(prefix))
+        .join("\n");
+      const block = `<smart-context verzeichnis="${prefix}">\n${listing || "(leer)"}\n</smart-context>`;
+      blocks.push(block);
+      resolved.push({ path: attachment.label, tokens: estimateTokens(listing) });
+      budget -= block.length;
+      continue;
+    }
+    const { block, tokens } = fileBlock(cwd, attachment.value, budget);
+    blocks.push(block);
+    resolved.push({ path: attachment.value, tokens });
+    budget -= block.length;
+  }
+
+  return { prompt: blocks.join("\n\n"), attachments: resolved };
 }
 
 // ── Auto-Kontext ─────────────────────────────────────────────────────────
