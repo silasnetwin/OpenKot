@@ -1,6 +1,6 @@
 {
   "name": "openkot",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "ok – openKot: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
   "bin": {
@@ -42,8 +42,10 @@
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.122",
     "@ai-sdk/google": "^4.0.143",
+    "@ai-sdk/mcp": "^2.0.118",
     "@ai-sdk/openai": "^4.0.137",
     "@clack/prompts": "^1.9.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "ai": "^7.1.9",
     "chalk": "^6.0.1",
     "cli-highlight": "^2.1.11",

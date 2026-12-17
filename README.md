@@ -34,6 +34,7 @@
 - **/btw – parallele Nebenfrage** – `/btw <frage>` geht auch mitten in einem laufenden Turn: ein eigener, leichter Read-only-Request mit Repo-Kontext antwortet in einer abgesetzten BTW-Notizkarte (`[Schließen]` oder automatisch weg beim nächsten Turn), ohne die Haupt-Session zu stoppen oder zu verändern.
 - **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
 - **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
+- **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.config/openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
 - **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
 - **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
@@ -113,6 +114,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` oder `Ctrl+P` |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
+| `/mcp [list\|reload\|add\|reconnect]` | MCP-Hub: Server verbinden/an/aus, Presets, Tools inspizieren – `add <name> <command> [args…]` oder `reconnect <name>` |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
@@ -168,6 +170,9 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `searchCode` | Text/Regex-Suche: `ripgrep` → `git grep` → Node-Fallback. Ignoriert `.git`, `node_modules`, `.tools`, `bin`, `obj`. |
 | `gitInfo` | Lesende Git-Befehle: `status`, `diff`, `diff-staged`, `log -n 10`. |
 | `runCommand` | Führt Shell-Befehle aus (Builds, Tests …) – erst nach Erlaubnis, mit farbigem Befehl und Timeout. |
+| `remember` | Merkt Fakten in `MEMORY.md` (global/projekt) oder vergisst sie wieder. |
+| `updateContext` | Pflegt `CONTEXT.md`: Sektion (`focus`, `done`, `decisions`, `next`, `files`) ergänzen/ersetzen oder kompletten Inhalt übernehmen. |
+| `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
 
 ## Provider
 
@@ -203,6 +208,30 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 
+## MCP-Server (Model Context Protocol)
+
+openKot verbindet MCP-Server aus dem bekannten `mcpServers`-Schema – Configs von Claude Desktop, Cursor oder Blender-MCP lassen sich 1:1 übernehmen. Global: `~/.config/openkot/mcp.json`; projektlokal: `./.openkot/mcp.json` oder `./mcp.json` (bei gleichem Namen gewinnt das Projekt).
+
+```json
+{
+  "mcpServers": {
+    "blender": { "command": "uvx", "args": ["blender-mcp"], "enabled": true, "autoApprove": false },
+    "web": {
+      "type": "http",
+      "url": "https://example.com/mcp",
+      "headers": { "Authorization": "Bearer ${MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+- Transports: `stdio` (`command`, `args`, `env`, `cwd`), `http` und `sse` (`url`, `headers`). `${VAR}` wird aus der Umgebung ersetzt.
+- `enabled: false` schaltet einen Server aus, `autoApprove: true` überspringt die Bestätigung komplett.
+- Verbinden läuft non-blocking im Hintergrund; ein Server, der nicht läuft (z. B. Blender noch geschlossen), blockiert die TUI nie. Fehlgeschlagene Server werden bis zu drei Mal mit Backoff neu versucht, `[R]` im Hub verbindet sofort neu.
+- Tools heißen `mcp_<server>_<tool>` und landen automatisch im Toolset des Agenten – destruktive/externe Aufrufe fragen vorher nach, inklusive „Für diesen Server in dieser Session immer erlauben“.
+- `/mcp` öffnet den Hub: `[Enter]` an/aus, `[R]` reconnect, `[T]` Tools, `[D]` löschen, `[E]` Config im Editor, `[P]` Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom). Direkt gehen `/mcp list`, `/mcp reload`, `/mcp add <name> <command> [args…]` und `/mcp reconnect <name>`.
+- Unter `DIENSTE` steht `MCP (1/2 · 12 Tools)` – gedimmt ohne Config, gold bei Verbindungsfehlern. Beim Beenden werden alle MCP-Clients und Child-Prozesse geschlossen (SIGINT/SIGTERM/exit).
+
 ## SOUL.md, AGENTS.md, MEMORY.md & CONTEXT.md – vier Ebenen
 
 - **SOUL.md = wer du bist.** Beim ersten Start legt `ok` automatisch `~/.config/openkot/SOUL.md` an (Identity & Vibe, Core Principles, Boundaries & Escalation). Eine lokale `SOUL.md` im Projekt-Root ergänzt die globale Seele und hat bei Konflikten Vorrang. `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
@@ -224,7 +253,8 @@ src/
     engine.ts         # ReAct-Loop (streamText) + AgentSession
     tools.ts          # readFile, writeFile, searchCode, gitInfo, runCommand
     diff.ts           # farbiger Unified-Diff
-  commands/           # check, commit, clean, was-macht, config, install-icon
+  commands/           # check, commit, clean, was-macht, config, setup, install-icon
+  mcp/                # MCPManager, mcp.json-Config (stdio/http/sse), Presets
   tui/                # Vollbild-TUI, Screen/Renderer, Sidebar, Stats, Undo-Journal
   lib/                # git-Helfer, Prompts, UI/Brand, Banner (FIGlet)
 assets/               # icon.png, icon.ico, banner.png

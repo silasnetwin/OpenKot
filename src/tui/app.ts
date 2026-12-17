@@ -17,6 +17,7 @@ import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
 import { openKotBanner } from "../lib/banner.js";
+import { ensureDefaultMcpConfig } from "../mcp/config.js";
 import { confirmTool } from "../lib/prompt.js";
 import { bold, brand, hint } from "../lib/ui.js";
 import { runChatTui } from "./chat.js";
@@ -41,6 +42,8 @@ export async function startTui(options: StartTuiOptions = {}): Promise<void> {
   // Beim ersten Start die globale SOUL.md und MEMORY.md anlegen (idempotent).
   ensureGlobalSoul();
   ensureGlobalMemory();
+  // Leere Standard-mcp.json, damit Server direkt eingetragen werden können.
+  ensureDefaultMcpConfig();
   if (process.stdin.isTTY && process.stdout.isTTY) {
     await runChatTui({ openSetup: options.openSetup });
     return;

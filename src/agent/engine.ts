@@ -137,6 +137,8 @@ export interface RunTurnOptions {
 export class AgentSession {
   private messages: ModelMessage[] = [];
   private undoStack: ModelMessage[][] = [];
+  /** Zusätzliche Tools (z. B. MCP), die pro Turn dazugemischt werden. */
+  private extraTools: ToolSet = {};
 
   constructor(private readonly options: AgentSessionOptions) {}
 
@@ -152,7 +154,7 @@ export class AgentSession {
       const result = await runAgentTurn({
         model: this.options.model,
         system: this.options.system,
-        tools: this.options.tools,
+        tools: { ...this.options.tools, ...this.extraTools },
         maxSteps: this.options.maxSteps,
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
         abortSignal: turnOptions.abortSignal,
@@ -266,5 +268,10 @@ export class AgentSession {
   /** Erneuert den System-Prompt (z. B. frisches CONTEXT.md vor jedem Turn). */
   setSystem(system: string): void {
     this.options.system = system;
+  }
+
+  /** Hängt zusätzliche Tools (MCP) an – ersetzt das vorherige Extra-Set. */
+  setExtraTools(tools: ToolSet): void {
+    this.extraTools = tools;
   }
 }

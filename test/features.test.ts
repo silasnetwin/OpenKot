@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
@@ -26,6 +26,26 @@ import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js
 import { expandAttachments } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
 import { hasEnoughDiskSpace, ollamaInstallPlan } from "../src/lib/autoSetup.js";
+import {
+  ensureDefaultMcpConfig,
+  globalMcpConfigPath,
+  loadMcpConfigs,
+  normalizeServer,
+  parseAddCommand,
+  parseMcpConfig,
+  setServerEnabled,
+  stripJsonComments,
+} from "../src/mcp/config.js";
+import {
+  formatMcpPromptBlock,
+  MCPManager,
+  needsMcpApproval,
+  prefixedToolName,
+  sanitizeToolName,
+  type McpServerState,
+} from "../src/mcp/manager.js";
+import { MCP_PRESETS } from "../src/mcp/presets.js";
+import { createMcpViewState, handleMcpKey, renderMcpHub } from "../src/tui/mcpView.js";
 import { changedFiles, createOrSwitchBranch, currentBranch, defaultBranch, workingDiff } from "../src/lib/git.js";
 import {
   formatGB,
@@ -584,6 +604,166 @@ try {
       SIDEBAR_WIDTH,
     );
     check(stripAnsi(sidebar.join("\n")).includes("Context"), "Sidebar zeigt Context unter DIENSTE");
+  }
+
+  // 15) MCP: Standard-Config, Transports, Tool-Prefixe, Hub-View & Approval.
+  {
+    // JSONC + Standard-Schema von Claude Desktop/Cursor.
+    const jsonc = `{
+      // Kommentar außerhalb von Strings
+      "mcpServers": {
+        "blender": { "command": "uvx", "args": ["blender-mcp"], "env": { "TOKEN": "\${TEST_MCP_TOKEN}" } },
+        "web": { "type": "http", "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer \${TEST_MCP_TOKEN}" } },
+        "old": { "command": "node", "args": ["server.js"], "disabled": true, "autoApprove": true }
+      }
+    }`;
+    process.env.TEST_MCP_TOKEN = "geheim";
+    const parsed = parseMcpConfig(jsonc);
+    check(Object.keys(parsed.servers).length === 3, "JSONC-Kommentare werden toleriert");
+    check(stripJsonComments('{"a":"//kein kommentar"}').includes("//kein kommentar"), "Strings mit // bleiben heil");
+
+    const blender = normalizeServer("blender", parsed.servers.blender, "mcp.json");
+    check(blender.transport === "stdio" && blender.command === "uvx", "stdio wird aus command erkannt");
+    check(blender.env.TOKEN === "geheim", "Env-Platzhalter werden aufgelöst");
+    const web = normalizeServer("web", parsed.servers.web, "mcp.json");
+    check(
+      web.transport === "http" && web.url?.startsWith("https://") && web.headers.Authorization === "Bearer geheim",
+      "HTTP-Server übernimmt URL und Header",
+    );
+    const old = normalizeServer("old", parsed.servers.old, "mcp.json");
+    check(!old.enabled && old.autoApprove, "disabled/autoApprove werden übernommen");
+    check(
+      normalizeServer("sse", { type: "sse", url: "http://localhost:3000/sse" }, "x").transport === "sse",
+      "type=sse wird verstanden",
+    );
+    check(
+      normalizeServer("h", { transport: "streamable-http", url: "http://localhost/mcp" }, "x").transport === "http",
+      "streamable-http mappt auf http",
+    );
+    delete process.env.TEST_MCP_TOKEN;
+
+    // Global + projektlokal mergen, Projekt gewinnt.
+    const mcpHome = join(standalone, "mcp-home");
+    const globalMcp = globalMcpConfigPath(mcpHome);
+    mkdirSync(join(mcpHome, ".config", "openkot"), { recursive: true });
+    writeFileSync(
+      globalMcp,
+      JSON.stringify({ mcpServers: { shared: { command: "global-cmd" }, onlyGlobal: { command: "g" } } }),
+      "utf8",
+    );
+    const projectMcp = join(standalone, "mcp.json");
+    writeFileSync(
+      projectMcp,
+      JSON.stringify({ mcpServers: { shared: { command: "project-cmd" }, onlyProject: { url: "http://localhost:1234/mcp" } } }),
+      "utf8",
+    );
+    const loaded = loadMcpConfigs(standalone, mcpHome);
+    check(loaded.servers.length === 3, "Global + Projekt werden gemerged");
+    check(loaded.servers.find((server) => server.name === "shared")?.command === "project-cmd", "Projekt überschreibt global");
+    check(loaded.sources.length === 2, "Beide Quellen werden gemeldet");
+
+    check(setServerEnabled(globalMcp, "onlyGlobal", false), "Server lässt sich deaktivieren");
+    check(
+      parseMcpConfig(readFileSync(globalMcp, "utf8")).servers.onlyGlobal?.enabled === false,
+      "Deaktivierung landet in der Datei",
+    );
+
+    // Standard-Datei wird angelegt.
+    const freshHome = join(standalone, "fresh-home");
+    const freshPath = ensureDefaultMcpConfig(freshHome);
+    check(existsSync(freshPath) && readFileSync(freshPath, "utf8").includes("mcpServers"), "Standard-mcp.json wird angelegt");
+
+    // /mcp add: Command-Zeile mit Quotes oder URL.
+    const added = parseAddCommand('blender "uvx" blender-mcp --port 9876');
+    check(added?.name === "blender" && added.config.command === "uvx", "add parst Name und Command");
+    check(added?.config.args?.join(" ") === "blender-mcp --port 9876", "add übernimmt Argumente");
+    check(parseAddCommand("web https://example.com/mcp")?.config.url === "https://example.com/mcp", "add erkennt URLs");
+    check(parseAddCommand("nur-ein-name") === null, "add braucht Name und Command");
+
+    // Tool-Namen: Prefix, Sanitizing, Kollisionen.
+    check(sanitizeToolName("my server/tool!") === "my_server_tool", "Toolnamen werden bereinigt");
+    check(
+      prefixedToolName("blender", "execute_blender_code") === "mcp_blender_execute_blender_code",
+      "Tools tragen den Server-Prefix",
+    );
+    check(prefixedToolName("a", "b", ["mcp_a_b"]) === "mcp_a_b_2", "Kollisionen bekommen einen Suffix");
+    check(needsMcpApproval({}) && !needsMcpApproval({ autoApprove: true }) && !needsMcpApproval({ serverApproved: true }), "Approval-Regel");
+
+    // Manager: Configs laden, Summary zählen, noch nichts verbinden.
+    const manager = new MCPManager({ cwd: standalone, home: mcpHome });
+    manager.load();
+    const mcpSummary = manager.summary();
+    check(mcpSummary.configured === 3 && mcpSummary.enabled === 2, "Manager zählt konfigurierte und aktive Server");
+    check(manager.getTools() && Object.keys(manager.getTools()).length === 0, "Ohne Verbindung keine MCP-Tools");
+    check(manager.describeStates().length === 3, "describeStates listet alle Server");
+    await manager.closeAll();
+
+    // Prompt-Block: nur verbundene Server, mit Tools.
+    const fakeStates: McpServerState[] = [
+      {
+        name: "blender",
+        config: normalizeServer("blender", { command: "uvx", args: ["blender-mcp"] }, "mcp.json"),
+        status: "connected",
+        error: null,
+        tools: ["get_scene_info", "execute_blender_code"],
+        attempts: 0,
+        connectedAt: Date.now(),
+      },
+      {
+        name: "web",
+        config: normalizeServer("web", { url: "https://example.com/mcp" }, "mcp.json"),
+        status: "error",
+        error: "ECONNREFUSED",
+        tools: [],
+        attempts: 1,
+        connectedAt: null,
+      },
+    ];
+    const promptBlock = formatMcpPromptBlock(fakeStates);
+    check(promptBlock.includes("blender (stdio)") && promptBlock.includes("execute_blender_code"), "MCP-Prompt nennt Server und Tools");
+    check(!promptBlock.includes("web"), "Nur verbundene Server landen im Prompt");
+
+    // Hub-Modal: Liste, Status, Presets und Tasten.
+    const hubState = createMcpViewState();
+    const hubText = stripAnsi(
+      renderMcpHub({
+        servers: fakeStates,
+        summary: { configured: 2, enabled: 2, connected: 1, failed: 1, tools: 2 },
+        sources: ["mcp.json"],
+        errors: [],
+        state: hubState,
+        width: 120,
+        height: 34,
+      }).join("\n"),
+    );
+    check(hubText.includes("MCP-HUB") && hubText.includes("blender"), "MCP-Hub listet Server");
+    check(hubText.includes("1/2 verbunden") && hubText.includes("2 Tools"), "MCP-Hub zeigt Verbindungs-Zähler");
+    check(hubText.includes("ECONNREFUSED"), "MCP-Hub zeigt Verbindungsfehler");
+    check(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(hubText), "MCP-Hub bleibt emoji-frei");
+
+    check(handleMcpKey(hubState, { name: "enter" } as Key, fakeStates).type === "toggle", "Enter toggelt den Server");
+    hubState.index = 1;
+    check(handleMcpKey(hubState, { name: "char", text: "r" } as Key, fakeStates).type === "reconnect", "R verbindet neu");
+    check(
+      handleMcpKey(hubState, { name: "char", text: "t" } as Key, fakeStates).type === "none" &&
+        hubState.detailServer === "web",
+      "T öffnet die Tool-Liste",
+    );
+    check(
+      handleMcpKey(hubState, { name: "char", text: "d" } as Key, fakeStates).type === "none" &&
+        hubState.pendingDelete === "web",
+      "Erstes D merkt das Löschen nur vor",
+    );
+    check(handleMcpKey(hubState, { name: "char", text: "d" } as Key, fakeStates).type === "delete", "Zweites D löscht");
+
+    hubState.mode = "presets";
+    hubState.presetIndex = Math.max(0, MCP_PRESETS.findIndex((preset) => preset.id === "blender"));
+    check(handleMcpKey(hubState, { name: "enter" } as Key, fakeStates).type === "add-preset", "Preset Enter fügt hinzu");
+    hubState.presetIndex = MCP_PRESETS.findIndex((preset) => preset.id === "custom");
+    handleMcpKey(hubState, { name: "enter" } as Key, fakeStates);
+    check(hubState.mode === "custom", "Custom-Preset öffnet die Eingabe");
+    for (const char of "foo uvx bar") handleMcpKey(hubState, { name: "char", text: char } as Key, fakeStates);
+    check(handleMcpKey(hubState, { name: "enter" } as Key, fakeStates).type === "add-custom", "Custom-Eingabe wird übernommen");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

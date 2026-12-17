@@ -1,0 +1,507 @@
+import { createMCPClient, type MCPClient, type MCPTransport } from "@ai-sdk/mcp";
+import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
+import type { ToolSet } from "ai";
+import {
+  addServerToConfig,
+  globalMcpConfigPath,
+  loadMcpConfigs,
+  normalizeServer,
+  parseAddCommand,
+  removeServerFromConfig,
+  setServerEnabled,
+  type McpConfigLoadResult,
+  type McpServerConfig,
+  type NormalizedMcpServer,
+} from "./config.js";
+import type { McpPreset } from "./presets.js";
+
+/**
+ * Verbindet mehrere MCP-Server parallel (stdio/http/sse), hält ihre Tools
+ * präfixiert im AI-SDK-Toolset und räumt Child-Prozesse beim Beenden auf.
+ * Die eigentlichen Transporte kommen von @ai-sdk/mcp; der offizielle
+ * @modelcontextprotocol/sdk ist als kompatible Dependency mit installiert.
+ */
+
+export type McpServerStatus = "connecting" | "connected" | "error" | "disabled";
+
+export interface McpServerState {
+  name: string;
+  config: NormalizedMcpServer;
+  status: McpServerStatus;
+  error: string | null;
+  /** Tool-Namen wie vom Server gemeldet (ohne Präfix). */
+  tools: string[];
+  attempts: number;
+  connectedAt: number | null;
+}
+
+export interface McpSummary {
+  configured: number;
+  enabled: number;
+  connected: number;
+  failed: number;
+  tools: number;
+}
+
+export interface McpApprovalRequest {
+  server: string;
+  tool: string;
+  input: unknown;
+}
+
+export type McpApproval = "yes" | "no" | "always";
+
+export interface MCPManagerOptions {
+  cwd?: string;
+  home?: string;
+  /** Bestätigung im Chat; ohne Callback werden MCP-Tools abgelehnt. */
+  approve?: (request: McpApprovalRequest) => Promise<McpApproval>;
+  onChange?: () => void;
+}
+
+interface McpConnection {
+  client: MCPClient;
+  transport: MCPTransport;
+  tools: ToolSet;
+}
+
+const MAX_TOOL_NAME = 64;
+const RECONNECT_DELAYS_MS = [5_000, 15_000, 45_000];
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Toolnamen dürfen nur [a-zA-Z0-9_-] enthalten und max. 64 Zeichen lang sein. */
+export function sanitizeToolName(name: string): string {
+  const clean = name
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return clean || "tool";
+}
+
+/** Muss ein MCP-Tool vor dem Aufruf bestätigt werden? */
+export function needsMcpApproval(options: { autoApprove?: boolean; serverApproved?: boolean }): boolean {
+  return !options.autoApprove && !options.serverApproved;
+}
+
+/** System-Prompt-Überblick über verbundene MCP-Server und ihre Tools. */
+export function formatMcpPromptBlock(
+  servers: readonly Pick<McpServerState, "name" | "status" | "tools" | "config">[],
+): string {
+  const connected = servers.filter((server) => server.status === "connected");
+  if (connected.length === 0) return "";
+  const lines = connected.map((server) => {
+    const tools = server.tools.slice(0, 40).join(", ") || "keine Tools";
+    const more = server.tools.length > 40 ? ` +${server.tools.length - 40}` : "";
+    return `- ${server.name} (${server.config.transport}): ${tools}${more}`;
+  });
+  return `\n\n<mcp-server>\nVerbundene MCP-Server (externe Tools, Namen mit mcp_<server>_<tool>; Aufrufe brauchen ggf. Bestätigung):\n${lines.join("\n")}\n</mcp-server>`;
+}
+
+/** Kollisionsfreier Name: mcp_<server>_<tool>. */
+export function prefixedToolName(server: string, tool: string, existing: readonly string[] = []): string {
+  const base = `mcp_${sanitizeToolName(server)}_${sanitizeToolName(tool)}`.slice(0, MAX_TOOL_NAME);
+  if (!existing.includes(base)) return base;
+  let index = 2;
+  while (existing.includes(`${base.slice(0, MAX_TOOL_NAME - 3)}_${index}`)) index++;
+  return `${base.slice(0, MAX_TOOL_NAME - 3)}_${index}`;
+}
+
+export class MCPManager {
+  private readonly options: MCPManagerOptions;
+  private servers = new Map<string, McpServerState>();
+  private connections = new Map<string, McpConnection>();
+  private pending = new Map<string, Promise<void>>();
+  private approvedServers = new Set<string>();
+  private reconnectTimers = new Map<string, NodeJS.Timeout>();
+  private toolset: ToolSet = {};
+  private closed = false;
+  /** Erhöht sich bei reload/close – alte Verbindungsversuche werden verworfen. */
+  private generation = 0;
+  private lastLoad: McpConfigLoadResult = { servers: [], sources: [], errors: [] };
+
+  constructor(options: MCPManagerOptions = {}) {
+    this.options = options;
+  }
+
+  /** Liest alle Configs und baut die Server-Zustände neu auf (verbindet nicht). */
+  load(): McpConfigLoadResult {
+    this.lastLoad = loadMcpConfigs(this.options.cwd, this.options.home);
+    const next = new Map<string, McpServerState>();
+    for (const config of this.lastLoad.servers) {
+      const previous = this.servers.get(config.name);
+      next.set(config.name, {
+        name: config.name,
+        config,
+        status: config.enabled ? (previous?.status === "connected" ? "connected" : "connecting") : "disabled",
+        error: null,
+        tools: previous?.tools ?? [],
+        attempts: 0,
+        connectedAt: previous?.connectedAt ?? null,
+      });
+    }
+    this.servers = next;
+    return this.lastLoad;
+  }
+
+  get sources(): string[] {
+    return this.lastLoad.sources;
+  }
+
+  get errors(): string[] {
+    return this.lastLoad.errors;
+  }
+
+  /** Verbindet alle aktivierten Server parallel – blockiert nie den Start. */
+  startAll(): void {
+    for (const state of this.servers.values()) {
+      if (state.config.enabled) void this.connect(state.name);
+    }
+  }
+
+  connect(name: string): Promise<void> {
+    const existing = this.pending.get(name);
+    if (existing) return existing;
+    const promise = this.doConnect(name).finally(() => this.pending.delete(name));
+    this.pending.set(name, promise);
+    return promise;
+  }
+
+  private createTransport(config: NormalizedMcpServer): MCPTransport | Parameters<typeof createMCPClient>[0]["transport"] {
+    if (config.transport === "stdio") {
+      // StdioMCPTransport nutzt cross-spawn: npx/uvx .cmd-Shims laufen unter
+      // Windows sauber über cmd.exe, PATH und Env werden korrekt vererbt.
+      return new StdioMCPTransport({
+        command: config.command ?? "node",
+        args: config.args,
+        env: Object.keys(config.env).length > 0 ? config.env : undefined,
+        cwd: config.cwd ?? this.options.cwd,
+        shell: config.shell,
+      });
+    }
+    return {
+      type: config.transport,
+      url: config.url ?? "",
+      headers: Object.keys(config.headers).length > 0 ? config.headers : undefined,
+    };
+  }
+
+  private async doConnect(name: string): Promise<void> {
+    const state = this.servers.get(name);
+    if (!state || !state.config.enabled || this.closed) return;
+    const generation = this.generation;
+
+    // Alte Verbindung desselben Servers zuerst schließen.
+    await this.closeConnection(name);
+    if (generation !== this.generation) return;
+    state.status = "connecting";
+    state.error = null;
+    this.emit();
+
+    let client: MCPClient | null = null;
+    let transport: MCPTransport | null = null;
+    try {
+      const created = this.createTransport(state.config);
+      transport = created instanceof Object && "start" in created ? (created as MCPTransport) : null;
+      client = await createMCPClient({
+        transport: created,
+        clientName: "openKot",
+        initializationOptions: { timeout: 20_000 },
+        onUncaughtError: (error) => {
+          const current = this.servers.get(name);
+          if (!current) return;
+          current.status = "error";
+          current.error = errorText(error);
+          this.emit();
+        },
+      });
+      const rawTools = await client.tools();
+      // Während des Verbindens wurde neu geladen/geschlossen: Ergebnis verwerfen.
+      if (generation !== this.generation || this.closed) {
+        await client.close().catch(() => {});
+        return;
+      }
+      const prefixed: ToolSet = {};
+      const names: string[] = [];
+      for (const [toolName, definition] of Object.entries(rawTools)) {
+        names.push(toolName);
+        prefixed[prefixedToolName(name, toolName, Object.keys(prefixed))] = this.wrapTool(name, toolName, definition);
+      }
+      this.connections.set(name, { client, transport: transport ?? ({} as MCPTransport), tools: prefixed });
+      state.status = "connected";
+      state.tools = names;
+      state.error = null;
+      state.attempts = 0;
+      state.connectedAt = Date.now();
+      this.cancelReconnect(name);
+      this.rebuildToolset();
+    } catch (error) {
+      try {
+        if (client) await client.close();
+        else if (transport) await transport.close();
+      } catch {
+        // Beim Aufräumen nach einem Fehler ist alles Weitere egal.
+      }
+      if (generation !== this.generation || this.closed) return;
+      state.status = "error";
+      state.error = errorText(error);
+      state.tools = [];
+      this.connections.delete(name);
+      this.rebuildToolset();
+      this.scheduleReconnect(name);
+    } finally {
+      this.emit();
+    }
+  }
+
+  /** Kurze Bestätigung vor externen MCP-Tool-Calls (oder autoApprove). */
+  private wrapTool(server: string, toolName: string, definition: object): ToolSet[string] {
+    // Die konkreten Tool-Generics sind pro Server unterschiedlich – hier zählt
+    // nur: bestätigen, dann unverändert ausführen.
+    const original = (definition as { execute?: (input: unknown, options: unknown) => Promise<unknown> })
+      .execute;
+    if (!original) return definition as ToolSet[string];
+    const wrapped = {
+      ...definition,
+      execute: async (input: unknown, options: unknown): Promise<unknown> => {
+        const state = this.servers.get(server);
+        const approved = !needsMcpApproval({
+          autoApprove: state?.config.autoApprove,
+          serverApproved: this.approvedServers.has(server),
+        });
+        if (!approved) {
+          const choice = this.options.approve
+            ? await this.options.approve({ server, tool: toolName, input })
+            : "no";
+          if (choice === "no") throw new Error(`MCP-Tool ${server}/${toolName} wurde nicht bestätigt.`);
+          if (choice === "always") this.approvedServers.add(server);
+        }
+        return original(input, options);
+      },
+    };
+    return wrapped as unknown as ToolSet[string];
+  }
+
+  private rebuildToolset(): void {
+    const merged: ToolSet = {};
+    for (const connection of this.connections.values()) Object.assign(merged, connection.tools);
+    this.toolset = merged;
+  }
+
+  /** Alle MCP-Tools präfixiert – direkt in den AI-SDK-Request mergen. */
+  getTools(): ToolSet {
+    return this.toolset;
+  }
+
+  getStates(): McpServerState[] {
+    return [...this.servers.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  getState(name: string): McpServerState | undefined {
+    return this.servers.get(name);
+  }
+
+  summary(): McpSummary {
+    const all = this.getStates();
+    return {
+      configured: all.length,
+      enabled: all.filter((state) => state.config.enabled).length,
+      connected: all.filter((state) => state.status === "connected").length,
+      failed: all.filter((state) => state.config.enabled && state.status === "error").length,
+      tools: all.filter((state) => state.status === "connected").reduce((sum, state) => sum + state.tools.length, 0),
+    };
+  }
+
+  /** Kurzer System-Prompt-Block mit verbundenen Servern und ihren Tools. */
+  promptBlock(): string {
+    return formatMcpPromptBlock(this.getStates());
+  }
+
+  /** Zeilen für /mcp list und die klassische Ansicht. */
+  describeStates(): string[] {
+    const states = this.getStates();
+    if (states.length === 0) return ["Keine MCP-Server konfiguriert – /mcp öffnet den Hub."];
+    return states.map((state) => {
+      const status =
+        state.status === "connected"
+          ? `verbunden · ${state.tools.length} Tools`
+          : state.status === "disabled"
+            ? "deaktiviert"
+            : state.status === "error"
+              ? `fehler: ${state.error ?? "unbekannt"}`
+              : "verbinde …";
+      const target = state.config.transport === "stdio" ? [state.config.command, ...state.config.args].join(" ") : state.config.url;
+      return `${state.name}  [${state.config.transport}]  ${status}  ${target ?? ""}`.trim();
+    });
+  }
+
+  private emit(): void {
+    this.options.onChange?.();
+  }
+
+  private cancelReconnect(name: string): void {
+    const timer = this.reconnectTimers.get(name);
+    if (timer) clearTimeout(timer);
+    this.reconnectTimers.delete(name);
+  }
+
+  /** Exponentielles Backoff (max. 3 Versuche) – Blender darf später dazukommen. */
+  private scheduleReconnect(name: string): void {
+    const state = this.servers.get(name);
+    if (!state || !state.config.enabled || this.closed || this.reconnectTimers.has(name)) return;
+    if (state.attempts >= RECONNECT_DELAYS_MS.length) return;
+    const delay = RECONNECT_DELAYS_MS[state.attempts] ?? RECONNECT_DELAYS_MS.at(-1) ?? 45_000;
+    state.attempts++;
+    const timer = setTimeout(() => {
+      this.reconnectTimers.delete(name);
+      void this.reconnect(name, false);
+    }, delay);
+    timer.unref?.();
+    this.reconnectTimers.set(name, timer);
+  }
+
+  /** Manueller Reconnect (UI) setzt das Backoff-Budget zurück, der Timer nicht. */
+  async reconnect(name: string, resetAttempts = true): Promise<void> {
+    const state = this.servers.get(name);
+    if (!state) return;
+    if (resetAttempts) state.attempts = 0;
+    await this.closeConnection(name);
+    await this.connect(name);
+  }
+
+  async setEnabled(name: string, enabled: boolean): Promise<boolean> {
+    const state = this.servers.get(name);
+    if (!state) return false;
+    if (!setServerEnabled(state.config.source, name, enabled)) return false;
+    state.config.enabled = enabled;
+    if (enabled) {
+      await this.connect(name);
+    } else {
+      await this.closeConnection(name);
+      state.status = "disabled";
+      state.tools = [];
+      this.rebuildToolset();
+      this.emit();
+    }
+    return true;
+  }
+
+  /** Fügt ein Preset in die globale mcp.json ein (Name wird bei Kollision nummeriert). */
+  async addPreset(preset: McpPreset, path = globalMcpConfigPath(this.options.home)): Promise<string | null> {
+    const base = preset.config.command || preset.config.url ? preset.config : { enabled: true };
+    let name = preset.name;
+    let index = 2;
+    while (this.servers.has(name)) name = `${preset.name}-${index++}`;
+    if (!addServerToConfig(path, name, base as McpServerConfig)) return null;
+    await this.reload();
+    return name;
+  }
+
+  /** `/mcp add` / Custom-Form: Name + Command-Zeile oder URL. */
+  async addCustom(input: string, path = globalMcpConfigPath(this.options.home)): Promise<string | null> {
+    const parsed = parseAddCommand(input);
+    if (!parsed) return null;
+    let name = parsed.name;
+    let index = 2;
+    while (this.servers.has(name)) name = `${parsed.name}-${index++}`;
+    if (!addServerToConfig(path, name, parsed.config)) return null;
+    await this.reload();
+    return name;
+  }
+
+  async removeServer(name: string): Promise<boolean> {
+    const state = this.servers.get(name);
+    if (!state) return false;
+    if (!removeServerFromConfig(state.config.source, name)) return false;
+    await this.reload();
+    return true;
+  }
+
+  /** Tab-Wechsel: projektlokale Configs des neuen cwd laden und neu verbinden. */
+  async setCwd(cwd: string): Promise<void> {
+    if (this.options.cwd === cwd) return;
+    this.options.cwd = cwd;
+    await this.reload();
+  }
+
+  /** Config neu einlesen und alle aktivierten Server frisch verbinden. */
+  async reload(): Promise<void> {
+    this.generation++;
+    await this.closeConnections();
+    this.servers.clear();
+    this.load();
+    this.startAll();
+    this.emit();
+  }
+
+  private async closeConnection(name: string): Promise<void> {
+    this.cancelReconnect(name);
+    const connection = this.connections.get(name);
+    if (!connection) return;
+    this.connections.delete(name);
+    try {
+      await connection.client.close();
+    } catch {
+      // Server war schon weg – egal.
+    }
+    this.rebuildToolset();
+  }
+
+  private async closeConnections(): Promise<void> {
+    const names = [...this.connections.keys()];
+    await Promise.allSettled(names.map((name) => this.closeConnection(name)));
+  }
+
+  /** Sauberes Beenden: alle Verbindungen und Child-Prozesse schließen. */
+  async closeAll(): Promise<void> {
+    this.closed = true;
+    this.generation++;
+    for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
+    this.reconnectTimers.clear();
+    await this.closeConnections();
+    this.toolset = {};
+  }
+
+  /** Synchroner Notfall-Cleanup für process "exit" – killt Child-Prozesse direkt. */
+  closeAllSync(): void {
+    this.closed = true;
+    this.generation++;
+    for (const timer of this.reconnectTimers.values()) clearTimeout(timer);
+    this.reconnectTimers.clear();
+    for (const connection of this.connections.values()) {
+      void connection.client.close().catch(() => {});
+      const child = (connection.transport as unknown as { process?: { kill?: (signal?: NodeJS.Signals) => boolean } })
+        .process;
+      try {
+        child?.kill?.();
+      } catch {
+        // Beim harten Exit ist der Prozess vielleicht schon tot.
+      }
+    }
+    this.connections.clear();
+    this.toolset = {};
+  }
+
+  /**
+   * Hängt Cleanup an SIGINT/SIGTERM/SIGHUP und exit. Die Handler beenden den
+   * Prozess nicht selbst – die bestehenden Terminal-Guards tun das.
+   */
+  installProcessCleanup(): () => void {
+    const onExit = (): void => this.closeAllSync();
+    const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+    const onSignal = (): void => this.closeAllSync();
+    process.once("exit", onExit);
+    for (const signal of signals) process.once(signal, onSignal);
+    return () => {
+      process.removeListener("exit", onExit);
+      for (const signal of signals) process.removeListener(signal, onSignal);
+    };
+  }
+}
+
+/** Normalisiert eine einzelne Server-Definition (für Tests/Config-Anzeige). */
+export function normalizeMcpServer(name: string, raw: McpServerConfig, source = "mcp.json"): NormalizedMcpServer {
+  return normalizeServer(name, raw, source);
+}

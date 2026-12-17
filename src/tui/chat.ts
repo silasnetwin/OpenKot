@@ -64,6 +64,9 @@ import { executeShip, generateShipPlan } from "../commands/ship.js";
 import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
 import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
+import { globalMcpConfigPath } from "../mcp/config.js";
+import { MCPManager } from "../mcp/manager.js";
+import { findPreset } from "../mcp/presets.js";
 import {
   changedFiles,
   createOrSwitchBranch,
@@ -87,6 +90,7 @@ import { renderBox } from "./box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
+import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
 import { diffVisibleRows, createDiffView, renderDiffView, scrollDiffView, type DiffViewState } from "./diffView.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
 import { testConnection } from "./connect.js";
@@ -314,6 +318,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let memoryView: MemoryViewState | null = null;
   /** Offenes /context-Modal (CONTEXT.md ansehen, syncen, zurücksetzen). */
   let contextView: ContextViewState | null = null;
+  /** Offener MCP-Hub (/mcp): Server, Presets, Tools). */
+  let mcpView: McpViewState | null = null;
   /** Offenes Kontext-Menü an einer User-Nachricht. */
   let userMenu: { turnId: number; index: number } | null = null;
   let flashTimer: NodeJS.Timeout | null = null;
@@ -410,6 +416,23 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     showNextConfirm();
   };
 
+  // ── MCP: Server, Tools & Bestätigungen ──────────────────────────────
+  // Verbindet im Hintergrund – die TUI startet nie blockierend auf einen Server.
+  const mcpManager = new MCPManager({
+    cwd,
+    approve: async ({ server, tool }) => {
+      const choice = await askConfirm(activeTab, `MCP-Tool ${server} · ${tool} ausführen?`, {
+        allowAlways: true,
+      });
+      return choice === "always" ? "always" : choice === "yes" ? "yes" : "no";
+    },
+    onChange: () => {
+      const tools = mcpManager.getTools();
+      for (const tab of tabs) tab.session.setExtraTools(tools);
+      refreshMcpUi();
+    },
+  });
+
   const isDirectory = (path: string): boolean => {
     try {
       return existsSync(path) && statSync(path).isDirectory();
@@ -487,6 +510,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
+    // MCP-Tools sind global (ein Manager) – hier das aktuelle Set einhängen.
+    tab.session.setExtraTools(mcpManager.getTools());
     return tab;
   };
 
@@ -528,6 +553,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     liveTimer = tab.liveTimer;
     attachments = tab.attachments;
     mentionMenu = null;
+    // Projektlokale mcp.json gehört zum cwd des Tabs.
+    void mcpManager.setCwd(tab.cwd);
   };
 
   /**
@@ -948,8 +975,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
 
     try {
-      // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md & Projektregeln.
-      turnSession.setSystem(baseSystemPrompt(turnTab.cwd));
+      // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
+      turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd)}${mcpManager.promptBlock()}`);
       await turnSession.runTurn(prompt, {
         abortSignal: controller.signal,
         onEvent: (event) => {
@@ -1511,6 +1538,24 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         ? `${contextLocation.scope === "global" ? "global" : "projekt"} · ${contextCount} Einträge`
         : "leer · /context",
     });
+    // MCP: verbundene Server + geladene Tools, gedimmt ohne Konfiguration.
+    const mcpSummary = mcpManager.summary();
+    entries.push({
+      name: "MCP",
+      ok: mcpSummary.connected > 0,
+      tone:
+        mcpSummary.configured === 0
+          ? "muted"
+          : mcpSummary.failed > 0
+            ? "warn"
+            : mcpSummary.connected > 0
+              ? "ok"
+              : "muted",
+      detail:
+        mcpSummary.configured === 0
+          ? "(0)"
+          : `(${mcpSummary.connected}/${mcpSummary.enabled} · ${mcpSummary.tools} Tools)`,
+    });
     if (activeTab.engine) {
       const harness = detectedHarnesses().find((entry) => entry.id === activeTab.engine);
       entries.push({ name: "Engine", ok: true, detail: harness?.name ?? activeTab.engine });
@@ -1891,6 +1936,112 @@ Bei Konflikten gilt diese Datei.
       .finally(() => {
         tab.contextSyncing = false;
       });
+  };
+
+  // ── /mcp: MCP-Hub (Server, Presets, Tools) ──────────────────────────
+  const openMcpHub = (): void => {
+    mcpView = createMcpViewState();
+    screen.setOverlay((width) =>
+      mcpView
+        ? renderMcpHub({
+            servers: mcpManager.getStates(),
+            summary: mcpManager.summary(),
+            sources: mcpManager.sources,
+            errors: mcpManager.errors,
+            state: mcpView,
+            width,
+            height: term.size().rows,
+          })
+        : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeMcpHub = (): void => {
+    mcpView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  /** Sidebar/DIENSTE und ein offenes Hub-Modal aktuell halten. */
+  const refreshMcpUi = (): void => {
+    if (exiting || !screen) return;
+    screen.setServices([...services, ...contextServiceEntries()]);
+    if (mcpView) screen.scheduleRender();
+  };
+
+  const handleMcpViewKey = async (key: Key): Promise<void> => {
+    if (!mcpView) return;
+    const action = handleMcpKey(mcpView, key, mcpManager.getStates());
+    if (action.type === "none") {
+      screen.renderNow();
+      return;
+    }
+    if (action.type === "close") {
+      closeMcpHub();
+      return;
+    }
+    // Während eines Turns keine Server trennen/neu verbinden.
+    if (busy) {
+      mcpView.status = "Antwort läuft – MCP-Aktionen erst danach.";
+      screen.renderNow();
+      return;
+    }
+
+    switch (action.type) {
+      case "toggle": {
+        const state = mcpManager.getState(action.name);
+        if (!state) break;
+        const wasEnabled = state.config.enabled;
+        mcpView.status = `${action.name} wird ${wasEnabled ? "deaktiviert" : "aktiviert"} …`;
+        screen.renderNow();
+        const ok = await mcpManager.setEnabled(action.name, !wasEnabled);
+        mcpView.status = ok
+          ? `${action.name}: ${wasEnabled ? "deaktiviert" : "aktiv"}.`
+          : "Konnte mcp.json nicht schreiben.";
+        break;
+      }
+      case "reconnect":
+        mcpView.status = `Verbinde ${action.name} neu …`;
+        screen.renderNow();
+        await mcpManager.reconnect(action.name);
+        mcpView.status = `${action.name}: ${mcpManager.getState(action.name)?.status ?? "unbekannt"}.`;
+        break;
+      case "delete": {
+        const ok = await mcpManager.removeServer(action.name);
+        mcpView.status = ok ? `${action.name} aus der Config entfernt.` : "Löschen fehlgeschlagen.";
+        mcpView.index = Math.max(0, mcpView.index - 1);
+        break;
+      }
+      case "edit-config": {
+        const path = action.name ? mcpManager.getState(action.name)?.config.source : undefined;
+        await openPathInEditor(path ?? globalMcpConfigPath());
+        await mcpManager.reload();
+        mcpView.status = "mcp.json neu geladen.";
+        break;
+      }
+      case "add-preset": {
+        const preset = findPreset(action.presetId);
+        if (!preset) break;
+        mcpView.status = `Füge ${preset.label} hinzu …`;
+        screen.renderNow();
+        const name = await mcpManager.addPreset(preset);
+        mcpView.status = name ? `${name} angelegt – verbindet im Hintergrund …` : "Konnte mcp.json nicht schreiben.";
+        break;
+      }
+      case "add-custom": {
+        const name = await mcpManager.addCustom(action.draft);
+        mcpView.status = name
+          ? `${name} angelegt – verbindet im Hintergrund …`
+          : "Ungültig: name command [args…] oder name https://host/mcp";
+        if (name) mcpView.mode = "list";
+        break;
+      }
+    }
+    if (!mcpView) return;
+    mcpView.index = Math.min(mcpView.index, Math.max(0, mcpManager.getStates().length - 1));
+    screen.renderNow();
   };
 
   // ── /diff: schwebender Unified-Diff der Arbeitskopie ───────────────
@@ -2475,6 +2626,7 @@ Bei Konflikten gilt diese Datei.
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
       "  /context  – CONTEXT.md ansehen, aus dem Chat aktualisieren (sync), zurücksetzen",
+      "  /mcp      – MCP-Hub: Server verbinden/an/aus, Presets, Tools · /mcp list|reload|add",
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /commands – Command-Palette (auch Ctrl+P)",
@@ -2734,6 +2886,43 @@ Bei Konflikten gilt diese Datei.
           return;
         }
         openContextView();
+        return;
+      }
+      case "mcp": {
+        const sub = rest.split(/\s+/)[0]?.toLowerCase() ?? "";
+        if (sub === "list") {
+          recorder.lines(mcpManager.describeStates());
+          break;
+        }
+        if (sub === "reload") {
+          recorder.line(hint("Verbinde MCP-Server neu …"));
+          screen.renderNow();
+          await mcpManager.reload();
+          const summary = mcpManager.summary();
+          recorder.line(kot(`MCP neu geladen: ${summary.connected}/${summary.enabled} verbunden · ${summary.tools} Tools`));
+          break;
+        }
+        if (sub === "add") {
+          const input = rest.replace(/^add\s*/i, "");
+          const name = await mcpManager.addCustom(input);
+          recorder.line(
+            name
+              ? kot(`MCP-Server angelegt: ${name}`)
+              : fail("Nutzung: /mcp add <name> <command> [args...]  ·  /mcp add <name> https://host/mcp"),
+          );
+          break;
+        }
+        if (sub === "reconnect") {
+          const name = rest.replace(/^reconnect\s*/i, "").trim();
+          if (!name) {
+            recorder.line(hint("Nutzung: /mcp reconnect <name>"));
+            break;
+          }
+          await mcpManager.reconnect(name);
+          recorder.line(kot(`MCP neu verbunden: ${name} (${mcpManager.getState(name)?.status ?? "unbekannt"})`));
+          break;
+        }
+        openMcpHub();
         return;
       }
       case "remember": {
@@ -3390,6 +3579,11 @@ Bei Konflikten gilt diese Datei.
   // First-Run: ohne lokales Modell und ohne Cloud-Key direkt ins Onboarding.
   if (setupAfterStart || (await needsFirstRunSetup(config))) openSetupWizard();
 
+  // MCP: alle Server im Hintergrund verbinden (Config legt startTui bereits an).
+  mcpManager.load();
+  mcpManager.startAll();
+  const disposeMcpCleanup = mcpManager.installProcessCleanup();
+
   // Dienste-Status im Hintergrund prüfen (Ollama, Git, Ripgrep, MCP).
   void detectServices(config, cwd)
     .then((detected) => {
@@ -3542,6 +3736,10 @@ Bei Konflikten gilt diese Datei.
         await handleContextKey(key);
         continue;
       }
+      if (mcpView) {
+        await handleMcpViewKey(key);
+        continue;
+      }
       if (diffView) {
         handleDiffKey(key);
         continue;
@@ -3598,6 +3796,8 @@ Bei Konflikten gilt diese Datei.
     btwControllers.clear();
     for (const tab of tabs) persistTab(tab);
     process.removeListener("exit", onExit);
+    disposeMcpCleanup();
+    await mcpManager.closeAll();
     screen.setConfirm(null);
     screen.dispose();
     term.dispose();
