@@ -30,7 +30,8 @@
 - **Multi-Tab-Workspaces** – mehrere Chats parallel offen, jeder Tab mit eigenem cwd, Verlauf, Git-Branch und eigenen Token-/Speed-Stats. Tabs per Maus (durchgehende dunkle Tab-Leiste `#111114`, aktiver Tab `#1C1C22` mit Gold-Linien oben/unten), `Ctrl+T` (neu, inkl. Projektordner-Wahl), `Ctrl+W` (zu) und `Alt+1…9` / `Ctrl+Tab` (wechseln).
 - **Pro-Input** – mehrzeiliges Eingabefeld mit Bracketed Paste (`Ctrl+V`), wortweiser Navigation (`Ctrl+←/→`, `Ctrl+Backspace/Delete`), Auswahl (`Ctrl+A`), Zeile leeren (`Ctrl+U`), Prompt-History (`↑/↓`) und bestehendem Ghost-Text (`Tab`).
 - **Live-Telemetrie** – Stoppuhr, tok/s live + Sparkline, TTFT, ETA, Kontext-Balken (`▰▱`) mit Farbampel, Session-Kosten und Dienst-Status (Ollama, Git, Ripgrep, MCP) – ab 100 Spalten, per `/sidebar` umschaltbar.
-- **Smart Context** – `@datei` oder `@src/` im Input hängt Dateien automatisch als Kontext an (mit Token-Vorschau und Tab-Vervollständigung); projektbezogene Fragen bekommen git status, Diffs und Regeln automatisch dazu. Ab 80 % Kontext-Auslastung werden alte Turns komprimiert.
+- **Smart Context** – sobald du `@` tippst, erscheint direkt über der Eingabe ein gefiltertes Datei-Dropdown (max. 6 Treffer mit Pfad, Größe und Token-Schätzung): `↑/↓` wählt, `Tab` vervollständigt den Pfad und hängt die Datei als Kontext an. `@datei` oder `@src/` im Input wird beim Senden automatisch expandiert; projektbezogene Fragen bekommen git status, Diffs und Regeln automatisch dazu. Ab 80 % Kontext-Auslastung werden alte Turns komprimiert.
+- **/btw – parallele Nebenfrage** – `/btw <frage>` geht auch mitten in einem laufenden Turn: ein eigener, leichter Read-only-Request mit Repo-Kontext antwortet in einer abgesetzten BTW-Notizkarte (`[Schließen]` oder automatisch weg beim nächsten Turn), ohne die Haupt-Session zu stoppen oder zu verändern.
 - **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
 - **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
@@ -105,7 +106,8 @@ ok check        # oder direkt: Änderungen prüfen
 | `/rename <titel>` | Session umbenennen |
 | `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
-| `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – mit Live-Test |
+| `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
+| `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
 | `/check` | Diff-Review starten |

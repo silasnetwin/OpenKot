@@ -28,7 +28,7 @@ interface VisualLine {
 
 /** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
 export interface ScreenPill {
-  action: "copy-answer" | "regen-answer" | "copy-code" | "user-menu";
+  action: "copy-answer" | "regen-answer" | "copy-code" | "user-menu" | "close-btw";
   /** Turn-ID, Codeblock-ID oder User-Nachrichten-ID. */
   ref: number;
   label: string;
@@ -39,7 +39,8 @@ type LogEntry =
   | string
   | { card: string; ref?: number }
   | { actions: string; pills: ScreenPill[] }
-  | { code: { language: string; code: string; highlighted: string[]; ref: number } };
+  | { code: { language: string; code: string; highlighted: string[]; ref: number } }
+  | { btw: { id: number; text: string; pending: boolean } };
 
 interface LogHit extends ScreenPill {
   row: number;
@@ -123,6 +124,8 @@ export class Screen {
   private lastChatHeight = 20;
   private lastLeftWidth = 80;
   private overlayPlacement: { x: number; y: number } | null = null;
+  /** Kompakte Vorschlagsliste direkt über der Eingabe (z. B. @-Dateien). */
+  private inputMenu: string[] = [];
   private suspended = false;
   private cursorPosition: { row: number; col: number } | null = null;
   private overlay: ((width: number) => string[]) | null = null;
@@ -193,6 +196,34 @@ export class Screen {
   /** Roher Inhalt zu einer Codeblock-Referenz (fürs Kopieren). */
   payloadFor(ref: number): string | undefined {
     return this.codePayloads.get(ref);
+  }
+
+  /** Kompakte Vorschlagsliste über der Eingabe (null blendet sie aus). */
+  setInputMenu(lines: string[] | null): void {
+    this.inputMenu = lines ?? [];
+  }
+
+  /** BTW-Nebenfrage als abgesetzte Notizkarte anhängen. */
+  writeBtw(id: number, text: string, pending = false): void {
+    this.pushLog({ btw: { id, text, pending } });
+  }
+
+  /** Antwort einer laufenden BTW-Karte nachträglich einsetzen. */
+  updateBtw(id: number, text: string, pending = false): void {
+    for (const entry of this.logLines) {
+      if (typeof entry !== "object" || !("btw" in entry) || entry.btw.id !== id) continue;
+      entry.btw.text = text;
+      entry.btw.pending = pending;
+      this.logVersion++;
+      return;
+    }
+  }
+
+  /** Alle BTW-Karten entfernen (Schließen oder nächster Turn). */
+  clearBtw(): void {
+    const before = this.logLines.length;
+    this.logLines = this.logLines.filter((entry) => typeof entry === "string" || !("btw" in entry));
+    if (this.logLines.length !== before) this.logVersion++;
   }
 
   /** Schneidet das Log auf `length` Einträge zurück (Edit/Löschen/Regenerate). */
@@ -481,12 +512,6 @@ export class Screen {
       return card([this.cardLine(question, leftWidth)]);
     }
 
-    if (this.busy) {
-      const spinner = brand.amber(this.nextSpinnerFrame());
-      const line = `${spinner} ${chalk.gray("openKot arbeitet…  ·  Ctrl+C bricht ab")}`;
-      return card([this.cardLine(line, leftWidth)]);
-    }
-
     const visual = this.inputVisualLines(textWidth);
     const cursorLine = this.cursorLineIndex(visual);
     const inputHeight = Math.min(MAX_INPUT_LINES, Math.max(1, visual.length));
@@ -501,7 +526,10 @@ export class Screen {
       if (!this.inputValue) {
         // Cursor sitzt am Anfang der Placeholder-/Ghost-Zeile.
         cursorPosition = { row: index, col: 3 };
-        const text = this.ghostText ? ghostHint(this.ghostText) : chalk.gray(PLACEHOLDER);
+        // Während eines Turns bleibt die Eingabe offen – für /btw.
+        const text = this.ghostText
+          ? ghostHint(this.ghostText)
+          : chalk.gray(this.busy ? "/btw <frage> – parallele Nebenfrage …" : PLACEHOLDER);
         return this.cardLine(` ${text}`, leftWidth);
       }
       // Ghost-Text hängt ausgegraut hinter dem Cursor (nur am Zeilenende sinnvoll).
@@ -516,7 +544,11 @@ export class Screen {
       return this.cardLine(` ${this.styledLineText(line)}${ghost}`, leftWidth);
     });
 
-    const hintRows = this.inputHint ? [padAnsi(` ${chalk.gray(this.inputHint)}`, leftWidth)] : [];
+    const busyHint = this.busy
+      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Ctrl+C bricht ab  ·  /btw <frage> parallel")}`
+      : null;
+    const hintText = this.inputHint ?? busyHint;
+    const hintRows = hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [];
     return card(rows, cursorPosition, hintRows);
   }
 
@@ -545,7 +577,33 @@ export class Screen {
       return { lines, hits };
     }
     if ("actions" in entry) return this.actionLines(entry.actions, entry.pills, width);
+    if ("btw" in entry) return this.btwLines(entry.btw, width);
     return this.codeBlockLines(entry.code, width);
+  }
+
+  /** BTW-Nebenfrage: eigener Rahmen mit [Schließen]-Pill im Header. */
+  private btwLines(btw: { id: number; text: string; pending: boolean }, width: number): EntryRender {
+    const boxWidth = Math.max(20, width);
+    const inner = boxWidth - 2;
+    const border = brand.warmGray;
+    const pill = "[Schließen]";
+    const pillWidth = visibleWidth(pill);
+    const state = btw.pending ? "denkt nach …" : "Antwort";
+    const fill = Math.max(1, inner - visibleWidth(state) - pillWidth - 10);
+    let top = `${border("╭─")} ${brand.amber(`BTW · ${state}`)} ${border("─".repeat(fill))} `;
+    const pillStart = visibleWidth(top);
+    top += `${brand.sand(pill)} ${border("─╮")}`;
+
+    const lines = [padAnsi(top, boxWidth)];
+    const body = btw.text ? wrapAnsi(btw.text, Math.max(1, inner - 2)) : [""];
+    for (const line of body) {
+      lines.push(`${border("│")}${padAnsi(` ${line}`, inner)}${border("│")}`);
+    }
+    lines.push(border(`╰${"─".repeat(inner)}╯`));
+    return {
+      lines,
+      hits: [{ row: 0, start: pillStart, end: pillStart + pillWidth, action: "close-btw", ref: btw.id, label: "Schließen" }],
+    };
   }
 
   /** Meta-Zeile: Text links (gekürzt), Pills rechtsbündig und klickbar. */
@@ -664,7 +722,8 @@ export class Screen {
     const logo = openKotBanner()
       .replace(/^\n+|\n+$/g, "")
       .split("\n");
-    const blockHeight = logo.length + EMPTY_META_HEIGHT + EMPTY_GAP + input.rows.length + EMPTY_GAP + 1;
+    const blockHeight =
+      logo.length + EMPTY_META_HEIGHT + EMPTY_GAP + this.inputMenu.length + input.rows.length + EMPTY_GAP + 1;
     const top = tabHeight + Math.max(0, Math.floor((bodyHeight - blockHeight) / 2));
     const frame: string[] = new Array(height).fill("");
     const centered = (line: string): string =>
@@ -687,6 +746,11 @@ export class Screen {
     row += EMPTY_GAP;
 
     const cardOffset = Math.max(0, Math.floor((width - cardWidth) / 2));
+    // @-Datei-Menü direkt über der Eingabe-Card, bündig mit ihr.
+    for (const line of this.inputMenu) {
+      if (row < height) frame[row] = `${" ".repeat(cardOffset)}${padAnsi(line, cardWidth)}`;
+      row++;
+    }
     const inputTop = row;
     for (const line of input.rows) {
       if (row < height) frame[row] = `${" ".repeat(cardOffset)}${line}`;
@@ -752,7 +816,8 @@ export class Screen {
     const leftWidth = width - sidebarWidth - separatorWidth;
 
     const input = this.composeInput(leftWidth);
-    const inputHeight = input.inputHeight + input.hintHeight;
+    const menuHeight = this.inputMenu.length;
+    const inputHeight = input.inputHeight + input.hintHeight + menuHeight;
     // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
     const spacerHeight = 1;
@@ -770,13 +835,15 @@ export class Screen {
     this.logHits = log.hits.map((hit) => ({ ...hit, row: hit.row + tabHeight + headerHeight + spacerHeight }));
     const left: string[] = [topBar, ""];
     for (let row = 0; row < chatHeight; row++) left.push(log.lines[row] ?? "");
+    // Datei-Menü sitzt direkt über der Eingabe-Card.
+    left.push(...this.inputMenu);
     left.push(...input.rows);
     left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
 
-    // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat-Bereich davor).
+    // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü davor).
     this.cursorPosition = input.cursor
       ? {
-          row: tabHeight + headerHeight + spacerHeight + chatHeight + input.cursor.row,
+          row: tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight + input.cursor.row,
           col: input.cursor.col,
         }
       : null;
@@ -817,11 +884,14 @@ export class Screen {
     const y = this.overlayPlacement
       ? Math.max(0, Math.min(this.overlayPlacement.y, height - lines.length))
       : Math.max(0, Math.floor((height - lines.length) / 2));
+    const rightWidth = Math.max(0, width - x - boxWidth);
     for (let index = 0; index < lines.length && y + index < height; index++) {
       const base = frame[y + index] ?? "";
-      const left = sliceAnsi(base, 0, x);
-      const right = sliceAnsi(base, x + boxWidth, width);
-      frame[y + index] = padAnsi(`${left}${padAnsi(lines[index], boxWidth)}${right}`, width);
+      // Beide Seiten auf exakte Spaltenbreite auffüllen: kurze/leere
+      // Hintergrundzeilen dürfen das Modal nicht nach links verschieben.
+      const left = padAnsi(sliceAnsi(base, 0, x), x);
+      const right = padAnsi(sliceAnsi(base, x + boxWidth, width), rightWidth);
+      frame[y + index] = `${left}${padAnsi(lines[index], boxWidth)}${right}`;
     }
   }
 
@@ -866,7 +936,7 @@ export class Screen {
     }
 
     // Cursor: in der Eingabe-Card sichtbar, sonst versteckt – nur bei Änderung.
-    const cursor = !this.busy && !this.confirmState && this.cursorPosition ? this.cursorPosition : null;
+    const cursor = !this.confirmState && this.cursorPosition ? this.cursorPosition : null;
     const shown = cursor !== null;
     const moved =
       cursor !== null && (this.lastCursor?.row !== cursor.row || this.lastCursor?.col !== cursor.col);

@@ -19,7 +19,7 @@ import { collectAutoContext, expandMentions, matchMention } from "../src/agent/s
 import { baseSystemPrompt } from "../src/agent/system.js";
 import { parseLooseJson, repairJsonToolCall } from "../src/agent/toolRepair.js";
 import { createSession, deleteSession, listSessions, loadSession, saveSession, titleFromMessage } from "../src/session/store.js";
-import { padAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
+import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { renderBox } from "../src/tui/box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp } from "../src/tui/completion.js";
 import {
@@ -156,6 +156,13 @@ function check(condition: boolean, label: string): void {
   check(truncateAnsi(chalk.green("abcdef"), 3).endsWith("\x1b[0m"), "Gekürzter Text bekommt einen Reset");
   check(visibleWidth(padAnsi("abc", 10)) === 10, "Auffüllen auf Wunschbreite");
   check(stripAnsi(chalk.red("x")).trim() === "x", "stripAnsi entfernt Codes");
+
+  const level = chalk.level;
+  chalk.level = 3;
+  const sliced = sliceAnsi(`${chalk.red("aa")}${chalk.blue("bb")}${chalk.green("cc")}`, 2, 5);
+  check(stripAnsi(sliced) === "bbc", "sliceAnsi schneidet exakt auf sichtbare Spalten");
+  check(sliced.includes("\x1b[34m"), "sliceAnsi behält SGR-Wechsel innerhalb des Ausschnitts");
+  chalk.level = level;
 }
 
 // 7) Screen-Layout: Left-Bar, Sidebar ab 100 Spalten, Footer, Eingabe-Card.
@@ -239,6 +246,22 @@ function check(condition: boolean, label: string): void {
   check(stripAnsi(frame[overlayRow]).indexOf("hallo") > 30, "Overlay sitzt horizontal zentriert");
   screen.setOverlay(null);
   check(!screen.overlayOpen, "Overlay lässt sich schließen");
+
+  // Regression: Overlay über dem zentrierten Startscreen – Rahmen bleibt heil.
+  const empty = new Screen(fakeTerm(100, 24), stats, { title: "Leer" });
+  empty.setOverlay((width) => renderPaletteBox({ query: "", selected: 0, width }));
+  const emptyRows = empty.compose().map((line) => stripAnsi(line));
+  const boxStart = emptyRows.findIndex((row) => row.includes("BEFEHLE"));
+  const boxEnd = emptyRows.findIndex((row, index) => index > boxStart && row.trimStart().startsWith("╰"));
+  check(boxStart > 0 && boxEnd > boxStart, "Overlay-Box ist auf dem Startscreen vollständig");
+  check(
+    emptyRows.slice(boxStart, boxEnd + 1).every((row) => "╭│╰".includes(row[16] ?? "")),
+    "Overlay bleibt exakt zentriert (linker Rahmen bei Spalte 16)",
+  );
+  check(
+    emptyRows.slice(boxStart, boxEnd + 1).every((row) => "╮│╯".includes(row[16 + 68 - 1] ?? "")),
+    "Overlay-Rahmen ist rechts geschlossen",
+  );
 }
 
 // 7d0) Tab-Titel: OSC-Sequenz bei jedem Redraw, folgt dem Session-Titel.
@@ -670,6 +693,35 @@ function check(condition: boolean, label: string): void {
   screen.scrollBy(-1000);
   check(screen.scrolledBack === 0, "PageDown bis unten aktiviert Auto-Scroll wieder");
   check(screen.compose().map((line) => stripAnsi(line)).join("\n").includes("Zeile 99"), "Unten ist die neueste Zeile sichtbar");
+}
+
+// 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 24), stats, { title: "Menü" });
+
+  screen.setInputMenu([" ▸ src/a.ts  1 KB · ~250 tok", "   src/b.ts  2 KB · ~500 tok"]);
+  const rows = screen.compose().map((line) => stripAnsi(line));
+  const menuRow = rows.findIndex((row) => row.includes("src/a.ts"));
+  const inputRow = rows.findIndex((row) => row.includes("Frage, Aufgabe"));
+  check(menuRow > 0 && menuRow < inputRow, "Datei-Menü sitzt direkt über der Eingabe");
+  check(rows.every((row) => visibleWidth(row) === 80), "Menü hält die Terminalbreite");
+
+  screen.setInputMenu(null);
+  const id = 9;
+  screen.writeBtw(id, "Kurze Antwort", false);
+  const btwRows = screen.compose().map((line) => stripAnsi(line));
+  const btwRow = btwRows.findIndex((row) => row.includes("BTW"));
+  check(btwRow > 0 && btwRows.some((row) => row.includes("Kurze Antwort")), "BTW-Karte wird gerendert");
+  const pillX = btwRows[btwRow].indexOf("[Schließen]") + 1;
+  check(screen.pillAt(pillX, btwRow)?.action === "close-btw", "[Schließen] ist klickbar");
+
+  screen.updateBtw(id, "Neue Antwort", false);
+  check(stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich aktualisieren");
+  screen.clearBtw();
+  check(!stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich schließen");
 }
 
 // 8) /stats-Report.

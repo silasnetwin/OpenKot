@@ -83,6 +83,9 @@ export function sliceAnsi(text: string, start: number, end: number): string {
     if (token.ansi) {
       if (token.value === "\x1b[0m" || token.value === "\x1b[m") active = "";
       else if (/^\x1b\[[0-9;]*m$/.test(token.value)) active += token.value;
+      // SGR-Wechsel innerhalb des Ausschnitts erhalten – sonst verliert der
+      // rechte Rand des Overlays seine Farben und der Rahmen wirkt zerrissen.
+      if (emitted && column < end) out += token.value;
       continue;
     }
     const tokenWidth = stringWidth(token.value);

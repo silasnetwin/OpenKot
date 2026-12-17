@@ -1,5 +1,5 @@
 import { isCancel, select } from "@clack/prompts";
-import type { LanguageModel, ModelMessage } from "ai";
+import { generateText, type LanguageModel, type ModelMessage } from "ai";
 import chalk from "chalk";
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -58,7 +58,7 @@ import {
   type ConnectState,
 } from "./connectModal.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
-import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
+import { createHubState, formatBytes, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
 import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { createStreamRenderer, highlightCode } from "./render.js";
@@ -240,11 +240,20 @@ export async function runChatTui(): Promise<void> {
   /** Turns des aktiven Tabs (für Edit/Löschen/Neu) + stabile IDs. */
   let turns: TurnRecord[] = [];
   let turnCounter = 0;
+  /** Laufende /btw-Nebenfragen (parallel zum Haupt-Turn, read-only). */
+  let btwCounter = 0;
+  const btwControllers = new Map<number, AbortController>();
 
   let inputValue = "";
   let cursor = 0;
   let selectionAnchor: number | null = null;
   let followUp: string | null = null;
+  /** @-Datei-Dropdown über der Eingabe (null = geschlossen). */
+  let mentionMenu: {
+    token: string;
+    index: number;
+    items: Array<{ path: string; size: number; tokens: number }>;
+  } | null = null;
   let history: string[] = [];
   let historyIndex = -1;
   let historyDraft = "";
@@ -599,31 +608,59 @@ export async function runChatTui(): Promise<void> {
     screen.setGhost(null);
   };
 
+  /** Kompakte @-Dateiliste: Pfad + Größe/Token-Schätzung, max. 6 Treffer. */
+  const renderMentionMenu = (): string[] => {
+    if (!mentionMenu) return [];
+    return mentionMenu.items.map((item, index) => {
+      const selected = index === mentionMenu?.index;
+      const marker = selected ? brand.amber("▸") : " ";
+      const path = selected ? bold(brand.white(item.path)) : brand.white(item.path);
+      const meta = chalk.gray(`${formatBytes(item.size)} · ~${formatTokens(item.tokens)} tok`);
+      return ` ${marker} ${path}  ${meta}`;
+    });
+  };
+
+  const closeMentionMenu = (): void => {
+    mentionMenu = null;
+    screen.setInputMenu(null);
+  };
+
   const updateHint = (): void => {
     if (inputValue.startsWith("/") && !inputValue.includes(" ")) {
       const slash = slashCompletion(inputValue);
       screen.setInputHint(slash ? slash.matches.map((command) => `/${command}`).join("   ") : null);
+      closeMentionMenu();
       return;
     }
     const mention = currentMention(inputValue, cursor);
     if (!mention || mention.token.length === 0) {
       screen.setInputHint(null);
+      closeMentionMenu();
       return;
     }
-    const matches = matchMention(repoFiles(cwd), mention.token, 3);
+    const matches = matchMention(repoFiles(cwd), mention.token, 6);
     if (matches.length === 0) {
       screen.setInputHint(`@${mention.token} – keine Treffer`);
+      closeMentionMenu();
       return;
     }
-    const preview = matches.map((file) => {
-      try {
-        const tokens = Math.ceil(statSync(resolve(cwd, file)).size / 4);
-        return `${file} · ~${formatTokens(tokens)} tok`;
-      } catch {
-        return file;
-      }
-    });
-    screen.setInputHint(`@ ${preview.join("   ")}${matches.length > 1 ? "   Tab vervollständigt" : ""}`);
+    // Auswahl behalten, solange das Token gleich bleibt – sonst oben starten.
+    const keep = mentionMenu && mentionMenu.token === mention.token ? mentionMenu.index : 0;
+    mentionMenu = {
+      token: mention.token,
+      index: Math.min(keep, matches.length - 1),
+      items: matches.map((file) => {
+        let size = 0;
+        try {
+          size = statSync(resolve(cwd, file)).size;
+        } catch {
+          // Datei zwischen Scan und Zugriff verschwunden – Größe 0 anzeigen.
+        }
+        return { path: file, size, tokens: Math.ceil(size / 4) };
+      }),
+    };
+    screen.setInputMenu(renderMentionMenu());
+    screen.setInputHint(null);
   };
 
   const updateCompletions = (): void => {
@@ -762,17 +799,55 @@ export async function runChatTui(): Promise<void> {
         turnState.controller = null;
         screen.setStatus(aborted ? "Abgebrochen" : "Bereit");
         screen.setBusy(false);
-        setInput("");
+        // Eingabe nicht löschen: der Nutzer kann während des Turns /btw getippt haben.
         followUp = nextFollowUp;
         updateCompletions();
         screen.renderNow();
       } else {
-        turnTab.input = "";
-        turnTab.cursor = 0;
-        turnTab.selectionAnchor = null;
         turnTab.followUp = nextFollowUp;
       }
       persistTab(turnTab);
+    }
+  };
+
+  // ── /btw: parallele, read-only Nebenfrage ───────────────────────────
+
+  /** Alle BTW-Karten entfernen und laufende Requests abbrechen. */
+  const closeAllBtw = (): void => {
+    for (const controller of btwControllers.values()) controller.abort();
+    btwControllers.clear();
+    screen.clearBtw();
+  };
+
+  /**
+   * Startet einen eigenen, leichten Read-only-Request mit Repo-Kontext.
+   * Die Haupt-Session bleibt unangetastet – kein Push in ihre Messages.
+   */
+  const runBtw = async (question: string): Promise<void> => {
+    const id = ++btwCounter;
+    const controller = new AbortController();
+    btwControllers.set(id, controller);
+    screen.writeBtw(id, question, true);
+    screen.renderNow();
+
+    const auto = collectAutoContext(question, cwd);
+    try {
+      const result = await generateText({
+        model: activeModel,
+        system: `${baseSystemPrompt(cwd)}
+
+BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
+Ändere keine Dateien, starte keine Befehle und fasse dich kurz (max. ~120 Wörter).`,
+        prompt: [question, auto.text].filter(Boolean).join("\n\n"),
+        maxOutputTokens: 700,
+        abortSignal: controller.signal,
+      });
+      screen.updateBtw(id, result.text.trim() || "(keine Antwort)");
+    } catch (error) {
+      screen.updateBtw(id, isAbortError(error) ? "(abgebrochen)" : `Fehler: ${describeAgentError(error)}`);
+    } finally {
+      btwControllers.delete(id);
+      screen.scheduleRender();
     }
   };
 
@@ -1280,6 +1355,7 @@ export async function runChatTui(): Promise<void> {
       "  /rename <titel> – Tab/Session umbenennen",
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
+      "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /commands – Command-Palette (auch Ctrl+P)",
       "  /stats    – detaillierte Session-Statistik",
       "  /sidebar  – Sidebar ein-/ausblenden",
@@ -1485,7 +1561,12 @@ export async function runChatTui(): Promise<void> {
       case "commands":
         openPalette();
         return;
+      case "btw":
+        if (!rest) recorder.line(hint("Nutzung: /btw <frage>"));
+        else void runBtw(rest);
+        break;
       case "clear":
+        closeAllBtw();
         session.clear();
         journal.clear();
         stats.reset();
@@ -1564,6 +1645,21 @@ export async function runChatTui(): Promise<void> {
   // abbrechen und /undo seine Bestätigung bekommen kann.
   const submit = (): void => {
     const line = inputValue.trim();
+
+    // Während eines laufenden Turns ist /btw die einzige erlaubte Eingabe.
+    if (busy) {
+      if (/^\/btw(\s|$)/i.test(line)) {
+        const question = line.replace(/^\/btw\s*/i, "").trim();
+        setInput("");
+        if (question) void runBtw(question);
+        else flash("Nutzung: /btw <frage>");
+      } else {
+        flash("Antwort läuft – /btw <frage> geht parallel");
+      }
+      screen.renderNow();
+      return;
+    }
+
     setInput("");
     followUp = null;
     updateCompletions();
@@ -1573,6 +1669,8 @@ export async function runChatTui(): Promise<void> {
       screen.renderNow();
       return;
     }
+    // BTW-Notizen verschwinden beim nächsten echten Turn.
+    closeAllBtw();
     history.push(line);
     screen.resetScroll();
     // Ankerpunkte für Bearbeiten/Löschen/Neu festhalten – noch vor Leerzeile und Karte.
@@ -1745,6 +1843,13 @@ export async function runChatTui(): Promise<void> {
       openUserMenu(pill.ref, x, y);
       return;
     }
+    if (pill.action === "close-btw") {
+      btwControllers.get(pill.ref)?.abort();
+      btwControllers.delete(pill.ref);
+      screen.clearBtw();
+      screen.renderNow();
+      return;
+    }
     const turn = turns.find((record) => record.id === pill.ref);
     if (pill.action === "copy-code") {
       const code = screen.payloadFor(pill.ref);
@@ -1780,6 +1885,36 @@ export async function runChatTui(): Promise<void> {
   };
 
   const handleEditKey = async (key: Key): Promise<void> => {
+    // @-Datei-Dropdown: Pfeile wählen, Tab übernimmt, Esc schließt.
+    if (mentionMenu) {
+      if (key.name === "down" || key.name === "up") {
+        const delta = key.name === "down" ? 1 : -1;
+        mentionMenu.index =
+          (mentionMenu.index + delta + mentionMenu.items.length) % mentionMenu.items.length;
+        screen.setInputMenu(renderMentionMenu());
+        screen.scheduleRender();
+        return;
+      }
+      if (key.name === "tab") {
+        const mention = currentMention(inputValue, cursor);
+        const item = mentionMenu.items[mentionMenu.index];
+        if (mention && item) {
+          // Pfad einsetzen + Leerzeichen: schließt das Token und damit das Menü.
+          const value = `${inputValue.slice(0, mention.start)}@${item.path} ${inputValue.slice(mention.end)}`;
+          setInput(value, mention.start + 1 + item.path.length + 1);
+          closeMentionMenu();
+        }
+        updateCompletions();
+        screen.scheduleRender();
+        return;
+      }
+      if (key.name === "escape") {
+        closeMentionMenu();
+        screen.scheduleRender();
+        return;
+      }
+    }
+
     switch (key.name) {
       case "char":
         insertText(key.text ?? "");
@@ -2101,7 +2236,11 @@ export async function runChatTui(): Promise<void> {
           screen.setStatus("Bricht ab…");
           screen.renderNow();
           turnState.controller.abort();
+          continue;
         }
+        // Tippen bleibt erlaubt, damit /btw während des Turns funktioniert –
+        // submit blockt normale Turns, solange eine Antwort läuft.
+        await handleEditKey(key);
         continue;
       }
 
@@ -2110,6 +2249,8 @@ export async function runChatTui(): Promise<void> {
     }
   } finally {
     offResize();
+    for (const controller of btwControllers.values()) controller.abort();
+    btwControllers.clear();
     for (const tab of tabs) persistTab(tab);
     process.removeListener("exit", onExit);
     screen.setConfirm(null);

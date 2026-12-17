@@ -3,6 +3,7 @@ import { currentMention, matchMention } from "../agent/smartContext.js";
 /** Alle Slash-Commands, die im Chat verfügbar sind. */
 export const SLASH_COMMANDS = [
   "new",
+  "btw",
   "models",
   "sessions",
   "rename",
