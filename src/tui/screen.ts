@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import stringWidth from "string-width";
+import { openKotBanner } from "../lib/banner.js";
 import { brand, getUiOutput, setUiOutput } from "../lib/ui.js";
 import { padAnsi, sliceAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { ServiceStatus } from "./services.js";
@@ -32,8 +33,26 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 const MAX_LOG_LINES = 4000;
 const MAX_INPUT_LINES = 5;
 /** Dunkler Karten-Hintergrund für User-Nachrichten und die Eingabe. */
-const CARD_BG = "#16161A";
-const PLACEHOLDER = "Frage, Aufgabe oder /command …  (@datei für Kontext)";
+const CARD_BG = "#18181C";
+const PLACEHOLDER = "Frage, Aufgabe oder /command …";
+/** Start-Eingabe bleibt kompakt und zentriert – wie bei OpenCode. */
+const EMPTY_CARD_MAX_WIDTH = 76;
+const EMPTY_GAP = 2;
+
+export type EmptyAction = "palette" | "models" | "connect" | "mention";
+
+interface EmptyHint {
+  key: string;
+  label: string;
+  action: EmptyAction;
+}
+
+const EMPTY_HINTS: readonly EmptyHint[] = [
+  { key: "Ctrl+P", label: "Befehle", action: "palette" },
+  { key: "/models", label: "Modelle", action: "models" },
+  { key: "/connect", label: "Provider", action: "connect" },
+  { key: "@", label: "Datei anhängen", action: "mention" },
+];
 
 export interface ScreenOptions {
   title?: string;
@@ -71,6 +90,12 @@ export class Screen {
   private cursorPosition: { row: number; col: number } | null = null;
   private overlay: ((width: number) => string[]) | null = null;
   private tabBar: { labels: string[]; active: number } | null = null;
+  // Flush-Zustand: nur echte Änderungen schreiben.
+  private lastTitle = "";
+  private lastCursor: { row: number; col: number } | null = null;
+  private lastCursorShown = false;
+  /** Klickbare Schnellstart-Hints im zentrierten Empty-State. */
+  private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
 
   constructor(
     readonly term: Terminal,
@@ -167,6 +192,19 @@ export class Screen {
     if (!this.tabBar) return null;
     const width = Math.max(40, this.term.size().columns);
     return tabHitAt(renderTabBar(this.tabBar.labels, this.tabBar.active, width), x);
+  }
+
+  /** Klick-Treffer auf den Schnellstart-Hints des Empty-States (x/y 0-basiert). */
+  emptyActionAt(x: number, y: number): EmptyAction | null {
+    for (const hit of this.emptyHits) {
+      if (hit.row === y && x >= hit.start && x < hit.end) return hit.action;
+    }
+    return null;
+  }
+
+  /** True, solange der aktive Tab noch keine Nachricht hat (zentrierter Startscreen). */
+  get isEmptyState(): boolean {
+    return this.logLines.length === 0 && this.partial.length === 0;
   }
 
   get input(): string {
@@ -417,17 +455,109 @@ export class Screen {
     const tabHeight = this.tabBar ? TAB_BAR_HEIGHT : 0;
     const bodyHeight = height - tabHeight;
 
+    this.cursorPosition = null;
+    this.emptyHits = [];
+    if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
+    return this.composeChat(width, height, bodyHeight, tabHeight);
+  }
+
+  /** Zentrierter Startscreen: Logo, kompakte Eingabe-Card (max. 76), Schnellstart-Hints. */
+  private composeEmpty(width: number, height: number, tabHeight: number, bodyHeight: number): string[] {
+    const cardWidth = Math.min(EMPTY_CARD_MAX_WIDTH, Math.max(20, width - 4));
+    const input = this.composeInput(cardWidth);
+    const logo = openKotBanner()
+      .replace(/^\n+|\n+$/g, "")
+      .split("\n");
+    const blockHeight = logo.length + EMPTY_GAP + input.rows.length + EMPTY_GAP + 1;
+    const top = tabHeight + Math.max(0, Math.floor((bodyHeight - blockHeight) / 2));
+    const frame: string[] = new Array(height).fill("");
+
+    if (this.tabBar) {
+      const bar = renderTabBar(this.tabBar.labels, this.tabBar.active, width);
+      for (let row = 0; row < bar.lines.length && row < height; row++) frame[row] = bar.lines[row];
+    }
+
+    let row = top;
+    for (const line of logo) {
+      if (row >= height) break;
+      const offset = Math.max(0, Math.floor((width - visibleWidth(line)) / 2));
+      frame[row] = `${" ".repeat(offset)}${line}`;
+      row++;
+    }
+    row += EMPTY_GAP;
+
+    const cardOffset = Math.max(0, Math.floor((width - cardWidth) / 2));
+    const inputTop = row;
+    for (const line of input.rows) {
+      if (row < height) frame[row] = `${" ".repeat(cardOffset)}${line}`;
+      row++;
+    }
+    row += EMPTY_GAP;
+
+    if (row < height) {
+      const hint = this.renderEmptyHints(width, row);
+      frame[row] = hint.line;
+      this.emptyHits = hint.hits;
+    }
+
+    // Cursor sitzt in der zentrierten Eingabe-Card.
+    this.cursorPosition = input.cursor
+      ? { row: inputTop + input.cursor.row, col: cardOffset + input.cursor.col }
+      : null;
+    if (this.overlay || this.busy || this.confirmState) this.cursorPosition = null;
+
+    // Overlays (z. B. Model-Hub) schweben über dem Startscreen.
+    if (this.overlay) this.paintOverlay(frame, width, height);
+    return frame.map((line) => padAnsi(line, width));
+  }
+
+  /** Schnellstart-Zeile unter der Eingabe; bei schmalen Terminals nur die Tasten. */
+  private renderEmptyHints(
+    width: number,
+    row: number,
+  ): { line: string; hits: Array<{ action: EmptyAction; row: number; start: number; end: number }> } {
+    const separator = chalk.hex("#3B342B")(" · ");
+    const separatorWidth = visibleWidth(separator);
+    const partsFor = (compact: boolean) =>
+      EMPTY_HINTS.map((hint) => ({
+        action: hint.action,
+        text: compact ? brand.amber(hint.key) : `${brand.amber(hint.key)} ${chalk.gray(hint.label)}`,
+      }));
+    const measure = (parts: Array<{ text: string }>): number =>
+      parts.reduce((sum, part) => sum + visibleWidth(part.text), 0) + separatorWidth * Math.max(0, parts.length - 1);
+
+    let parts = partsFor(false);
+    if (measure(parts) > width - 2) parts = partsFor(true);
+    const total = measure(parts);
+    let x = Math.max(0, Math.floor((width - total) / 2));
+    const hits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
+    let line = " ".repeat(x);
+    parts.forEach((part, index) => {
+      if (index > 0) {
+        line += separator;
+        x += separatorWidth;
+      }
+      const partWidth = visibleWidth(part.text);
+      hits.push({ action: part.action, row, start: x, end: x + partWidth });
+      line += part.text;
+      x += partWidth;
+    });
+    return { line, hits };
+  }
+
+  private composeChat(width: number, height: number, bodyHeight: number, tabHeight: number): string[] {
     const sidebarOn = this.sidebarEnabled();
     const sidebarWidth = sidebarOn ? Math.min(SIDEBAR_WIDTH, width - 50) : 0;
     const separatorWidth = sidebarOn ? 1 : 0;
     const leftWidth = width - sidebarWidth - separatorWidth;
 
-    this.cursorPosition = null;
     const input = this.composeInput(leftWidth);
     const inputHeight = input.inputHeight + input.hintHeight;
+    // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
+    const spacerHeight = 1;
     const footerHeight = 1;
-    const chatHeight = Math.max(1, bodyHeight - headerHeight - inputHeight - footerHeight);
+    const chatHeight = Math.max(1, bodyHeight - headerHeight - spacerHeight - inputHeight - footerHeight);
 
     const topBar = renderTopBar(
       { title: this.title, branch: this.branch, status: this.status, scrolledBack: this.scrollOffset },
@@ -438,15 +568,17 @@ export class Screen {
       this.scrollOffset === 0
         ? this.visibleLog(leftWidth, chatHeight)
         : this.visibleLog(leftWidth, chatHeight + this.scrollOffset).slice(0, chatHeight);
-    // Oben ausrichten: der Start-Banner sitzt ganz oben, nicht über der Eingabe.
-    const left: string[] = [topBar];
+    const left: string[] = [topBar, ""];
     for (let row = 0; row < chatHeight; row++) left.push(log[row] ?? "");
     left.push(...input.rows);
     left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
 
-    // Cursor absolut positionieren (Tab-Leiste + Header + Chat-Bereich davor).
+    // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat-Bereich davor).
     this.cursorPosition = input.cursor
-      ? { row: tabHeight + headerHeight + chatHeight + input.cursor.row, col: input.cursor.col }
+      ? {
+          row: tabHeight + headerHeight + spacerHeight + chatHeight + input.cursor.row,
+          col: input.cursor.col,
+        }
       : null;
     // Bei offenem Overlay gehört der Cursor der Palette (eigener Block-Cursor im Fenster).
     if (this.overlay) this.cursorPosition = null;
@@ -457,7 +589,8 @@ export class Screen {
 
     const frame: string[] = [];
     if (this.tabBar) {
-      frame.push(padAnsi(renderTabBar(this.tabBar.labels, this.tabBar.active, width).line, width));
+      const bar = renderTabBar(this.tabBar.labels, this.tabBar.active, width);
+      for (const line of bar.lines) frame.push(padAnsi(line, width));
     }
     for (let row = 0; row < bodyHeight; row++) {
       const leftLine = padAnsi(left[row] ?? "", leftWidth);
@@ -496,8 +629,7 @@ export class Screen {
 
   /**
    * OSC-0-Sequenz für den Tab-Titel: `oK | <Chat-Titel>`.
-   * Wird bei jedem Redraw mitgeschrieben, damit PowerShell & Co. den Titel
-   * nicht wieder überschreiben. Steuerzeichen werden entfernt.
+   * Steuerzeichen werden entfernt; gesendet wird sie nur bei echter Änderung.
    */
   private tabTitle(): string {
     const clean = this.title.replace(/[\x00-\x1f\x7f]/g, " ").replace(/\s+/g, " ").trim();
@@ -505,21 +637,43 @@ export class Screen {
     return `\x1b]0;oK | ${short || "Chat"}\x07`;
   }
 
+  /**
+   * Schreibt alle Änderungen eines Frames als EINEN String in genau einem
+   * process.stdout.write – inklusive Synchronized-Output-Klammer. Unveränderte
+   * Zeilen, Titel und Cursorzustand erzeugen keine Ausgabe.
+   */
   private flush(frame: string[]): void {
-    // Immer zuerst der Tab-Titel – bei jedem Redraw.
-    let out = this.tabTitle();
-    if (this.frame === null) out += "\x1b[2J";
+    let out = "";
+
+    const title = this.tabTitle();
+    if (title !== this.lastTitle) {
+      out += title;
+      this.lastTitle = title;
+    }
+
+    if (this.frame === null) {
+      out += "\x1b[2J\x1b[H";
+      // Nach dem Cursor-Home muss die Cursorposition neu gesetzt werden.
+      this.lastCursor = null;
+    }
     for (let row = 0; row < frame.length; row++) {
-      if (this.frame?.[row] === frame[row]) continue;
+      if (this.frame !== null && this.frame[row] === frame[row]) continue;
       out += `\x1b[${row + 1};1H${frame[row]}\x1b[K`;
     }
 
-    // Cursor: in der Eingabe-Card sichtbar, sonst versteckt.
-    if (!this.busy && !this.confirmState && this.cursorPosition) {
-      out += `\x1b[${this.cursorPosition.row + 1};${this.cursorPosition.col}H\x1b[?25h`;
-    } else {
-      out += "\x1b[?25l";
+    // Cursor: in der Eingabe-Card sichtbar, sonst versteckt – nur bei Änderung.
+    const cursor = !this.busy && !this.confirmState && this.cursorPosition ? this.cursorPosition : null;
+    const shown = cursor !== null;
+    const moved =
+      cursor !== null && (this.lastCursor?.row !== cursor.row || this.lastCursor?.col !== cursor.col);
+    if (cursor && (moved || (shown && !this.lastCursorShown))) {
+      out += `\x1b[${cursor.row + 1};${cursor.col}H`;
     }
+    if (shown !== this.lastCursorShown) {
+      out += shown ? "\x1b[?25h" : "\x1b[?25l";
+    }
+    this.lastCursor = cursor;
+    this.lastCursorShown = shown;
 
     if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
     this.frame = frame;
@@ -532,18 +686,22 @@ export class Screen {
     }
     // Während clack-Prompts gehört der Bildschirm dem Prompt – nicht reinmalen.
     if (this.suspended) return;
-    if (this.term.takeResized()) this.frame = null;
+    if (this.term.takeResized()) {
+      this.frame = null;
+      this.lastCursor = null;
+      this.lastCursorShown = false;
+    }
     this.flush(this.compose());
   }
 
-  /** Drosselt Neuzeichnungen während des Streamings (max. ~30 fps). */
+  /** Drosselt Neuzeichnungen auf max. 60 FPS (16 ms) – schnelles Tippen bündelt Frames. */
   scheduleRender(): void {
     if (this.suspended) return;
     if (this.renderTimer) return;
     this.renderTimer = setTimeout(() => {
       this.renderTimer = null;
       this.renderNow();
-    }, 33);
+    }, 16);
   }
 
   async withSuspended<T>(fn: () => Promise<T>): Promise<T> {
@@ -563,7 +721,11 @@ export class Screen {
       setUiOutput(previousOutput);
       this.suspended = false;
       this.term.resume();
-      this.invalidate();
+      // Nach suspend/resume hat das Terminal Cursor & Titel selbst angefasst.
+      this.frame = null;
+      this.lastCursor = null;
+      this.lastCursorShown = false;
+      this.lastTitle = "";
       this.renderNow();
     }
   }

@@ -26,8 +26,8 @@
 
 ## Features
 
-- **Pro-Workspace-TUI** – `ok` ohne Argumente startet das Vollbild-Layout: links Chat, Top-Bar und Eingabe-Card, rechts das cleane Sidebar-Panel. Flackerfrei per ANSI-Zeilendiff, mit Resize-Handling.
-- **Multi-Tab-Workspaces** – mehrere Chats parallel offen, jeder Tab mit eigenem cwd, Verlauf, Git-Branch und eigenen Token-/Speed-Stats. Tabs per Maus (`[ 1: Chat × ] [ + ]`), `Ctrl+T` (neu, inkl. Projektordner-Wahl), `Ctrl+W` (zu) und `Alt+1…9` / `Ctrl+Tab` (wechseln).
+- **Pro-Workspace-TUI** – `ok` ohne Argumente startet mit einem zentrierten Startscreen im OpenCode-Stil: kompaktes openKot-Logo im Gold-Verlauf, Eingabe-Card (max. 76 Spalten) und Schnellstart-Hints. Sobald die erste Nachricht fällt, wechselt die Ansicht nahtlos in den Chat mit Top-Bar, User-Karten über die volle Panelbreite und unten fixierter Eingabe-Card. Flackerfrei per ANSI-Zeilendiff, mit Resize-Handling.
+- **Multi-Tab-Workspaces** – mehrere Chats parallel offen, jeder Tab mit eigenem cwd, Verlauf, Git-Branch und eigenen Token-/Speed-Stats. Tabs per Maus (durchgehende dunkle Tab-Leiste `#111114`, aktiver Tab `#1C1C22` mit Gold-Linien oben/unten), `Ctrl+T` (neu, inkl. Projektordner-Wahl), `Ctrl+W` (zu) und `Alt+1…9` / `Ctrl+Tab` (wechseln).
 - **Pro-Input** – mehrzeiliges Eingabefeld mit Bracketed Paste (`Ctrl+V`), wortweiser Navigation (`Ctrl+←/→`, `Ctrl+Backspace/Delete`), Auswahl (`Ctrl+A`), Zeile leeren (`Ctrl+U`), Prompt-History (`↑/↓`) und bestehendem Ghost-Text (`Tab`).
 - **Live-Telemetrie** – Stoppuhr, tok/s live + Sparkline, TTFT, ETA, Kontext-Balken (`▰▱`) mit Farbampel, Session-Kosten und Dienst-Status (Ollama, Git, Ripgrep, MCP) – ab 100 Spalten, per `/sidebar` umschaltbar.
 - **Smart Context** – `@datei` oder `@src/` im Input hängt Dateien automatisch als Kontext an (mit Token-Vorschau und Tab-Vervollständigung); projektbezogene Fragen bekommen git status, Diffs und Regeln automatisch dazu. Ab 80 % Kontext-Auslastung werden alte Turns komprimiert.
@@ -120,7 +120,7 @@ Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet Datei-Vors
 
 Links: **Top-Bar** (Session-Titel + Git-Branch, rechts der Live-Status), der scrollbare **Chat-Verlauf** und darunter die **Eingabe-Card** (mehrzeilig, goldene Akzentlinie `┃`). Ganz unten die **Footer-Bar**: `~/pfad:branch` links, Token-Auslastung und `Ctrl+P` rechts.
 
-User-Nachrichten erscheinen als dezente dunkle Karten (`#16161A`) mit Amber-Gold-Kante, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
+Der **Startscreen** (leerer Tab) zentriert Logo, Eingabe-Card (`#18181C`, max. 76 Spalten, 1 Zeile Padding oben/unten, Gold-Kante `┃`) und eine dezente Hinweiszeile (`Ctrl+P Befehle · /models Modelle · /connect Provider · @ Datei anhängen`). Im **aktiven Chat** stehen Top-Bar und eine Zeile Luft oben, User-Nachrichten erscheinen als dunkle Karten (`#18181C`) mit Gold-Kante über die volle Panelbreite, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
 
 Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter einer feinen Trennlinie `│`:
 
@@ -130,7 +130,7 @@ Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter eine
 | Speed | Stoppuhr, tok/s live + Sparkline `▁▂▃▅▇█`, TTFT, ETA, Tool-Calls |
 | Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep` … plus MCP-Server aus `~/.config/openkot/mcp.json` |
 
-Rendering läuft über ein ANSI-Zeilendiff (nur geänderte Zeilen, synchronisierte Update-Blöcke) – kein Flackern, auch beim Resize.
+Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames werden in **einem** String gebündelt und mit genau einem `process.stdout.write` in Synchronized-Output-Klammern (`\x1b[?2026h … \x1b[?2026l`) geschrieben – gedrosselt auf max. 60 FPS (16 ms) beim Tippen. Der OSC-Tab-Titel wird nur bei echter Titeländerung gesendet, Maus-Tracking ist strikt auf reine Klicks (1000/1006, niemals Motion-Events) beschränkt. Kein Flackern, kein Lag unter Windows Terminal, auch beim Resize.
 
 ## Sessions & Smart Context
 
@@ -168,7 +168,9 @@ Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~
 
 Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 
-**OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`, Key über `OPENCODE_API_KEY` oder `/connect`. Free-Modelle (z. B. `big-pickle`) kosten nichts, das Free-Tier kann an den OpenCode-Account gebunden sein.
+**OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`, Key über `OPENCODE_API_KEY` oder `/connect`. Free-Modelle (z. B. `big-pickle`, `subq-savant-1.4-free`) kosten nichts, das Free-Tier kann an den OpenCode-Account gebunden sein.
+
+Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config/opencode/opencode.json` und `~/.config/opencode/service.json`, fragt die verfügbaren Modelle asynchron und gecacht über `opencode models` ab und listet sie ganz oben unter **OPENCODE** (Free-Modelle mit Badge `FREE · über OpenCode (0,00 € · regulär ~5–15 $/Mio. Tokens)`). **Enter** auf einem Modell übernimmt Endpoint und Token ohne Key-Abfrage in `~/.config/openkot/config.json`, testet die Verbindung und aktiviert das Modell sofort – Secrets werden nie im Klartext angezeigt.
 
 **OpenRouter und eigene Endpoints** verbindest du mit `/connect` (in der TUI) oder `ok config`: OpenRouter nutzt `https://openrouter.ai/api/v1`, „Custom“ jede beliebige OpenAI-kompatible Base-URL. Die Verbindung wird beim Speichern mit einem echten Mini-Request geprüft, bevor sie aktiv wird.
 

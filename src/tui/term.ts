@@ -117,6 +117,14 @@ const PASTE_START = "\x1b[200~";
 const PASTE_END = "\x1b[201~";
 
 /**
+ * Nur reine Klicks (1000) + SGR-Koordinaten (1006). Motion-Tracking
+ * (1002/1003) wird absichtlich NIE aktiviert: sonst flutet das Terminal die
+ * TUI bei jeder Mausbewegung mit Events und demoliert die Latenz.
+ */
+const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
+const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
+
+/**
  * Rohes Terminal: Alternate Screen, Raw Mode, Tastatur-Parsing.
  * Liefert Keys als AsyncIterator – Escape-Sequenzen werden aus chunks zusammengesetzt.
  */
@@ -280,7 +288,7 @@ export class Terminal {
   suspend(): void {
     if (!this.entered) return;
     this.entered = false;
-    process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l");
+    process.stdout.write(`${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
   }
 
@@ -288,7 +296,7 @@ export class Terminal {
   resume(): void {
     if (this.entered || this.closed) return;
     this.entered = true;
-    process.stdout.write("\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h");
+    process.stdout.write(`\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${MOUSE_ON}`);
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
       process.stdin.resume();

@@ -89,6 +89,6 @@ fi
 printf '\n'
 gold "  ────────────────────────────────────────────"
 gold "   ✦  openKot wurde installiert!"
-gold "   Starte jetzt mit:  ok"
 gold "  ────────────────────────────────────────────"
+gold "   Starte jetzt mit:  ok"
 printf '\n'

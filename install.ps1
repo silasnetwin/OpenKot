@@ -112,8 +112,8 @@ try {
     Write-Host ""
     Write-Gold "  ────────────────────────────────────────────"
     Write-Gold "   ✦  openKot wurde installiert!"
-    Write-Gold "   Starte jetzt mit:  ok"
     Write-Gold "  ────────────────────────────────────────────"
+    Write-Gold "   Starte jetzt mit:  ok"
     Write-Host ""
 }
 catch {

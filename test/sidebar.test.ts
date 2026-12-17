@@ -44,7 +44,7 @@ import {
   SessionStats,
 } from "../src/tui/stats.js";
 import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
-import { renderTabBar, tabHitAt } from "../src/tui/tabs.js";
+import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { Terminal } from "../src/tui/term.js";
 
 let checks = 0;
@@ -249,10 +249,15 @@ function check(condition: boolean, label: string): void {
   const output = written.join("");
   check(output.includes("\x1b]0;oK | Mein Chat\x07"), "Tab-Titel enthält oK und den Chat-Titel");
   check(
-    (output.match(/\x1b\]0;oK \| Mein Chat\x07/g) ?? []).length === 2,
-    "Titel wird bei jedem Redraw erneut geschrieben",
+    (output.match(/\x1b\]0;oK \| Mein Chat\x07/g) ?? []).length === 1,
+    "Titel wird nur einmal geschrieben, solange er sich nicht ändert",
   );
   check(output.includes("\x1b]0;oK | Neuer Titel\x07"), "Titel folgt dem Session-Wechsel");
+  check(
+    written.every((chunk) => chunk.startsWith("\x1b[?2026h") && chunk.endsWith("\x1b[?2026l")),
+    "Jeder Frame ist ein einzelner synchronisierter Write",
+  );
+  check(written.length === 2, "Unveränderter Redraw schreibt gar nichts, Titelwechsel genau einen Frame");
 }
 
 // 7d) Command-Palette: Filter, Auswahl-Highlight und exakte Boxbreite.
@@ -360,12 +365,21 @@ function check(condition: boolean, label: string): void {
   check(windowedText.includes("OPENCODE") && windowedText.includes("↓"), "Fenster zeigt Auswahl-Kontext und Mehr-Hinweis");
 }
 
-// 7f) Tab-Leiste: Rendering und Maus-Hit-Regionen teilen sich dieselbe Geometrie.
+// 7f) Tab-Leiste: dunkle Vollbreiten-Bar, aktiver Tab mit Gold-Linien statt Klammern.
 {
+  // Farberkennung im Test erzwingen (nicht-TTY würde sonst ohne SGR rendern).
+  chalk.level = 3;
   const bar = renderTabBar(["Chat", "Projekt"], 0, 100);
-  const text = stripAnsi(bar.line);
+  check(bar.lines.length === TAB_BAR_HEIGHT && TAB_BAR_HEIGHT === 3, "Tab-Leiste hat drei Zeilen");
+  check(bar.lines.every((line) => visibleWidth(line) === 100), "Tab-Leiste füllt die volle Breite exakt");
+  const text = bar.lines.map((line) => stripAnsi(line)).join("\n");
+  const labelRow = stripAnsi(bar.lines[1]);
   check(text.includes("1: Chat") && text.includes("2: Projekt") && text.includes("+"), "Tab-Leiste zeigt Tabs und [+]");
-  check(text.startsWith(" [ 1: Chat"), "Erster Tab beginnt mit Klammer");
+  check(!text.includes("[") && !text.includes("]"), "Tab-Leiste nutzt keine eckigen Klammern mehr");
+  check(labelRow.startsWith(" 1: Chat ×  2: Projekt ×  + "), "Beschriftungszeile zeigt Name, × und +");
+  check(bar.lines[0].includes("▔") && bar.lines[2].includes("▁"), "Aktiver Tab hat obere und untere Gold-Linie");
+  check(bar.lines[1].includes("\x1b[48;2;28;28;34m"), "Aktiver Tab nutzt den helleren Hintergrund #1C1C22");
+  check(bar.lines[0].includes("\x1b[48;2;17;17;20m"), "Leiste nutzt den dunklen Hintergrund #111114");
 
   const chatHit = bar.hits.find((hit) => hit.kind === "tab" && hit.index === 0);
   check(chatHit !== undefined, "Tab 1 hat eine Hit-Region");
@@ -377,7 +391,7 @@ function check(condition: boolean, label: string): void {
   check(tabHitAt(bar, 999) === null, "Klick außerhalb trifft nichts");
 
   const wide = renderTabBar(["x".repeat(80)], 0, 120);
-  check(stripAnsi(wide.line).includes("…"), "Lange Tab-Titel werden gekürzt");
+  check(stripAnsi(wide.lines.join("\n")).includes("…"), "Lange Tab-Titel werden gekürzt");
 
   const tabScreen = new Screen(
     { size: () => ({ columns: 100, rows: 24 }), takeResized: () => false } as unknown as Terminal,
@@ -386,11 +400,48 @@ function check(condition: boolean, label: string): void {
   );
   tabScreen.setTabs(["Chat", "Projekt"], 1);
   const tabFrame = tabScreen.compose();
-  check(stripAnsi(tabFrame[0]).includes("2: Projekt"), "Screen rendert die Tab-Leiste ganz oben");
-  check(tabFrame.length === 24, "Tab-Leiste kostet keine zusätzliche Höhe");
+  check(stripAnsi(tabFrame[1]).includes("2: Projekt"), "Screen rendert die Tab-Leiste ganz oben");
+  check(tabFrame.length === 24, "Tab-Leiste hält die Terminalhöhe ein");
   const screenBar = renderTabBar(["Chat", "Projekt"], 1, 100);
   const newRegion = screenBar.hits.find((hit) => hit.kind === "new")!;
   check(tabScreen.tabAt(newRegion.start)?.kind === "new", "Screen-Hit-Test nutzt dieselbe Geometrie");
+  chalk.level = 0;
+}
+
+// 7f2) Zentrierter Empty-State: Logo, kompakte Eingabe-Card (max. 76) und Schnellstart-Hints.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(120, 32), stats, { title: "Neu", branch: "main", folder: "C:\\demo" });
+  check(screen.isEmptyState, "Frischer Tab ist im Empty-State");
+  const frame = screen.compose();
+  const rows = frame.map((line) => stripAnsi(line));
+  check(rows.every((row) => visibleWidth(row) === 120), "Empty-State-Zeilen sind exakt terminalbreit");
+  const hintRow = rows.findIndex((row) => row.includes("Ctrl+P Befehle"));
+  check(hintRow > 0, "Schnellstart-Hints erscheinen unter der Eingabe");
+  check(rows[hintRow].includes("/models Modelle") && rows[hintRow].includes("/connect Provider") && rows[hintRow].includes("@ Datei anhängen"), "Alle Schnellstart-Hints sind da");
+  const logoRow = rows.findIndex((row) => row.trim().length > 0);
+  const inputRow = rows.findIndex((row) => row.includes("Frage, Aufgabe oder /command"));
+  check(logoRow > 0 && logoRow < inputRow && inputRow < hintRow, "openKot-Logo sitzt über der Eingabe, Hints darunter");
+  const cardStart = rows[inputRow].indexOf("┃");
+  const cardWidth = visibleWidth(rows[inputRow].slice(cardStart, cardStart + 76));
+  check(cardWidth === 76 && cardStart === 22, "Eingabe-Card ist max. 76 breit und horizontal zentriert");
+  check(rows.length === 32 && logoRow >= 6, "Logo-Card-Hint-Block ist vertikal zentriert");
+  check(!rows.join("\n").includes("KONTEXT") && !rows.join("\n").includes("Befehle\n"), "Startscreen zeigt keine Sidebar");
+
+  const hit = screen.emptyActionAt(rows[hintRow].indexOf("Ctrl+P Befehle") + 1, hintRow);
+  check(hit === "palette", "Klick auf Ctrl+P-Hint liefert die Palette-Aktion");
+  const modelsHit = screen.emptyActionAt(rows[hintRow].indexOf("/models Modelle") + 2, hintRow);
+  check(modelsHit === "models", "Klick auf /models-Hint liefert die Modell-Aktion");
+  check(screen.emptyActionAt(1, 1) === null, "Klick außerhalb der Hints trifft nichts");
+
+  // Sobald die erste Nachricht im Log landet, wechselt der Screen in den Chat-Modus.
+  screen.writeCard("Hallo");
+  check(!screen.isEmptyState, "Mit Nachricht ist der Empty-State vorbei");
+  const chatText = stripAnsi(screen.compose().join("\n"));
+  check(chatText.includes("Hallo"), "Chat-Ansicht zeigt die User-Karte");
+  check(chatText.includes("Neu") && chatText.includes("⎇ main"), "Chat-Ansicht zeigt die Top-Bar");
 }
 
 // 7g) Prompt-Editor: Wortgrenzen, Zeilen und vertikale Bewegung.

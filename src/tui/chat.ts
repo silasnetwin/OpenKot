@@ -30,7 +30,6 @@ import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
-import { openKotBanner } from "../lib/banner.js";
 import { currentBranch } from "../lib/git.js";
 import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
 import {
@@ -380,9 +379,8 @@ export async function runChatTui(): Promise<void> {
       sidebar: true,
     });
     screen.setServices(services);
+    // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
     replayTranscript(activeTab);
-    // Frische Tabs bekommen den Start-Banner wie beim ersten Start.
-    if (current.transcript.length === 0) welcome();
     screen.setInput(inputValue, cursor, selectionRange());
     updateCompletions();
     screen.setStatus(busy ? stats.status : "Bereit");
@@ -482,15 +480,6 @@ export async function runChatTui(): Promise<void> {
 
   const persist = (): void => persistTab(activeTab);
 
-  const welcome = (): void => {
-    const banner = openKotBanner().replace(/^\n+/, "").replace(/\n+$/, "");
-    recorder.line(banner);
-    recorder.line(`  ${bold("openKot")} ${hint(`· ok · ${describeModel(config)}`)}`);
-    recorder.line(hint(`  ${cwd}`));
-    recorder.line(hint("  @datei Kontext · /help Befehle · Ctrl+P Palette · Ctrl+J neue Zeile"));
-    recorder.line("");
-  };
-
   // ── Ghost-Text & Hinweise ───────────────────────────────────────────
   const updateGhost = (): void => {
     if (inputValue.length === 0) {
@@ -500,6 +489,11 @@ export async function runChatTui(): Promise<void> {
     const slash = slashCompletion(inputValue);
     if (slash) {
       screen.setGhost(slash.ghost || null);
+      return;
+    }
+    // Dateiliste nur anfassen, wenn wirklich ein @-Token getippt wird.
+    if (!currentMention(inputValue, cursor)) {
+      screen.setGhost(null);
       return;
     }
     const mention = mentionCompletion(inputValue, cursor, repoFiles(cwd));
@@ -1517,7 +1511,8 @@ export async function runChatTui(): Promise<void> {
         break;
     }
     updateCompletions();
-    screen.renderNow();
+    // Tippen wird auf max. 60 FPS gebündelt – nicht jeder Anschlag erzwingt einen Frame.
+    screen.scheduleRender();
   };
 
   // ── Start ──────────────────────────────────────────────────────────
@@ -1527,7 +1522,6 @@ export async function runChatTui(): Promise<void> {
     screen.invalidate();
     screen.renderNow();
   });
-  welcome();
   updateCompletions();
   screen.renderNow();
 
@@ -1569,17 +1563,34 @@ export async function runChatTui(): Promise<void> {
 
   const handleMouse = (key: Key): void => {
     const mouse = key.mouse;
-    if (!mouse) return;
-    // Wheel scrollt den Chat, egal wo die Maus steht.
+    if (!mouse || mouse.release) return;
+    // Rad scrollt den Chat, egal wo die Maus steht (im Startscreen gibt es nichts zu scrollen).
     if (mouse.button === 64) {
-      screen.scrollBy(1);
+      if (!screen.isEmptyState) screen.scrollBy(1);
       return;
     }
     if (mouse.button === 65) {
-      screen.scrollBy(-1);
+      if (!screen.isEmptyState) screen.scrollBy(-1);
       return;
     }
-    if (mouse.release || mouse.button !== 0 || mouse.y !== 1) return;
+    if (mouse.button !== 0) return;
+
+    // Startscreen: Klick auf die Schnellstart-Hints (Befehle, Modelle, Provider, @).
+    if (screen.isEmptyState) {
+      const action = screen.emptyActionAt(mouse.x - 1, mouse.y - 1);
+      if (!action) return;
+      if (action === "palette") openPalette();
+      else if (action === "models") openHub("cloud");
+      else if (action === "connect") void connect();
+      else if (action === "mention") {
+        setInput(`${inputValue}@`, cursor + 1);
+        screen.renderNow();
+      }
+      return;
+    }
+
+    // Tab-Leiste: nur die Beschriftungszeile (Zeile 2 der dreizeiligen Bar) trifft Tabs.
+    if (mouse.y !== 2) return;
     const hit = screen.tabAt(mouse.x - 1);
     if (!hit) return;
     if (hit.kind === "tab") switchTab(tabs[hit.index]);
