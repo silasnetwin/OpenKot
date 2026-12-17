@@ -16,6 +16,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "models", label: "Model-Hub", hint: "/models" },
   { value: "sessions", label: "Session laden", hint: "/sessions" },
   { value: "connect", label: "Provider verbinden", hint: "/connect" },
+  { value: "soul", label: "SOUL.md ansehen/bearbeiten", hint: "/soul" },
   { value: "check", label: "Diff prüfen", hint: "/check" },
   { value: "commit", label: "Commit erstellen", hint: "/commit" },
   { value: "model", label: "Modell wechseln", hint: "/model" },

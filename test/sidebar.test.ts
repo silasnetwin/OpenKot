@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
@@ -16,7 +16,9 @@ import {
 import { compressMessages, estimateMessageTokens } from "../src/agent/compress.js";
 import { parsePullLine } from "../src/agent/ollama.js";
 import { collectAutoContext, expandMentions, matchMention } from "../src/agent/smartContext.js";
+import { DEFAULT_SOUL, ensureGlobalSoul, globalSoulPath, loadSouls } from "../src/agent/context.js";
 import { baseSystemPrompt } from "../src/agent/system.js";
+import { renderSoulBox } from "../src/tui/soulView.js";
 import { parseLooseJson, repairJsonToolCall } from "../src/agent/toolRepair.js";
 import { createSession, deleteSession, listSessions, loadSession, saveSession, titleFromMessage } from "../src/session/store.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
@@ -317,6 +319,7 @@ function check(condition: boolean, label: string): void {
 
   const empty = stripAnsi(renderPaletteBox({ query: "zzz", selected: 0, width: 120 }).join("\n"));
   check(empty.includes("keine Treffer"), "Leere Trefferliste hat einen Hinweis");
+  check(filterPaletteActions("soul").some((action) => action.value === "soul"), "SOUL.md ist in der Palette");
 }
 
 // 7e) Model-Hub: Kataloge, Download-Fortschritt & Rendering.
@@ -722,6 +725,57 @@ function check(condition: boolean, label: string): void {
   check(stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich aktualisieren");
   screen.clearBtw();
   check(!stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich schließen");
+}
+
+// 7n) SOUL.md: globale Datei, lokale Ergänzung, getrennte Prompt-Blöcke & Vorschau.
+{
+  const home = mkdtempSync(join(tmpdir(), "ck-home-"));
+  try {
+    const globalPath = globalSoulPath(home);
+    check(!existsSync(globalPath), "Globale SOUL.md fehlt zu Beginn");
+    check(ensureGlobalSoul(home) === globalPath && existsSync(globalPath), "Erster Start legt die globale SOUL.md an");
+    const content = readFileSync(globalPath, "utf8");
+    check(
+      content.includes("Identity & Vibe") && content.includes("Core Principles") && content.includes("Boundaries & Escalation"),
+      "Standard-Seele hat Identity, Principles und Boundaries",
+    );
+    check(content === `${DEFAULT_SOUL}\n`, "Standard-Seele entspricht der Vorgabe");
+    ensureGlobalSoul(home);
+    check(readFileSync(globalPath, "utf8") === content, "Zweiter Start überschreibt die Seele nicht");
+
+    const project = mkdtempSync(join(tmpdir(), "ck-soul-"));
+    try {
+      writeFileSync(join(project, "SOUL.md"), "# Lokale Seele\n- sprich plattdeutsch\n", "utf8");
+      const souls = loadSouls(project, home);
+      check(
+        souls.length === 2 && souls[0].scope === "global" && souls[1].scope === "local",
+        "Globale + lokale Seele werden geladen",
+      );
+      check(souls[1].content.includes("plattdeutsch"), "Lokale Seele ergänzt die globale");
+
+      const prompt = baseSystemPrompt(project);
+      check(prompt.includes("<soul>") && prompt.includes("plattdeutsch"), "Seele landet im eigenen <soul>-Block");
+      check(!prompt.includes("<operating-manual>"), "Ohne AGENTS.md kein operating-manual");
+
+      writeFileSync(join(project, "AGENTS.md"), "# Regeln\n- npm test vor dem Commit\n", "utf8");
+      const withRules = baseSystemPrompt(project);
+      check(
+        withRules.includes("<operating-manual>") && withRules.includes("npm test vor dem Commit"),
+        "AGENTS.md landet im <operating-manual>-Block",
+      );
+      check(withRules.indexOf("<soul>") < withRules.indexOf("<operating-manual>"), "Seele steht vor der Betriebsanleitung");
+
+      const view = renderSoulBox(souls, { scroll: 0, status: null }, 120, 60);
+      const viewText = stripAnsi(view.join("\n"));
+      check(view[0].startsWith("╭─") && view.every((line) => visibleWidth(line) === 90), "SOUL-Vorschau ist eine 90-breite Box");
+      check(viewText.includes("GLOBAL") && viewText.includes("LOKAL"), "Vorschau zeigt globale und lokale Seele");
+      check(viewText.includes("[o]") && viewText.includes("[l]") && viewText.includes("[r]"), "Vorschau bietet Editor, lokal und Reload");
+    } finally {
+      rmSync(project, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 }
 
 // 8) /stats-Report.

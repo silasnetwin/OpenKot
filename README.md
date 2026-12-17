@@ -107,6 +107,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
 | `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
+| `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
@@ -189,9 +190,12 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 
-## Projektregeln
+## SOUL.md & AGENTS.md – zwei Ebenen
 
-Lege `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) in dein Repo – `ok` lädt sie beim Start automatisch in den System-Prompt (Arbeitsverzeichnis und Repo-Root, bis 20 000 Zeichen).
+- **SOUL.md = wer du bist.** Beim ersten Start legt `ok` automatisch `~/.config/openkot/SOUL.md` an (Identity & Vibe, Core Principles, Boundaries & Escalation). Eine lokale `SOUL.md` im Projekt-Root ergänzt die globale Seele und hat bei Konflikten Vorrang. `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
+- **AGENTS.md = wie hier gearbeitet wird.** `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) im Arbeitsverzeichnis und Repo-Root werden als technische Betriebsanleitung geladen.
+
+Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test). Unter `DIENSTE` in der Sidebar siehst du, wenn beide aktiv geladen sind.
 
 ## Projektstruktur
 

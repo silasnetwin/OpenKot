@@ -9,6 +9,7 @@ export const SLASH_COMMANDS = [
   "rename",
   "commands",
   "connect",
+  "soul",
   "stats",
   "sidebar",
   "check",

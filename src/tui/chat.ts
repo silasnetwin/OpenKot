@@ -1,9 +1,10 @@
 import { isCancel, select } from "@clack/prompts";
 import { generateText, type LanguageModel, type ModelMessage } from "ai";
 import chalk from "chalk";
-import { existsSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   ConfigError,
   DEFAULT_MODELS,
@@ -19,6 +20,7 @@ import {
   type CkConfig,
   type ProviderName,
 } from "../agent/config.js";
+import { ensureGlobalSoul, loadProjectRules, loadSouls } from "../agent/context.js";
 import { AgentSession } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
@@ -66,6 +68,7 @@ import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
 import { prepareOllama } from "./setup.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { renderSoulBox, type SoulViewState } from "./soulView.js";
 import { formatDuration, formatTokens, SessionStats } from "./stats.js";
 import { Terminal, type Key } from "./term.js";
 
@@ -233,6 +236,8 @@ export async function runChatTui(): Promise<void> {
   let lastActivationError: string | null = null;
   /** Offenes /connect-Modal (Provider + Key/Endpoint eintippen). */
   let connectState: ConnectState | null = null;
+  /** Offene /soul-Vorschau (global + lokal, Editor-Option). */
+  let soulView: SoulViewState | null = null;
   /** Offenes Kontext-Menü an einer User-Nachricht. */
   let userMenu: { turnId: number; index: number } | null = null;
   let flashTimer: NodeJS.Timeout | null = null;
@@ -482,7 +487,7 @@ export async function runChatTui(): Promise<void> {
       folder: cwd,
       sidebar: true,
     });
-    screen.setServices(services);
+    screen.setServices([...services, ...contextServiceEntries()]);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
     replayTranscript(activeTab);
     screen.setInput(inputValue, cursor, selectionRange());
@@ -991,6 +996,144 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     screen.renderNow();
   };
 
+  // ── /soul: SOUL.md-Vorschau, Editor & lokale Datei ──────────────────
+  const localSoulPath = (): string => join(cwd, "SOUL.md");
+
+  /** SOUL.md/AGENTS.md als dezente Einträge unter DIENSTE (ohne Zeichnen). */
+  const contextServiceEntries = (): ServiceStatus[] => {
+    const souls = loadSouls(cwd);
+    const rules = loadProjectRules(cwd);
+    const entries: ServiceStatus[] = [];
+    if (souls.length > 0) {
+      const hasGlobal = souls.some((soul) => soul.scope === "global");
+      const hasLocal = souls.some((soul) => soul.scope === "local");
+      entries.push({ name: "SOUL.md", ok: true, detail: hasGlobal && hasLocal ? "global + lokal" : hasLocal ? "lokal" : "global" });
+    }
+    if (rules.length > 0) {
+      entries.push({
+        name: "AGENTS.md",
+        ok: true,
+        detail: rules.length > 1 ? `${rules.length} Dateien` : basename(rules[0].source),
+      });
+    }
+    return entries;
+  };
+
+  const refreshContextServices = (): void => {
+    if (exiting) return;
+    screen.setServices([...services, ...contextServiceEntries()]);
+  };
+
+  const openSoulView = (): void => {
+    // Beim ersten Aufruf sicherstellen, dass die globale Seele da ist.
+    ensureGlobalSoul();
+    soulView = { scroll: 0, status: null };
+    screen.setOverlay((width) =>
+      soulView ? renderSoulBox(loadSouls(cwd), soulView, width, term.size().rows) : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeSoulView = (): void => {
+    soulView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  /** Lokale SOUL.md im Projekt-Root anlegen (ergänzt/überschreibt die globale). */
+  const createLocalSoul = (): void => {
+    const path = localSoulPath();
+    if (existsSync(path)) {
+      if (soulView) soulView.status = "Lokale SOUL.md existiert bereits – [o] öffnet sie.";
+      return;
+    }
+    try {
+      writeFileSync(
+        path,
+        `# SOUL.md – lokal
+
+Ergänzt die globale Seele aus ~/.config/openkot/SOUL.md.
+Bei Konflikten gilt diese Datei.
+
+## Projekt-spezifisch
+- …
+`,
+        "utf8",
+      );
+      if (soulView) soulView.status = "Lokale SOUL.md angelegt – [o] öffnet sie im Editor.";
+      refreshContextServices();
+    } catch (error) {
+      if (soulView) soulView.status = `Konnte nicht anlegen: ${describeAgentError(error)}`;
+    }
+  };
+
+  /** Öffnet die Seele im Standard-Editor (code / notepad / $EDITOR) und lädt danach neu. */
+  const editSoul = async (): Promise<void> => {
+    const local = localSoulPath();
+    const target = existsSync(local) ? local : ensureGlobalSoul();
+    await screen.withSuspended(async () => {
+      const envEditor = process.env.VISUAL ?? process.env.EDITOR;
+      const candidates: Array<[string, string[]]> = envEditor
+        ? [[envEditor, [target]]]
+        : process.platform === "win32"
+          ? [
+              ["code", ["--wait", target]],
+              ["notepad", [target]],
+            ]
+          : [
+              ["code", ["--wait", target]],
+              ["nano", [target]],
+            ];
+      for (const [command, args] of candidates) {
+        const result = spawnSync(command, args, { stdio: "inherit" });
+        if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        break;
+      }
+    });
+    refreshContextServices();
+    if (soulView) soulView.status = `Neu geladen: ${target}`;
+    screen.renderNow();
+  };
+
+  const handleSoulKey = async (key: Key): Promise<void> => {
+    if (!soulView) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeSoulView();
+        return;
+      case "up":
+        soulView.scroll = Math.max(0, soulView.scroll - 1);
+        break;
+      case "down":
+        soulView.scroll++;
+        break;
+      case "page-up":
+        soulView.scroll = Math.max(0, soulView.scroll - 8);
+        break;
+      case "page-down":
+        soulView.scroll += 8;
+        break;
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "o") {
+          await editSoul();
+          return;
+        }
+        if (text === "l") createLocalSoul();
+        else if (text === "r") {
+          soulView.status = "SOUL.md neu geladen.";
+          refreshContextServices();
+        } else return;
+        break;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
   // ── Model-Hub (/models) ─────────────────────────────────────────────
   const refreshHubModels = async (): Promise<void> => {
     if (!hub) return;
@@ -1355,6 +1498,7 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       "  /rename <titel> – Tab/Session umbenennen",
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
+      "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /commands – Command-Palette (auch Ctrl+P)",
       "  /stats    – detaillierte Session-Statistik",
@@ -1380,6 +1524,9 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     switch (action) {
       case "new":
         openNewTabPrompt();
+        return;
+      case "soul":
+        openSoulView();
         return;
       case "sessions":
         await openSession();
@@ -1557,6 +1704,9 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       }
       case "connect":
         openConnectModal();
+        return;
+      case "soul":
+        openSoulView();
         return;
       case "commands":
         openPalette();
@@ -2092,7 +2242,8 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   void detectServices(config, cwd)
     .then((detected) => {
       services = detected;
-      if (!exiting) screen.setServices(detected);
+      // SOUL.md/AGENTS.md erscheinen als eigene Einträge unter DIENSTE.
+      refreshContextServices();
     })
     .catch(() => {
       // Statusprüfung ist optional – niemals den Chat stören.
@@ -2211,6 +2362,10 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       }
       if (connectState) {
         await handleConnectModalKey(key);
+        continue;
+      }
+      if (soulView) {
+        await handleSoulKey(key);
         continue;
       }
       if (hub) {
