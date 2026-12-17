@@ -262,4 +262,9 @@ export class AgentSession {
   setModel(model: LanguageModel): void {
     this.options.model = model;
   }
+
+  /** Erneuert den System-Prompt (z. B. frisches CONTEXT.md vor jedem Turn). */
+  setSystem(system: string): void {
+    this.options.system = system;
+  }
 }

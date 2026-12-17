@@ -6,7 +6,22 @@ import { join } from "node:path";
 import chalk from "chalk";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildSpecialContext, addMemory, SPECIAL_CONTEXTS } from "../src/agent/context.js";
+import {
+  contextEntryCount,
+  contextHasContent,
+  contextTemplate,
+  displayContextPath,
+  mergeContextUpdate,
+  mergeFullContextContent,
+  readContextFile,
+  relativeTime,
+  resolveContextLocation,
+  sectionEntries,
+  updateContextFile,
+} from "../src/agent/contextFile.js";
+import { syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession } from "../src/agent/engine.js";
+import { contextPromptBlock } from "../src/agent/system.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
 import { expandAttachments } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
@@ -62,6 +77,7 @@ const fakeTerm = (columns: number, rows: number) =>
 const dir = mkdtempSync(join(tmpdir(), "ok-features-"));
 const remote = mkdtempSync(join(tmpdir(), "ok-remote-"));
 const home = join(dir, "home");
+const standalone = mkdtempSync(join(tmpdir(), "ok-standalone-"));
 try {
   execFileSync("git", ["init", "-q"], { cwd: dir });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
@@ -429,8 +445,150 @@ try {
     check(setupWizardKey(wizard, { name: "escape" } as Key) === "abort", "Esc bricht den Download ab");
   }
 
+  // 14) CONTEXT.md: Pfad-Auflösung, Template, Merge & Chat-Sync.
+  {
+    // Projekt: Git-Repo → CONTEXT.md im Repo-Root.
+    const projectLocation = resolveContextLocation(dir, home);
+    check(projectLocation.scope === "project", "Im Repo gilt der Projekt-Scope");
+    check(
+      projectLocation.path.toLowerCase() === join(dir, "CONTEXT.md").toLowerCase(),
+      "CONTEXT.md liegt im Repo-Root",
+    );
+
+    // Globaler Fallback: Home-Verzeichnis ohne Repo.
+    const homeLocation = resolveContextLocation(standalone, standalone);
+    check(homeLocation.scope === "global", "Im Home greift der globale Fallback");
+    check(
+      homeLocation.path.toLowerCase().endsWith(join(".config", "openkot", "context.md")),
+      "Fallback liegt unter ~/.config/openkot",
+    );
+
+    const template = contextTemplate();
+    check(template.includes("Projekt-Kontext & Handoff"), "Template trägt den Titel");
+    for (const title of [
+      "Aktueller Fokus & Ziel",
+      "Erledigte Schritte & Änderungen",
+      "Wichtige Architektur- & Design-Entscheidungen",
+      "Offene Punkte / Nächste Schritte",
+      "Relevante Dateien",
+    ]) {
+      check(template.includes(`## ${title}`), `Template enthält ${title}`);
+    }
+    check(!contextHasContent(template), "Leere Vorlage zählt als ohne Inhalt");
+
+    let merged = mergeContextUpdate(template, {
+      section: "decisions",
+      text: "SQLite statt JSON für Sessions",
+    }).content;
+    merged = mergeContextUpdate(merged, {
+      section: "decisions",
+      text: "SQLite statt JSON für Sessions",
+    }).content;
+    check(
+      sectionEntries(merged).filter((entry) => entry.includes("SQLite")).length === 1,
+      "Doppelte Einträge werden dedupliziert",
+    );
+    merged = mergeContextUpdate(merged, { section: "done", text: "- Hardware-Scan gebaut\n- Setup-Wizard gebaut" }).content;
+    check(contextHasContent(merged) && contextEntryCount(merged) === 3, "Einträge landen in den Sektionen");
+
+    merged = mergeContextUpdate(merged, { section: "done", text: "Neuer Stand", mode: "replace" }).content;
+    check(sectionEntries(merged).some((entry) => entry === "Neuer Stand"), "Replace ersetzt die Sektion");
+    check(
+      sectionEntries(merged).some((entry) => entry.includes("SQLite")),
+      "Andere Sektionen bleiben beim Replace erhalten",
+    );
+
+    const withCustom = `${merged}\n## Notizen\n- bleibt erhalten\n`;
+    const kept = mergeContextUpdate(withCustom, { section: "next", text: "Push vorbereiten" }).content;
+    check(kept.includes("## Notizen") && kept.includes("bleibt erhalten"), "Fremde Sektionen überleben das Update");
+
+    // Kompletter Inhalt darf keine Sektion leeren.
+    const full = `# Eigenes Handoff\n\n## Aktueller Fokus & Ziel\n- Nur Fokus\n`;
+    const mergedFull = mergeFullContextContent(kept, full);
+    check(mergedFull.content.includes("Nur Fokus"), "Voller Inhalt übernimmt neue Werte");
+    check(
+      mergedFull.keptSections.length >= 1 && mergedFull.content.includes("SQLite"),
+      "Leere Sektionen behalten alte Entscheidungen",
+    );
+
+    // Datei-Roundtrip im Temp-Ordner (kein Repo → Projekt-Scope).
+    const location = resolveContextLocation(standalone, home);
+    const written = updateContextFile(location, { section: "focus", text: "Onboarding fertigstellen" });
+    check(written.ok && written.added.length === 1, "updateContextFile schreibt neue Einträge");
+    const info = readContextFile(location);
+    check(
+      info.exists && info.hasContent && info.content.includes("Onboarding fertigstellen"),
+      "CONTEXT.md wird zurückgelesen",
+    );
+    check(
+      displayContextPath(location, standalone).replace(/\\/g, "/") === "./CONTEXT.md",
+      "Projekt-Pfad wird relativ angezeigt",
+    );
+
+    // Chat-Sync mit Mock-Modell: JSON wird in die Sektionen gemerged.
+    const syncModel = new MockLanguageModelV4({
+      doGenerate: [
+        {
+          content: [
+            {
+              type: "text",
+              text: '{"focus":"CONTEXT.md-Sync bauen","done":["contextFile.ts angelegt"],"decisions":["Append schützt bestehende Entscheidungen"],"files":["src/agent/contextFile.ts"]}',
+            },
+          ],
+          finishReason: { unified: "stop", raw: undefined },
+          usage,
+          warnings: [],
+        },
+      ],
+    });
+    const sync = await syncContextFromChat({
+      model: syncModel,
+      messages: [
+        { role: "user", content: "baue den handoff" },
+        { role: "assistant", content: "contextFile.ts ist da" },
+      ],
+      cwd: standalone,
+      home,
+    });
+    check(sync.ok && sync.added >= 4, "Chat-Sync übernimmt die Modell-Zusammenfassung");
+    const synced = readContextFile(location).content;
+    check(
+      synced.includes("CONTEXT.md-Sync bauen") && synced.includes("contextFile.ts angelegt"),
+      "Sync-Einträge stehen in CONTEXT.md",
+    );
+    check(synced.includes("Onboarding fertigstellen"), "Bestehender Fokus bleibt beim Sync erhalten");
+
+    const promptBlock = contextPromptBlock(standalone);
+    check(promptBlock.includes("<handoff-context") && promptBlock.includes("updateContext"), "System-Prompt lädt CONTEXT.md");
+    check(promptBlock.includes("CONTEXT.md-Sync bauen"), "Prompt enthält den Handoff-Stand");
+
+    check(relativeTime(Date.now() - 5 * 60_000).includes("Min."), "Relative Zeit für die UI");
+
+    // Startscreen-Hinweis und Sidebar-Eintrag.
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const screen = new Screen(fakeTerm(100, 24), stats, { title: "Neu" });
+    screen.setContextNotice("▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor 4 Min.)");
+    check(
+      screen.compose().map(stripAnsi).some((line) => line.includes("Kontext geladen")),
+      "Startscreen zeigt den geladenen Kontext",
+    );
+    const sidebar = renderSidebarPanel(
+      {
+        stats,
+        title: "Chat",
+        services: [
+          { name: "Context", ok: true, tone: "ok", detail: "projekt · 4 Einträge" },
+          { name: "Context leer", ok: false, tone: "muted", detail: "leer" },
+        ],
+      },
+      SIDEBAR_WIDTH,
+    );
+    check(stripAnsi(sidebar.join("\n")).includes("Context"), "Sidebar zeigt Context unter DIENSTE");
+  }
+
   console.log(`\n✓ ${checks} Checks bestanden`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
   rmSync(remote, { recursive: true, force: true });
+  rmSync(standalone, { recursive: true, force: true });
 }

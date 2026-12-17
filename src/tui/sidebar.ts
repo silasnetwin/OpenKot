@@ -185,7 +185,14 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
     lines.push(` ${chalk.gray("… prüfe Dienste")}`);
   } else {
     for (const service of info.services) {
-      const dot = service.ok ? chalk.green("●") : chalk.red("●");
+      const dot =
+        service.tone === "muted"
+          ? chalk.gray("●")
+          : service.tone === "warn"
+            ? brand.amber("●")
+            : service.ok
+              ? chalk.green("●")
+              : chalk.red("●");
       const detail = service.detail ? chalk.gray(` ${service.detail}`) : "";
       lines.push(` ${dot} ${brand.white(service.name)}${detail}`);
     }

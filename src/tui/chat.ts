@@ -33,6 +33,16 @@ import {
   removeMemory,
   type SpecialContextKind,
 } from "../agent/context.js";
+import {
+  contextEntryCount,
+  displayContextPath,
+  ensureContextFile,
+  readContextFile,
+  relativeTime,
+  resetContextFile,
+  resolveContextLocation,
+} from "../agent/contextFile.js";
+import { syncContextFromChat } from "../agent/contextSync.js";
 import { AgentSession } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
@@ -76,6 +86,7 @@ import { padAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
+import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { diffVisibleRows, createDiffView, renderDiffView, scrollDiffView, type DiffViewState } from "./diffView.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
 import { testConnection } from "./connect.js";
@@ -231,6 +242,9 @@ interface ChatTab {
   busy: boolean;
   controller: AbortController | null;
   liveTimer: NodeJS.Timeout | null;
+  /** Handoff: Verlaufslänge beim letzten CONTEXT.md-Sync (0 = noch nie). */
+  contextSyncIndex: number;
+  contextSyncing: boolean;
 }
 
 export interface ChatTuiOptions {
@@ -298,6 +312,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let soulView: SoulViewState | null = null;
   /** Offene /memory-Verwaltung (Einträge, Hinzufügen, Löschen). */
   let memoryView: MemoryViewState | null = null;
+  /** Offenes /context-Modal (CONTEXT.md ansehen, syncen, zurücksetzen). */
+  let contextView: ContextViewState | null = null;
   /** Offenes Kontext-Menü an einer User-Nachricht. */
   let userMenu: { turnId: number; index: number } | null = null;
   let flashTimer: NodeJS.Timeout | null = null;
@@ -411,6 +427,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   };
 
   const createTab = (folder: string): ChatTab => {
+    // Handoff-Datei sicherstellen, sobald in einem Projektordner gearbeitet wird.
+    ensureContextFile(resolveContextLocation(folder));
     const record = createSession({ provider: config.provider, model: config.model });
     const tabStats = new SessionStats({ provider: config.provider, model: config.model });
     const tabJournal = new WriteJournal();
@@ -438,6 +456,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       busy: false,
       controller: null,
       liveTimer: null,
+      contextSyncIndex: 0,
+      contextSyncing: false,
     };
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
@@ -450,6 +470,15 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       onFileWrite: (path, before) => {
         tabJournal.record({ path, before });
         scheduleChangesRefresh();
+      },
+      // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
+      onContextUpdate: () => {
+        tab.contextSyncIndex = tab.session.history.length;
+        if (tab === activeTab) {
+          syncContextNotice();
+          refreshContextServices();
+          if (contextView) screen.scheduleRender();
+        }
       },
     };
     tab.session = new AgentSession({
@@ -593,6 +622,18 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }, 350);
   };
 
+  /** Dezenter Startscreen-Hinweis: geladener CONTEXT.md-Stand samt Alter. */
+  const syncContextNotice = (): void => {
+    if (exiting || !screen) return;
+    const location = resolveContextLocation(cwd);
+    const info = readContextFile(location);
+    screen.setContextNotice(
+      info.hasContent
+        ? `▸ Kontext geladen: ${displayContextPath(location, cwd)} (aktualisiert ${relativeTime(info.updatedAt ?? Date.now())})`
+        : null,
+    );
+  };
+
   const syncContextPills = (): void => {
     screen.setContextPills(
       attachments.map((attachment) => ({ id: attachment.id, label: attachment.label, tokens: attachment.tokens })),
@@ -616,6 +657,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.setStatus(busy ? stats.status : "Bereit");
     screen.setBusy(busy);
     syncTabBar();
+    syncContextNotice();
     screen.renderNow();
   };
 
@@ -658,6 +700,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       screen.renderNow();
       return;
     }
+    // Vor dem Schließen den Arbeitsstand ins Handoff retten.
+    if (!tab.busy) maybeSyncContext(tab, "Tab geschlossen");
     persistTab(tab);
     tab.controller?.abort();
     if (tab.liveTimer) clearInterval(tab.liveTimer);
@@ -682,6 +726,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   installTab(firstTab);
   screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
   syncTabBar();
+  syncContextNotice();
   refreshChanges();
 
   // Spinner aus Tools & Commands landen im Log statt im Layout.
@@ -887,6 +932,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     });
     const facts: TurnFacts = { wroteFiles: 0, ranCommands: 0, toolCalls: 0, hadError: false };
     let aborted = false;
+    let contextUpdated = false;
 
     // Bei 80 % Kontext-Auslastung alte Turns zusammenfassen.
     const compression = turnSession.compressHistory(turnStats.contextMax);
@@ -902,6 +948,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
 
     try {
+      // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md & Projektregeln.
+      turnSession.setSystem(baseSystemPrompt(turnTab.cwd));
       await turnSession.runTurn(prompt, {
         abortSignal: controller.signal,
         onEvent: (event) => {
@@ -911,6 +959,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
             if (event.name === "writeFile") facts.wroteFiles++;
             if (event.name === "runCommand") facts.ranCommands++;
           }
+          if (event.type === "tool-end" && event.name === "updateContext") contextUpdated = true;
           if (event.type === "error") facts.hadError = true;
           // Neue Merk-Einträge sofort in der Sidebar zeigen.
           if (event.type === "tool-end" && event.name === "remember") refreshContextServices();
@@ -968,6 +1017,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       } else {
         turnTab.followUp = nextFollowUp;
       }
+      // Der Agent hat den Handoff selbst gepflegt: erst jetzt ist der
+      // komplette Turn im Verlauf – Auto-Sync-Anker exakt nachziehen.
+      if (contextUpdated) turnTab.contextSyncIndex = turnTab.session.history.length;
       persistTab(turnTab);
       if (turnTab === activeTab) refreshChanges();
     }
@@ -1447,6 +1499,18 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     }
     const memories = memoryEntries(cwd);
     entries.push({ name: "Memory", ok: true, detail: `${memories.length} Einträge` });
+    // Handoff-Status: goldener Punkt bei geladenem Stand, gedimmt wenn leer.
+    const contextLocation = resolveContextLocation(cwd);
+    const contextInfo = readContextFile(contextLocation);
+    const contextCount = contextEntryCount(contextInfo.content);
+    entries.push({
+      name: "Context",
+      ok: contextInfo.hasContent,
+      tone: contextInfo.hasContent ? "ok" : "muted",
+      detail: contextInfo.hasContent
+        ? `${contextLocation.scope === "global" ? "global" : "projekt"} · ${contextCount} Einträge`
+        : "leer · /context",
+    });
     if (activeTab.engine) {
       const harness = detectedHarnesses().find((entry) => entry.id === activeTab.engine);
       entries.push({ name: "Engine", ok: true, detail: harness?.name ?? activeTab.engine });
@@ -1678,6 +1742,155 @@ Bei Konflikten gilt diese Datei.
         return;
     }
     screen.renderNow();
+  };
+
+  // ── /context: CONTEXT.md ansehen, syncen, zurücksetzen ─────────────
+  const contextLocation = () => resolveContextLocation(cwd);
+  const contextDisplayPath = (): string => displayContextPath(contextLocation(), cwd);
+
+  const openContextView = (): void => {
+    ensureContextFile(contextLocation());
+    contextView = { scroll: 0, status: null, syncing: false };
+    screen.setOverlay((width) =>
+      contextView
+        ? renderContextBox(readContextFile(contextLocation()), contextDisplayPath(), contextView, width, term.size().rows)
+        : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeContextView = (): void => {
+    contextView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const refreshContextUi = (): void => {
+    syncContextNotice();
+    refreshContextServices();
+    screen.scheduleRender();
+  };
+
+  /** /context sync: aktuellen Chat sofort ins Handoff übernehmen. */
+  const syncContextNow = async (): Promise<void> => {
+    if (!contextView || contextView.syncing) return;
+    const messages = [...session.history];
+    if (messages.length === 0) {
+      contextView.status = "Der Chat ist noch leer – nichts zu übernehmen.";
+      screen.renderNow();
+      return;
+    }
+    contextView.syncing = true;
+    contextView.status = null;
+    screen.renderNow();
+    try {
+      const result = await syncContextFromChat({ model: activeModel, messages, cwd });
+      contextView.status = result.ok
+        ? result.added > 0
+          ? `${result.added} Einträge übernommen → ${contextDisplayPath()}`
+          : "Schon aktuell – keine neuen Einträge."
+        : `Nichts übernommen: ${result.reason ?? "leer"}`;
+      if (result.ok) activeTab.contextSyncIndex = session.history.length;
+    } catch (error) {
+      contextView.status = `Fehlgeschlagen: ${describeAgentError(error)}`;
+    } finally {
+      if (contextView) contextView.syncing = false;
+      refreshContextUi();
+      screen.renderNow();
+    }
+  };
+
+  const resetContextNow = (): void => {
+    resetContextFile(contextLocation());
+    if (contextView) contextView.status = "CONTEXT.md auf die leere Vorlage zurückgesetzt.";
+    refreshContextUi();
+    screen.renderNow();
+  };
+
+  const editContextFile = async (): Promise<void> => {
+    ensureContextFile(contextLocation());
+    await openPathInEditor(contextLocation().path);
+    if (contextView) {
+      contextView.status = `Neu geladen: ${contextDisplayPath()}`;
+      refreshContextUi();
+      screen.renderNow();
+    }
+  };
+
+  const handleContextKey = async (key: Key): Promise<void> => {
+    if (!contextView) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeContextView();
+        return;
+      case "up":
+        contextView.scroll = Math.max(0, contextView.scroll - 1);
+        break;
+      case "down":
+        contextView.scroll += 1;
+        break;
+      case "page-up":
+        contextView.scroll = Math.max(0, contextView.scroll - 10);
+        break;
+      case "page-down":
+        contextView.scroll += 10;
+        break;
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "e") {
+          await editContextFile();
+          return;
+        }
+        if (text === "u") {
+          await syncContextNow();
+          return;
+        }
+        if (text === "r") {
+          resetContextNow();
+          return;
+        }
+        if (text === "i") {
+          ensureContextFile(contextLocation());
+          contextView.status = "Initial-Vorlage liegt bereit.";
+          refreshContextUi();
+          break;
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  /**
+   * Hintergrund-Handoff: fasst den Tab-Verlauf in CONTEXT.md zusammen – nur
+   * wenn seit dem letzten Sync neue Messages/Tool-Calls dazugekommen sind.
+   */
+  const maybeSyncContext = (tab: ChatTab, reason: string): void => {
+    if (tab.contextSyncing) return;
+    const messageCount = tab.session.history.length;
+    if (messageCount < 2 || messageCount <= tab.contextSyncIndex) return;
+    tab.contextSyncing = true;
+    const snapshot = [...tab.session.history];
+    void syncContextFromChat({ model: activeModel, messages: snapshot, cwd: tab.cwd })
+      .then((result) => {
+        if (!result.ok) return;
+        tab.contextSyncIndex = Math.max(tab.contextSyncIndex, snapshot.length);
+        if (tab === activeTab && result.added > 0) {
+          recorder.line(hint(`  ▸ CONTEXT.md aktualisiert · ${result.added} Einträge (${reason})`));
+          refreshContextUi();
+          screen.renderNow();
+        }
+      })
+      .catch(() => {
+        // Handoff-Sync ist Komfort – niemals den Chat stören.
+      })
+      .finally(() => {
+        tab.contextSyncing = false;
+      });
   };
 
   // ── /diff: schwebender Unified-Diff der Arbeitskopie ───────────────
@@ -2261,6 +2474,7 @@ Bei Konflikten gilt diese Datei.
       "  /setup    – Hardware-Scan & Auto-Setup (Ollama installieren, Modell laden)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
+      "  /context  – CONTEXT.md ansehen, aus dem Chat aktualisieren (sync), zurücksetzen",
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /commands – Command-Palette (auch Ctrl+P)",
@@ -2418,6 +2632,8 @@ Bei Konflikten gilt diese Datei.
           screen.renderNow();
           return;
         }
+        // Der alte Tab startet neu – seinen Stand vorher sichern.
+        maybeSyncContext(activeTab, "/new");
         closeNewTabPrompt();
         const tab = createTab(folder);
         tabs.push(tab);
@@ -2487,6 +2703,39 @@ Bei Konflikten gilt diese Datei.
       case "memory":
         openMemoryView();
         return;
+      case "context": {
+        const sub = rest.split(/\s+/)[0]?.toLowerCase() ?? "";
+        if (sub === "sync") {
+          openContextView();
+          await syncContextNow();
+          return;
+        }
+        if (sub === "clear" || sub === "reset") {
+          resetContextNow();
+          recorder.line(kot("CONTEXT.md auf die leere Vorlage zurückgesetzt."));
+          break;
+        }
+        if (sub === "init") {
+          const location = contextLocation();
+          const before = readContextFile(location);
+          const result = ensureContextFile(location);
+          const filled = !result.created && !before.content.trim();
+          if (filled) resetContextFile(location);
+          recorder.line(
+            result.created || filled
+              ? kot(`CONTEXT.md angelegt: ${contextDisplayPath()}`)
+              : hint(`CONTEXT.md existiert bereits: ${contextDisplayPath()}`),
+          );
+          refreshContextUi();
+          break;
+        }
+        if (sub === "edit" || sub === "open") {
+          await editContextFile();
+          return;
+        }
+        openContextView();
+        return;
+      }
       case "remember": {
         if (!rest) {
           recorder.line(hint("Nutzung: /remember <fakt>  ·  /remember projekt <fakt>"));
@@ -2512,6 +2761,7 @@ Bei Konflikten gilt diese Datei.
         else void runBtw(rest);
         break;
       case "clear":
+        maybeSyncContext(activeTab, "/clear");
         closeAllBtw();
         session.clear();
         journal.clear();
@@ -2566,6 +2816,7 @@ Bei Konflikten gilt diese Datei.
         }
         return;
       case "compact": {
+        maybeSyncContext(activeTab, "/compact");
         slashBusy = true;
         recorder.line(hint("  · Komprimiere den Verlauf …"));
         screen.renderNow();
@@ -3285,6 +3536,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (memoryView) {
         await handleMemoryKey(key);
+        continue;
+      }
+      if (contextView) {
+        await handleContextKey(key);
         continue;
       }
       if (diffView) {

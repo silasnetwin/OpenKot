@@ -8,6 +8,12 @@
 - Reihenfolge: Version bumpen → `npm run build` → `npm test` → `npm link` → committen und auf `main` pushen.
 - Bump ohne Git-Tag/Commit-Automatik: `npm version <x.y.z> --no-git-tag-version`.
 
+## Handoff-Kontext (CONTEXT.md)
+
+- `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) hält den Arbeitsstand für den nächsten Chat fest.
+- Nach abgeschlossenen Code-Änderungen, Feature-Implementierungen oder Architektur-Entscheidungen das Tool `updateContext` aufrufen – auch bei „speicher den Stand“, „update context“ oder „für den nächsten Chat merken“ sofort.
+- Bestehende Einträge nicht blind löschen: `mode: "append"` ist Standard, `"replace"` nur wenn ausdrücklich gewollt.
+
 ## Code
 
 - TypeScript (ESM, `"type": "module"`), keine CommonJS-`require` in neuem Code außer für JSON/Paket-Metadaten.

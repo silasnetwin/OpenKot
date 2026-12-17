@@ -9,6 +9,8 @@ export interface ServiceStatus {
   name: string;
   ok: boolean;
   detail?: string;
+  /** muted = bewusst gedimmt (z. B. leerer CONTEXT.md), warn = goldener Hinweis. */
+  tone?: "ok" | "warn" | "muted";
 }
 
 export function mcpConfigPath(): string {

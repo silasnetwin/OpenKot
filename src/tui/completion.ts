@@ -12,6 +12,7 @@ export const SLASH_COMMANDS = [
   "connect",
   "soul",
   "memory",
+  "context",
   "remember",
   "stats",
   "sidebar",

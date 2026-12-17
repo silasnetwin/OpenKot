@@ -17,6 +17,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "sessions", label: "Session laden", hint: "/sessions" },
   { value: "connect", label: "Provider verbinden", hint: "/connect" },
   { value: "setup", label: "Setup-Assistent (Hardware & Modell)", hint: "/setup" },
+  { value: "context", label: "CONTEXT.md ansehen/aktualisieren", hint: "/context" },
   { value: "soul", label: "SOUL.md ansehen/bearbeiten", hint: "/soul" },
   { value: "memory", label: "MEMORY.md ansehen/bearbeiten", hint: "/memory" },
   { value: "check", label: "Diff prüfen", hint: "/check" },

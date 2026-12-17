@@ -1,4 +1,31 @@
 import { loadMemories, loadProjectRules, loadSouls } from "./context.js";
+import { displayContextPath, loadContextForPrompt } from "./contextFile.js";
+
+const MAX_PROMPT_CONTEXT_CHARS = 12_000;
+
+/**
+ * Layer 4: aktueller Arbeitsstand aus CONTEXT.md plus die Pflege-Regel für
+ * updateContext – bei jedem Request frisch aus der Datei gelesen.
+ */
+export function contextPromptBlock(cwd: string): string {
+  const info = loadContextForPrompt(cwd);
+  const content = info
+    ? info.content.length > MAX_PROMPT_CONTEXT_CHARS
+      ? `${info.content.slice(0, MAX_PROMPT_CONTEXT_CHARS)}\n… (gekürzt)`
+      : info.content
+    : "";
+  const fileBlock = info
+    ? `\n\n<handoff-context pfad="${displayContextPath(info.location, cwd)}">\nAktueller Arbeitsstand aus CONTEXT.md – nutze ihn als gegeben und wiederhole keine bereits erledigten Schritte:\n\n${content.trim()}\n</handoff-context>`
+    : "";
+
+  const ruleBlock = `\n\n<context-pflege>
+CONTEXT.md ist das Handoff für den nächsten Chat:
+- Nach abgeschlossenen Code-Änderungen, Feature-Implementierungen oder wichtigen Architektur-Entscheidungen rufst du selbstständig updateContext auf und hältst den Stand fest.
+- Bei „speicher den Stand“, „update context“, „für den nächsten Chat merken“ o. Ä. sofort updateContext nutzen.
+- Bestehende Entscheidungen nicht blind löschen: mode "append" ist der Standard, "replace" nur wenn ausdrücklich gewünscht.
+</context-pflege>`;
+  return `${fileBlock}${ruleBlock}`;
+}
 
 export function baseSystemPrompt(cwd: string): string {
   // Dreistufig: SOUL.md = Identität, AGENTS.md = Betriebsanleitung, MEMORY.md = Gedächtnis.
@@ -47,6 +74,7 @@ Werkzeuge:
 - writeFile({path, content}): erstellt/schreibt/editiert eine Datei – fehlende Unterordner werden automatisch angelegt, ~ und absolute Pfade gehen auch – erst farbiger Unified-Diff, dann Bestätigung (Ja / Nein / Alle in dieser Session).
 - deleteFile({path}): löscht eine Datei nach farbiger Warn-Vorschau und Bestätigung (Ja / Nein / Alle in dieser Session).
 - remember({fact, scope, action}): merkt Fakten dauerhaft in MEMORY.md (global oder projekt) oder entfernt sie wieder.
+- updateContext({section, text, mode?, content?}): pflegt CONTEXT.md – Sektion (focus/done/decisions/next/files) ergänzen oder ersetzen, optional kompletter Inhalt.
 - searchCode({pattern, path?, glob?}): schnelle Suche mit ripgrep (Fallback: git grep / Node), ignoriert .git, node_modules, .tools, bin, obj.
 - gitInfo({command}): lesende Git-Befehle – status, diff, diff-staged, log.
 - runCommand({command}): Shell-Befehl nach interaktiver Erlaubnis (Builds, Tests …).
@@ -67,5 +95,5 @@ Regeln:
 - Suche erst (searchCode), statt blind zu raten, wo etwas liegt.
 - Erkläre kurz, was du vorhast, bevor du größere Änderungen machst.
 - Keine destruktiven Befehle (rm -rf, git reset --hard, push --force) ohne ausdrückliche Bitte.
-- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}`;
+- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}`;
 }

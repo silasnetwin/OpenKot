@@ -40,6 +40,7 @@
 - **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
 - **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
 - **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`, auch `Ctrl+P`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
+- **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
 - **Sieben Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
@@ -111,6 +112,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
 | `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` oder `Ctrl+P` |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
+| `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
@@ -201,13 +203,14 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 
-## SOUL.md, AGENTS.md & MEMORY.md – drei Ebenen
+## SOUL.md, AGENTS.md, MEMORY.md & CONTEXT.md – vier Ebenen
 
 - **SOUL.md = wer du bist.** Beim ersten Start legt `ok` automatisch `~/.config/openkot/SOUL.md` an (Identity & Vibe, Core Principles, Boundaries & Escalation). Eine lokale `SOUL.md` im Projekt-Root ergänzt die globale Seele und hat bei Konflikten Vorrang. `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
 - **AGENTS.md = wie hier gearbeitet wird.** `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) im Arbeitsverzeichnis und Repo-Root werden als technische Betriebsanleitung geladen.
 - **MEMORY.md = was ok sich merkt.** Das globale `~/.config/openkot/MEMORY.md` (Vorlieben, Pfade, Coding-Stil) und ein optionales Projekt-`MEMORY.md` (Repo-Wissen) werden in jede Session geladen. Der Agent schreibt selbstständig hinein, sobald du „merk dir …“, „vergiss nicht …“ oder „speichere das für die Zukunft“ sagst (`remember`-Tool), und bestätigt kurz mit `✓ Gemerkt (global/projekt): …`. `/memory` verwaltet die Einträge (hinzufügen, löschen, im Editor öffnen), `/remember <fakt>` ist der Schnellbefehl.
+- **CONTEXT.md = wo wir stehen.** Der persistente Handoff für den nächsten Chat/Tab: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md` im Home-Directory) mit Fokus, erledigten Schritten, Entscheidungen, offenen Punkten und relevanten Dateien. Der Inhalt wird bei jedem Request mitgeladen, das Agent-Tool `updateContext` pflegt ihn selbstständig, und `/context` zeigt/synct/resettet ihn (`/context sync` fasst den Chat sofort zusammen, `/context clear` setzt die Vorlage zurück). Vor `/new`, `/clear`, `/compact` und beim Tab-Schließen wird der Stand automatisch im Hintergrund nachgezogen.
 
-Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test) und das Gedächtnis im `<long-term-memory>`-Block. Unter `DIENSTE` in der Sidebar siehst du Soul, Agents und Memory inklusive Eintrags-Zahl.
+Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test), das Gedächtnis im `<long-term-memory>`-Block und der Handoff im `<handoff-context>`-Block samt `<context-pflege>`-Regel. Unter `DIENSTE` in der Sidebar siehst du Soul, Agents, Memory und Context inklusive Eintrags-Zahl – der Context-Punkt ist gedimmt, solange kein Stand geladen ist.
 
 ## Projektstruktur
 

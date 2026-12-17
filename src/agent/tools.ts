@@ -7,6 +7,7 @@ import { z } from "zod";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
 import { accent, bold, fail, hint, startSpinner } from "../lib/ui.js";
 import { addMemory, removeMemory } from "./context.js";
+import { resolveContextLocation, sectionTitle, updateContextFile } from "./contextFile.js";
 import { renderDiff } from "./diff.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
@@ -21,6 +22,8 @@ export interface ToolRuntime {
   notify(message: string): void;
   /** Wird nach jedem erfolgreichen Schreiben gerufen (für Undo). */
   onFileWrite?(path: string, before: string | null): void;
+  /** Nach einem updateContext – setzt den Auto-Sync-Anker des Tabs zurück. */
+  onContextUpdate?(): void;
 }
 
 export type ToolProfile = "review" | "full";
@@ -305,6 +308,46 @@ function makeRememberTool(runtime: ToolRuntime) {
   });
 }
 
+function makeUpdateContextTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Aktualisiert CONTEXT.md – das Handoff für den nächsten Chat: Sektion ergänzen/ersetzen (focus, done, decisions, next, files) oder kompletten Inhalt übernehmen. Nach abgeschlossenen Änderungen und auf „speicher den Stand“ sofort aufrufen. Append ist Standard und löscht nichts Bestehendes.",
+    inputSchema: z.object({
+      section: z
+        .enum(["focus", "done", "decisions", "next", "files"])
+        .optional()
+        .describe("Ziel-Sektion: focus, done, decisions, next oder files"),
+      text: z
+        .string()
+        .optional()
+        .describe("Eintrag/Einträge für die Sektion – mehrzeilig erlaubt, ohne führende '- '"),
+      mode: z.enum(["append", "replace"]).default("append").describe("append ergänzt (Standard), replace ersetzt die Sektion"),
+      content: z
+        .string()
+        .optional()
+        .describe("Kompletter neuer CONTEXT.md-Inhalt – nur wenn ausdrücklich gewollt; leere Sektionen behalten alte Einträge"),
+    }),
+    execute: async ({ section, text, mode, content }) => {
+      if (!section && !content?.trim()) return "Fehler: section+text oder content angeben.";
+      if (section && !text?.trim() && !content?.trim()) return "Fehler: text fehlt für die Sektion.";
+      const location = resolveContextLocation(runtime.cwd, runtime.home);
+      const result = updateContextFile(location, {
+        section: section ?? "focus",
+        text: text ?? "",
+        mode,
+        content,
+      });
+      if (!result.ok) return `Fehler: CONTEXT.md konnte nicht geschrieben werden (${location.path}).`;
+      runtime.onContextUpdate?.();
+      const changed = content?.trim()
+        ? `gesamter Inhalt übernommen${result.keptSections.length > 0 ? `, ${result.keptSections.length} Sektion(en) behalten` : ""}`
+        : `${result.added.length} neue(r) Eintrag/Einträge in „${sectionTitle(section ?? "focus")}“`;
+      runtime.notify(`${accent("✓")} CONTEXT.md aktualisiert · ${changed}`);
+      return `CONTEXT.md aktualisiert: ${changed} → ${location.path}`;
+    },
+  });
+}
+
 interface CaptureResult {
   code: number | null;
   stdout: string;
@@ -535,6 +578,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.writeFile = makeWriteFileTool(runtime);
     tools.deleteFile = makeDeleteFileTool(runtime);
     tools.remember = makeRememberTool(runtime);
+    tools.updateContext = makeUpdateContextTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;

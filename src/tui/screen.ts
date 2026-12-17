@@ -168,6 +168,8 @@ export class Screen {
   private lastCursorShown = false;
   /** Klickbare Schnellstart-Hints im zentrierten Empty-State. */
   private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
+  /** Dezente Handoff-Zeile unter der Eingabe-Card ("Kontext geladen: …"). */
+  private contextNotice: string | null = null;
 
   constructor(
     readonly term: Terminal,
@@ -412,6 +414,11 @@ export class Screen {
 
   get hint(): string | null {
     return this.inputHint;
+  }
+
+  /** Handoff-Hinweis unter der Startscreen-Eingabe (null blendet ihn aus). */
+  setContextNotice(text: string | null): void {
+    this.contextNotice = text;
   }
 
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
@@ -874,7 +881,8 @@ export class Screen {
       pillRows.length +
       input.rows.length +
       EMPTY_GAP +
-      1;
+      1 +
+      (this.contextNotice ? 1 : 0);
     const top = tabHeight + Math.max(0, Math.floor((bodyHeight - blockHeight) / 2));
     const frame: string[] = new Array(height).fill("");
     const centered = (line: string): string =>
@@ -926,6 +934,10 @@ export class Screen {
       const hint = this.renderEmptyHints(width, row);
       frame[row] = hint.line;
       this.emptyHits = hint.hits;
+      row++;
+    }
+    if (this.contextNotice && row < height) {
+      frame[row] = centered(this.contextNotice);
     }
 
     // Cursor sitzt in der zentrierten Eingabe-Card.
