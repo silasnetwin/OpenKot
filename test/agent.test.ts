@@ -299,6 +299,30 @@ try {
     check(wired.prompt.includes("Sub [research]: prüfe x erledigt"), "spawnSubAgent reicht an den Runner durch");
   }
 
+  // 10) MCP-Selbstkonfiguration als Agent-Tools
+  {
+    const mcpRuntime: ToolRuntime = {
+      ...runtime,
+      configureMcpServer: async ({ name, command, args }) => `konfiguriert: ${name} ${command} ${args.join(" ")}`,
+      callMcpTool: async (name, input) => `aufgerufen: ${name} ${JSON.stringify(input)}`,
+    };
+    const mcpTools = createAgentTools("full", mcpRuntime);
+    const configured = await runWithTool(mcpTools, "configureMcpServer", {
+      name: "blender",
+      command: "uvx",
+      args: ["blender-mcp"],
+      autoApprove: false,
+    });
+    check(
+      configured.prompt.includes("konfiguriert: blender uvx blender-mcp"),
+      "configureMcpServer reicht an die MCP-Verwaltung durch",
+    );
+    const called = await runWithTool(mcpTools, "callMcpTool", { name: "mcp_blender_x", input: { a: 1 } });
+    check(called.prompt.includes("aufgerufen: mcp_blender_x"), "callMcpTool reicht an den MCP-Manager durch");
+    const noMcp = await runWithTool(tools, "configureMcpServer", { name: "x", command: "y", autoApprove: false });
+    check(noMcp.prompt.includes("nicht verfügbar"), "Ohne MCP-Runtime bleibt configureMcpServer sauber");
+  }
+
   console.log(`\n✓ ${checks} Checks bestanden`);
 } finally {
   process.chdir(previousCwd);

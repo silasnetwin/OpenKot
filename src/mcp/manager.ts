@@ -9,6 +9,7 @@ import {
   parseAddCommand,
   removeServerFromConfig,
   setServerEnabled,
+  upsertServerInConfig,
   type McpConfigLoadResult,
   type McpServerConfig,
   type NormalizedMcpServer,
@@ -50,6 +51,26 @@ export interface McpApprovalRequest {
 }
 
 export type McpApproval = "yes" | "no" | "always";
+
+export interface ConfigureMcpInput {
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  autoApprove?: boolean;
+}
+
+export interface ConfigureMcpResult {
+  ok: boolean;
+  name: string;
+  status: McpServerStatus | "missing";
+  /** Präfixierte Toolnamen, die jetzt im Manager liegen (mcp_<server>_<tool>). */
+  tools: string[];
+  /** Toolnamen wie vom Server gemeldet. */
+  rawTools: string[];
+  path: string;
+  message: string;
+}
 
 export interface MCPManagerOptions {
   cwd?: string;
@@ -98,6 +119,34 @@ export function formatMcpPromptBlock(
     return `- ${server.name} (${server.config.transport}): ${tools}${more}`;
   });
   return `\n\n<mcp-server>\nVerbundene MCP-Server (externe Tools, Namen mit mcp_<server>_<tool>; Aufrufe brauchen ggf. Bestätigung):\n${lines.join("\n")}\n</mcp-server>`;
+}
+
+/**
+ * Immer präsente MCP-Sektion im System-Prompt: Das Modell weiß, dass es ein
+ * echtes MCP-Subsystem besitzt, wo die Config liegt und wie es Server selbst
+ * einrichtet – auch wenn gerade kein Server verbunden ist.
+ */
+export function mcpCapabilitiesPrompt(
+  servers: readonly Pick<McpServerState, "name" | "status" | "tools" | "config">[],
+): string {
+  const connected = servers.filter((server) => server.status === "connected");
+  const lines =
+    connected.length > 0
+      ? connected.map((server) => {
+          const tools = server.tools.slice(0, 30).join(", ") || "keine Tools";
+          const more = server.tools.length > 30 ? ` +${server.tools.length - 30}` : "";
+          return `- ${server.name} (${server.config.transport}): ${tools}${more}`;
+        })
+      : ["- Aktuell keine verbundenen MCP-Server."];
+  return `\n\n<mcp-tools>
+MCP & externe Tools:
+- Du besitzt ein echtes MCP-Subsystem (Model Context Protocol). Globale Config: ~/.config/openkot/mcp.json; projektlokal: ./.openkot/mcp.json oder ./mcp.json.
+- Bei „verbinde Blender“, „richte MCP ein“, „nutze den Filesystem-Server“ o. Ä. rufst du SOFORT configureMcpServer auf, z. B. {name:"blender", command:"uvx", args:["blender-mcp"]}. Rate keine Befehle: wenn unklar, frag kurz nach.
+- Nach configureMcpServer sind die neuen Tools in diesem Turn über callMcpTool({name, input}) aufrufbar (Namen stehen im Tool-Ergebnis); ab dem nächsten Turn auch direkt als mcp_<server>_<tool>.
+- Externe MCP-Aufrufe können bestätigungspflichtig sein; destruktive Aktionen nie ohne Rückfrage.
+Verbundene Server:
+${lines.join("\n")}
+</mcp-tools>`;
 }
 
 /** Kollisionsfreier Name: mcp_<server>_<tool>. */
@@ -314,9 +363,9 @@ export class MCPManager {
     };
   }
 
-  /** Kurzer System-Prompt-Block mit verbundenen Servern und ihren Tools. */
+  /** System-Prompt-Block: MCP-Fähigkeiten, Config-Pfade und verbundene Server. */
   promptBlock(): string {
-    return formatMcpPromptBlock(this.getStates());
+    return mcpCapabilitiesPrompt(this.getStates());
   }
 
   /** Zeilen für /mcp list und die klassische Ansicht. */
@@ -386,6 +435,64 @@ export class MCPManager {
       this.emit();
     }
     return true;
+  }
+
+  /**
+   * Trägt einen Server in mcp.json ein, verbindet ihn sofort und liefert die
+   * neuen Tools zurück. Bestehende Verbindungen anderer Server bleiben heil –
+   * nur der gleichnamige Server wird neu aufgebaut.
+   */
+  async configureServer(
+    input: ConfigureMcpInput,
+    path = globalMcpConfigPath(this.options.home),
+  ): Promise<ConfigureMcpResult> {
+    const name = input.name.trim();
+    const command = input.command.trim();
+    const empty: ConfigureMcpResult = {
+      ok: false,
+      name,
+      status: "missing",
+      tools: [],
+      rawTools: [],
+      path,
+      message: "",
+    };
+    if (!name || !command) return { ...empty, message: "name und command dürfen nicht leer sein." };
+
+    const config: McpServerConfig = {
+      command,
+      args: input.args ?? [],
+      enabled: true,
+      autoApprove: input.autoApprove === true,
+    };
+    if (input.env && Object.keys(input.env).length > 0) config.env = input.env;
+    if (!upsertServerInConfig(path, name, config)) {
+      return { ...empty, message: `Konnte ${path} nicht schreiben.` };
+    }
+
+    // Config neu einlesen, ohne andere Verbindungen zu kappen – dann gezielt
+    // diesen einen Server (neu) verbinden.
+    this.load();
+    await this.connect(name);
+    const state = this.servers.get(name);
+    if (!state || state.status !== "connected") {
+      return {
+        ...empty,
+        status: state?.status ?? "missing",
+        message: state?.error ?? "Verbindung fehlgeschlagen.",
+      };
+    }
+    const prefix = `mcp_${sanitizeToolName(name)}_`;
+    const tools = Object.keys(this.getTools()).filter((toolName) => toolName.startsWith(prefix));
+    return {
+      ok: true,
+      name,
+      status: state.status,
+      tools,
+      rawTools: state.tools,
+      path,
+      message: `${name} verbunden.`,
+    };
   }
 
   /** Fügt ein Preset in die globale mcp.json ein (Name wird bei Kollision nummeriert). */

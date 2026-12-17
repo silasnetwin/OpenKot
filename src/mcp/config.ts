@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -249,6 +250,66 @@ export function removeServerFromConfig(path: string, name: string): boolean {
   if (!servers[name]) return false;
   delete servers[name];
   return writeMcpServers(path, servers);
+}
+
+/**
+ * Legt einen Server an oder aktualisiert ihn – bestehende Felder bleiben,
+ * außer der Transport wechselt (command ↔ url), dann werden die alten geräumt.
+ */
+export function upsertServerInConfig(path: string, name: string, config: McpServerConfig): boolean {
+  const servers = readRawServers(path);
+  const next: McpServerConfig = { ...(servers[name] ?? {}), ...config };
+  if (config.command) {
+    delete next.url;
+    delete next.headers;
+    delete next.type;
+    delete next.transport;
+  }
+  if (config.url) {
+    delete next.command;
+    delete next.args;
+    delete next.env;
+  }
+  servers[name] = next;
+  return writeMcpServers(path, servers);
+}
+
+function binaryOnPath(command: string): boolean {
+  const finder = process.platform === "win32" ? "where" : "which";
+  try {
+    return spawnSync(finder, [command], { stdio: "ignore", windowsHide: true, timeout: 2000 }).status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Findet `uvx` – erst im PATH, dann an den üblichen Installationsorten
+ * (Windows: %USERPROFILE%\.local\bin, %LOCALAPPDATA%\Programs\uv).
+ */
+export function findUvxBinary(
+  options: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    exists?: (path: string) => boolean;
+    onPath?: boolean;
+  } = {},
+): string | null {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const exists = options.exists ?? existsSync;
+  const onPath = options.onPath ?? binaryOnPath("uvx");
+  if (onPath) return "uvx";
+
+  const candidates: string[] = [];
+  if (platform === "win32") {
+    if (env.USERPROFILE) candidates.push(join(env.USERPROFILE, ".local", "bin", "uvx.exe"));
+    if (env.LOCALAPPDATA) candidates.push(join(env.LOCALAPPDATA, "Programs", "uv", "uvx.exe"));
+  } else {
+    const home = env.HOME ?? homedir();
+    candidates.push(join(home, ".local", "bin", "uvx"), "/opt/homebrew/bin/uvx", "/usr/local/bin/uvx");
+  }
+  return candidates.find((candidate) => exists(candidate)) ?? null;
 }
 
 export function setServerEnabled(path: string, name: string, enabled: boolean): boolean {

@@ -34,7 +34,8 @@ export type McpKeyAction =
   | { type: "delete"; name: string }
   | { type: "edit-config"; name?: string }
   | { type: "add-preset"; presetId: string }
-  | { type: "add-custom"; draft: string };
+  | { type: "add-custom"; draft: string }
+  | { type: "connect-blender" };
 
 const hairline = chalk.hex("#3B342B");
 const selectionBg = chalk.bgHex("#221F1A");
@@ -147,6 +148,8 @@ export function handleMcpKey(state: McpViewState, key: Key, servers: readonly Mc
       return { type: "none" };
     case "char": {
       const text = (key.text ?? "").toLowerCase();
+      // Blender-1-Klick geht immer – auch ohne markierten Server.
+      if (text === "b") return { type: "connect-blender" };
       if (!selected) {
         if (text === "+" || text === "p") {
           state.mode = "presets";
@@ -240,6 +243,12 @@ export function renderMcpHub(input: McpHubInput): string[] {
       inner,
     ),
   );
+  rows.push(
+    padAnsi(
+      ` ${brand.amber("[B]")} ${brand.white("Blender MCP verbinden")} ${chalk.gray("(uvx blender-mcp)")}`,
+      inner,
+    ),
+  );
   rows.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
   if (servers.length === 0) {
     rows.push(padAnsi(chalk.gray(" Keine MCP-Server konfiguriert – [P] öffnet die Presets."), inner));
@@ -290,7 +299,10 @@ export function renderMcpHub(input: McpHubInput): string[] {
     ),
   );
   rows.push(
-    padAnsi(` ${brand.amber("[P]")} ${chalk.gray("Preset hinzufügen")}  ${chalk.gray("↑↓ wählen · [Esc] schließen")}`, inner),
+    padAnsi(
+      ` ${brand.amber("[P]")} ${chalk.gray("Preset hinzufügen")}  ${brand.amber("[B]")} ${chalk.gray("Blender")}  ${chalk.gray("↑↓ wählen · [Esc] schließen")}`,
+      inner,
+    ),
   );
   return renderBox("MCP-HUB", rows, boxWidth);
 }

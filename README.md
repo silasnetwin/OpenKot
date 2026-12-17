@@ -178,6 +178,8 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `remember` | Merkt Fakten in `MEMORY.md` (global/projekt) oder vergisst sie wieder. |
 | `updateContext` | Pflegt `CONTEXT.md`: Sektion (`focus`, `done`, `decisions`, `next`, `files`) ergänzen/ersetzen oder kompletten Inhalt übernehmen. |
 | `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
+| `configureMcpServer` | Trägt einen MCP-Server (`name`, `command`, `args`, `env?`, `autoApprove?`) in `mcp.json` ein und verbindet ihn sofort. |
+| `callMcpTool` | Ruft ein MCP-Tool zur Laufzeit auf – auch eines, das gerade erst verbunden wurde. |
 | `spawnSubAgent` | Startet isolierte Sub-Agents (`role`, `task`, optional `model`) – parallel bei mehreren Calls, Rückgabe nur Endergebnis + geänderte Dateien. |
 
 ## Provider
@@ -235,7 +237,8 @@ openKot verbindet MCP-Server aus dem bekannten `mcpServers`-Schema – Configs v
 - `enabled: false` schaltet einen Server aus, `autoApprove: true` überspringt die Bestätigung komplett.
 - Verbinden läuft non-blocking im Hintergrund; ein Server, der nicht läuft (z. B. Blender noch geschlossen), blockiert die TUI nie. Fehlgeschlagene Server werden bis zu drei Mal mit Backoff neu versucht, `[R]` im Hub verbindet sofort neu.
 - Tools heißen `mcp_<server>_<tool>` und landen automatisch im Toolset des Agenten – destruktive/externe Aufrufe fragen vorher nach, inklusive „Für diesen Server in dieser Session immer erlauben“.
-- `/mcp` öffnet den Hub: `[Enter]` an/aus, `[R]` reconnect, `[T]` Tools, `[D]` löschen, `[E]` Config im Editor, `[P]` Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom). Direkt gehen `/mcp list`, `/mcp reload`, `/mcp add <name> <command> [args…]` und `/mcp reconnect <name>`.
+- `/mcp` öffnet den Hub: `[Enter]` an/aus, `[R]` reconnect, `[T]` Tools, `[D]` löschen, `[E]` Config im Editor, `[P]` Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), `[B]` verbindet Blender direkt per `uvx blender-mcp` (sucht `uvx` im PATH und unter `%USERPROFILE%\.local\bin\uvx.exe` bzw. `%LOCALAPPDATA%\Programs\uv\uvx.exe`). Direkt gehen `/mcp list`, `/mcp reload`, `/mcp add <name> <command> [args…]` und `/mcp reconnect <name>`.
+- Der Agent kann MCP-Server selbst einrichten: `configureMcpServer({name, command, args})` schreibt die Config, verbindet sofort und gibt die neuen Toolnamen zurück; `callMcpTool({name, input})` nutzt sie noch im selben Turn. Der System-Prompt nennt Config-Pfade und Vorgehen, damit „verbinde Blender“ ohne manuelles JSON funktioniert.
 - Unter `DIENSTE` steht `MCP (1/2 · 12 Tools)` – gedimmt ohne Config, gold bei Verbindungsfehlern. Beim Beenden werden alle MCP-Clients und Child-Prozesse geschlossen (SIGINT/SIGTERM/exit).
 
 ## SOUL.md, AGENTS.md, MEMORY.md & CONTEXT.md – vier Ebenen

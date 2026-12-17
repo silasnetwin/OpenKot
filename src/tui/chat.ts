@@ -79,7 +79,7 @@ import { executeShip, generateShipPlan } from "../commands/ship.js";
 import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
 import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
-import { globalMcpConfigPath } from "../mcp/config.js";
+import { findUvxBinary, globalMcpConfigPath } from "../mcp/config.js";
 import { MCPManager } from "../mcp/manager.js";
 import { findPreset } from "../mcp/presets.js";
 import {
@@ -134,6 +134,7 @@ import {
   type SetupWizardState,
 } from "./setupWizard.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { isInstantSlashCommand, isSlashCommand } from "./slash.js";
 import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
 import { createShipView, renderShipBox, type ShipViewState } from "./shipView.js";
@@ -553,6 +554,31 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           syncContextNotice();
           refreshContextServices();
           if (contextView) screen.scheduleRender();
+        }
+      },
+      // MCP-Server direkt aus dem Chat einrichten – Tools sind danach sofort da.
+      configureMcpServer: async (input) => {
+        const result = await mcpManager.configureServer(input);
+        refreshMcpUi();
+        if (!result.ok) {
+          return `MCP-Server "${input.name}" fehlgeschlagen: ${result.message}\nConfig: ${result.path}`;
+        }
+        return [
+          `MCP-Server "${input.name}" verbunden · ${result.tools.length} Tools:`,
+          ...(result.tools.length > 0 ? result.tools.map((toolName) => `- ${toolName}`) : ["- (keine Tools)"]),
+          `Config: ${result.path}`,
+          "In diesem Turn über callMcpTool({name, input}) nutzbar, ab dem nächsten Turn direkt.",
+        ].join("\n");
+      },
+      callMcpTool: async (name, input) => {
+        const definition = mcpManager.getTools()[name];
+        if (!definition) return `Fehler: MCP-Tool ${name} ist nicht verbunden – /mcp zeigt den Status.`;
+        if (!definition.execute) return `Fehler: ${name} hat keine ausführbare Funktion.`;
+        try {
+          const result = await definition.execute(input as never, {} as never);
+          return typeof result === "string" ? result : JSON.stringify(result).slice(0, 20_000);
+        } catch (error) {
+          return `Fehler beim MCP-Tool ${name}: ${error instanceof Error ? error.message : String(error)}`;
         }
       },
       // Sub-Agent mit isoliertem Verlauf; Ergebnis geht kompakt an den Haupt-Agenten.
@@ -2229,9 +2255,31 @@ Bei Konflikten gilt diese Datei.
         mcpView.status = "mcp.json neu geladen.";
         break;
       }
+      case "connect-blender":
       case "add-preset": {
-        const preset = findPreset(action.presetId);
+        const preset = action.type === "add-preset" ? findPreset(action.presetId) : findPreset("blender");
         if (!preset) break;
+        // Blender braucht uvx: PATH plus übliche Installationsorte prüfen.
+        if (preset.id === "blender") {
+          const uvx = findUvxBinary();
+          if (!uvx) {
+            mcpView.status =
+              "uvx nicht gefunden – installiere uv (https://docs.astral.sh/uv/) oder nutze einen Custom-Server mit eigenem Befehl.";
+            break;
+          }
+          mcpView.status = `Verbinde Blender MCP über ${uvx} …`;
+          screen.renderNow();
+          const result = await mcpManager.configureServer({
+            name: "blender",
+            command: uvx,
+            args: ["blender-mcp"],
+            autoApprove: false,
+          });
+          mcpView.status = result.ok
+            ? `Blender verbunden · ${result.tools.length} Tools geladen.`
+            : `Blender fehlgeschlagen: ${result.message}`;
+          break;
+        }
         mcpView.status = `Füge ${preset.label} hinzu …`;
         screen.renderNow();
         const name = await mcpManager.addPreset(preset);
@@ -3394,6 +3442,14 @@ Bei Konflikten gilt diese Datei.
   const steerPrompt = (text: string): void => {
     const clean = text.trim();
     if (!clean) return;
+    // Slash-Befehle niemals als Modell-Nachricht injizieren.
+    if (isSlashCommand(clean)) {
+      setInput("");
+      if (isInstantSlashCommand(clean)) void handleSlash(clean);
+      else recorder.line(hint(`  ▸ ${clean.split(/\s/)[0]} ist kein UI-Befehl – als Steer nicht ausgeführt.`));
+      screen.renderNow();
+      return;
+    }
     if (!busy) {
       setInput("");
       startPrompt(clean);
@@ -3526,7 +3582,8 @@ Bei Konflikten gilt diese Datei.
 
   /** Eingaben während eines laufenden Turns: Queue, Steer, /queue und /btw. */
   const handleBusyInput = (line: string): void => {
-    if (/^\/queue(\s|$)/i.test(line)) {
+    // UI-Befehle (/mcp, /context, /queue …) öffnen ihr Modal sofort – nie an das Modell.
+    if (isInstantSlashCommand(line)) {
       setInput("");
       void handleSlash(line);
       return;

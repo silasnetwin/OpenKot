@@ -26,6 +26,16 @@ export interface ToolRuntime {
   onContextUpdate?(): void;
   /** Startet einen isolierten Sub-Agenten (nur Voll-TUI) und liefert das Endergebnis. */
   runSubAgent?(input: { role: string; task: string; model?: string }): Promise<string>;
+  /** Richtet einen MCP-Server ein und verbindet ihn sofort (nur Voll-TUI). */
+  configureMcpServer?(input: {
+    name: string;
+    command: string;
+    args: string[];
+    env?: Record<string, string>;
+    autoApprove: boolean;
+  }): Promise<string>;
+  /** Ruft ein verbundenes MCP-Tool zur Laufzeit auf – auch frisch verbundene. */
+  callMcpTool?(name: string, input: Record<string, unknown>): Promise<string>;
 }
 
 export type ToolProfile = "review" | "full";
@@ -369,6 +379,39 @@ function makeSpawnSubAgentTool(runtime: ToolRuntime) {
   });
 }
 
+function makeConfigureMcpServerTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Trägt einen MCP-Server in ~/.config/openkot/mcp.json ein (oder aktualisiert ihn), lädt die Config neu und verbindet ihn sofort. Danach stehen die neuen MCP-Tools in diesem Turn über callMcpTool bereit. Beispiel Blender: {name:'blender', command:'uvx', args:['blender-mcp']}.",
+    inputSchema: z.object({
+      name: z.string().min(1).describe("Server-Name, z. B. blender"),
+      command: z.string().min(1).describe("Startbefehl, z. B. uvx, npx oder node"),
+      args: z.array(z.string()).default([]).describe("Argumente, z. B. ['blender-mcp']"),
+      env: z.record(z.string(), z.string()).optional().describe("Umgebungsvariablen für den Server"),
+      autoApprove: z.boolean().default(false).describe("true überspringt Bestätigungen dieses Servers"),
+    }),
+    execute: async ({ name, command, args, env, autoApprove }) => {
+      if (!runtime.configureMcpServer) return "Fehler: MCP-Verwaltung ist in diesem Modus nicht verfügbar.";
+      return runtime.configureMcpServer({ name, command, args, env, autoApprove });
+    },
+  });
+}
+
+function makeCallMcpToolTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Ruft ein MCP-Tool eines verbundenen Servers auf – auch eines, das gerade erst per configureMcpServer verbunden wurde. name ist der vollständige Toolname (mcp_<server>_<tool>), input die Argumente als JSON-Objekt.",
+    inputSchema: z.object({
+      name: z.string().min(1).describe("Vollständiger MCP-Toolname, z. B. mcp_blender_get_scene_info"),
+      input: z.record(z.string(), z.unknown()).default({}).describe("Argumente des Tools als JSON-Objekt"),
+    }),
+    execute: async ({ name, input }) => {
+      if (!runtime.callMcpTool) return "Fehler: MCP-Tools sind in diesem Modus nicht verfügbar.";
+      return runtime.callMcpTool(name, input);
+    },
+  });
+}
+
 interface CaptureResult {
   code: number | null;
   stdout: string;
@@ -601,6 +644,8 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.remember = makeRememberTool(runtime);
     tools.updateContext = makeUpdateContextTool(runtime);
     tools.spawnSubAgent = makeSpawnSubAgentTool(runtime);
+    tools.configureMcpServer = makeConfigureMcpServerTool(runtime);
+    tools.callMcpTool = makeCallMcpToolTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;

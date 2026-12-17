@@ -21,7 +21,7 @@ import {
 } from "../src/agent/contextFile.js";
 import { syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession } from "../src/agent/engine.js";
-import { contextPromptBlock } from "../src/agent/system.js";
+import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { formatSubAgentResult, isSubAgentRole, toolsForRole } from "../src/agent/subAgent.js";
 import { moveQueueIndex, queueBarLines, removeQueueIndex } from "../src/tui/queueBar.js";
 import { renderQueueBox } from "../src/tui/queueView.js";
@@ -31,6 +31,7 @@ import { executeShip, parseShipPlan } from "../src/commands/ship.js";
 import { hasEnoughDiskSpace, ollamaInstallPlan } from "../src/lib/autoSetup.js";
 import {
   ensureDefaultMcpConfig,
+  findUvxBinary,
   globalMcpConfigPath,
   loadMcpConfigs,
   normalizeServer,
@@ -38,15 +39,18 @@ import {
   parseMcpConfig,
   setServerEnabled,
   stripJsonComments,
+  upsertServerInConfig,
 } from "../src/mcp/config.js";
 import {
   formatMcpPromptBlock,
+  mcpCapabilitiesPrompt,
   MCPManager,
   needsMcpApproval,
   prefixedToolName,
   sanitizeToolName,
   type McpServerState,
 } from "../src/mcp/manager.js";
+import { isInstantSlashCommand, isSlashCommand, parseSlashInput } from "../src/tui/slash.js";
 import { MCP_PRESETS } from "../src/mcp/presets.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub } from "../src/tui/mcpView.js";
 import { changedFiles, createOrSwitchBranch, currentBranch, defaultBranch, workingDiff } from "../src/lib/git.js";
@@ -868,6 +872,68 @@ try {
     const rows = screen.compose().map(stripAnsi);
     check(rows.some((row) => row.includes("WARTESCHLANGE (1)")), "Screen rendert die Queue-Leiste");
     check(rows.some((row) => row.includes("erste Aufgabe")), "Screen zeigt den Queue-Eintrag");
+  }
+
+  // 17) Slash-Router & MCP-Selbstkonfiguration: nichts geht ans Modell, uvx-Fallback.
+  {
+    const parsed = parseSlashInput("/mcp add blender");
+    check(parsed.name === "mcp" && parsed.rest === "add blender", "Slash-Input wird in Name und Rest zerlegt");
+    check(isSlashCommand("/context sync") && !isSlashCommand("hallo"), "Slash-Erkennung");
+    check(
+      isInstantSlashCommand("/mcp") && isInstantSlashCommand("/context show") && isInstantSlashCommand("/queue clear"),
+      "UI-Befehle laufen auch während eines Turns",
+    );
+    check(!isInstantSlashCommand("/clear") && !isInstantSlashCommand("/subagent research x"), "Nicht-UI-Befehle bleiben Turns");
+
+    // uvx: PATH zuerst, dann Windows-Standardpfade.
+    check(findUvxBinary({ onPath: true, exists: () => false }) === "uvx", "uvx aus dem PATH gewinnt");
+    const userProfile = "C:\\Users\\silas";
+    const localAppData = "C:\\Users\\silas\\AppData\\Local";
+    check(
+      findUvxBinary({
+        platform: "win32",
+        env: { USERPROFILE: userProfile, LOCALAPPDATA: localAppData },
+        onPath: false,
+        exists: (path) => path.toLowerCase() === join(userProfile, ".local", "bin", "uvx.exe").toLowerCase(),
+      })?.endsWith("uvx.exe") === true,
+      "uvx wird unter %USERPROFILE%\\.local\\bin gefunden",
+    );
+    check(findUvxBinary({ platform: "win32", env: {}, onPath: false, exists: () => false }) === null, "Fehlendes uvx bleibt null");
+
+    // mcp.json-Upsert: Transportwechsel räumt alte Felder.
+    const upsertPath = join(standalone, "upsert-home", ".config", "openkot", "mcp.json");
+    check(
+      upsertServerInConfig(upsertPath, "blender", { command: "uvx", args: ["blender-mcp"], enabled: true }),
+      "Server wird in mcp.json eingetragen",
+    );
+    check(upsertServerInConfig(upsertPath, "blender", { url: "http://localhost:9876/mcp" }), "Server wird aktualisiert");
+    const upserted = parseMcpConfig(readFileSync(upsertPath, "utf8")).servers.blender;
+    check(upserted?.url !== undefined && upserted.command === undefined, "Transportwechsel entfernt den alten Command");
+
+    // Der MCP-Prompt erklärt Fähigkeiten und Config-Pfad immer.
+    const connected = [
+      {
+        name: "blender",
+        status: "connected" as const,
+        tools: ["get_scene_info"],
+        config: normalizeServer("blender", { command: "uvx" }, "mcp.json"),
+      },
+    ];
+    const capabilities = mcpCapabilitiesPrompt(connected);
+    check(
+      capabilities.includes("configureMcpServer") && capabilities.includes("callMcpTool"),
+      "Prompt erklärt MCP-Selbstkonfiguration",
+    );
+    check(capabilities.includes("mcp.json") && capabilities.includes("~/.config/openkot"), "Prompt nennt die Config-Pfade");
+    check(capabilities.includes("blender (stdio)"), "Prompt listet verbundene Server");
+    check(mcpCapabilitiesPrompt([]).includes("keine verbundenen MCP-Server"), "Prompt bleibt auch ohne Server präsent");
+
+    // [B] im Hub ist ein 1-Klick für Blender.
+    const hub = createMcpViewState();
+    check(handleMcpKey(hub, { name: "char", text: "b" } as Key, []).type === "connect-blender", "B verbindet Blender direkt");
+
+    // Emoji-Policy steht fest im System-Prompt.
+    check(baseSystemPrompt(standalone).includes("Zero-Emoji-Policy"), "System-Prompt verankert die Zero-Emoji-Policy");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);
