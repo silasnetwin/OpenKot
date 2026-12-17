@@ -53,7 +53,15 @@ Ein Befehl – holt openKot, baut es und macht `ok` global verfügbar:
 irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex
 ```
 
-Derselbe Befehl ist gleichzeitig das **Update**: Existiert die Installation unter `~\.openkot\app` schon, wird sie per `git pull --ff-only` aktualisiert, neu gebaut und neu verlinkt.
+### Schnellinstallation (macOS / Linux)
+
+Dasselbe per Shell:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.sh | bash
+```
+
+Beide Befehle sind gleichzeitig das **Update**: Existiert die Installation unter `~/.openkot/app` (Windows: `%USERPROFILE%\.openkot\app`) schon, wird sie per `git pull --ff-only` aktualisiert, neu gebaut und neu verlinkt.
 
 Oder manuell aus dem Quellcode:
 
