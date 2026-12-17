@@ -1,0 +1,16 @@
+# AGENTS.md – Regeln für openKot (ok)
+
+## Versionierung (Pflicht bei jeder Änderung)
+
+- Vor jedem Build und Push die `version` in `package.json` erhöhen – bei jeder Code-Änderung, jedem neuen Feature und jedem Bugfix.
+- SemVer: **Patch** (`0.2.0 → 0.2.1`) für Fixes und kleine Anpassungen, **Minor** (`0.2.x → 0.3.0`) für neue Features, **Major** nur für Breaking Changes.
+- Die Version nie im Code hart kodieren: Die TUI liest sie über `openKotVersion()` aus `package.json`.
+- Reihenfolge: Version bumpen → `npm run build` → `npm test` → `npm link` → committen und auf `main` pushen.
+- Bump ohne Git-Tag/Commit-Automatik: `npm version <x.y.z> --no-git-tag-version`.
+
+## Code
+
+- TypeScript (ESM, `"type": "module"`), keine CommonJS-`require` in neuem Code außer für JSON/Paket-Metadaten.
+- Die TUI schreibt ihre Frames über `Screen` (ein `process.stdout.write` pro Frame, 60-FPS-Debounce) – keine direkten ANSI-Ausgaben während des Vollbilds.
+- Terminal-Cleanup läuft über `installTerminalGuards()` / `restoreTerminal()` in `src/tui/term.ts`.
+- Tests decken TUI-Geometrie, Parser und Tools ab: `npm test` muss vor jedem Commit grün sein.

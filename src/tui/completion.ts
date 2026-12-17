@@ -14,6 +14,7 @@ export const SLASH_COMMANDS = [
   "commit",
   "model",
   "clear",
+  "copy",
   "undo",
   "help",
   "exit",

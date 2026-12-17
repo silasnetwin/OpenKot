@@ -95,8 +95,12 @@ export async function connectProvider(current: CkConfig, initialProvider?: Provi
       else delete settings.baseURL;
     }
 
+    const stored = settings.apiKey ? ` – gespeichert: ${maskKey(settings.apiKey)}, leer = behalten` : "";
     const keyAnswer = await password({
-      message: `API-Key für ${provider}${settings.apiKey ? ` (gespeichert: ${maskKey(settings.apiKey)} – leer = behalten)` : ""}`,
+      message:
+        provider === "opencode"
+          ? `Zen-Key für opencode (optional – *-free-Modelle laufen ohne Key${stored})`
+          : `API-Key für ${provider}${stored}`,
       mask: "•",
     });
     if (isCancel(keyAnswer)) return null;

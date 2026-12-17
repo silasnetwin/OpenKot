@@ -12,9 +12,14 @@ import { registerWasMachtCommand } from "./commands/wasMacht.js";
 import { openKotBanner } from "./lib/banner.js";
 import { fail, hint } from "./lib/ui.js";
 import { runChatOnce, startTui } from "./tui/app.js";
+import { installTerminalGuards } from "./tui/term.js";
 
 const require = createRequire(import.meta.url);
 const pkg = require("../package.json") as { version: string };
+
+// Bei Ctrl+C, SIGTERM, Crash oder process.exit verlässt das Terminal immer
+// sauber den Alt-Screen (Maus aus, Paste aus, Cursor sichtbar, Raw Mode aus).
+installTerminalGuards();
 
 const program = new Command();
 

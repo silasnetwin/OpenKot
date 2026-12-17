@@ -2,13 +2,17 @@ import { spawn } from "cross-spawn";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { OPENCODE_BASE_URL } from "../agent/config.js";
+import { isFreeOpenCodeModel, OPENCODE_BASE_URL } from "../agent/config.js";
+
+export { isFreeOpenCodeModel };
 
 /**
- * 1-Klick-Import der bestehenden OpenCode-Modelle: liest Provider, Endpoints
- * und Tokens aus der OpenCode-Config (opencode.json / service.json) und fragt
- * die verfügbaren Modelle über `opencode models` ab. Tokens verlassen dieses
- * Modul nie in Richtung UI – dort kommt nur ein Boolean an.
+ * 1-Klick-Import der bestehenden OpenCode-Modelle: liest Provider und Endpoint
+ * aus der OpenCode-Config (opencode.json) und fragt die verfügbaren Modelle über
+ * `opencode models` ab. Als Zen-Key zählt ausschließlich ein expliziter
+ * OPENCODE_API_KEY oder provider.opencode.options.apiKey – das interne
+ * Passwort aus service.json ist KEIN API-Key (sonst 401 Unauthorized).
+ * Tokens verlassen dieses Modul nie in Richtung UI – dort kommt nur ein Boolean an.
  */
 
 export interface OpenCodeTokenSource {
@@ -125,28 +129,28 @@ export function normalizeOpenCodeBaseURL(raw: string | undefined): string {
 }
 
 /**
- * Fügt die Inhalte der OpenCode-Dateien zusammen: bevorzugt ein
- * OpenCode-spezifischer Token, sonst der Service-Token, sonst Env, sonst der
- * erste gefundene Token. Endpoints mit opencode.ai gewinnen.
+ * Fügt die Inhalte der OpenCode-Config zusammen. Als Zen-Key zählt nur ein
+ * expliziter OPENCODE_API_KEY oder ein OpenCode-scoped apiKey aus
+ * opencode.json – service.json/stateService werden bewusst ignoriert, ihr
+ * internes Passwort ist kein Zen-API-Key. Endpoints mit opencode.ai gewinnen.
  */
 export function parseOpenCodeSources(input: {
   opencode?: unknown;
+  /** Bewusst ignoriert: das interne Service-Passwort ist kein Zen-Key. */
   service?: unknown;
+  /** Bewusst ignoriert: dito für den State-Service. */
   stateService?: unknown;
   env?: Record<string, string | undefined>;
 }): OpenCodeSources {
   const out: Extracted = { tokens: [], baseURLs: [], providers: [] };
   walkConfig(input.opencode, [], out);
-  walkConfig(input.service, [], out);
-  walkConfig(input.stateService, [], out);
 
   const env = input.env ?? {};
   const isOpencode = (scope: string): boolean => scope.toLowerCase().includes("opencode");
   const opencodeToken = out.tokens.find((token) => isOpencode(token.scope));
-  const serviceToken = out.tokens.find((token) => /(^|\.)(password|token|secret)$/i.test(token.scope));
-  const envToken = env.OPENCODE_API_KEY ?? env.CK_API_KEY;
+  const envToken = env.OPENCODE_API_KEY;
   const envSource = envToken ? { scope: "env.OPENCODE_API_KEY", value: envToken } : undefined;
-  const chosen = opencodeToken ?? serviceToken ?? envSource ?? out.tokens[0];
+  const chosen = envSource ?? opencodeToken;
 
   const zenURL = out.baseURLs.find((entry) => /opencode\.ai/i.test(entry.value));
   const scopedURL = out.baseURLs.find((entry) => isOpencode(entry.scope));
@@ -161,22 +165,14 @@ export function parseOpenCodeSources(input: {
   };
 }
 
-/** Liest die echten OpenCode-Dateien von der Platte (plus Env-Fallback). */
+/**
+ * Liest die echten OpenCode-Quellen von der Platte (plus Env-Fallback).
+ * service.json wird absichtlich nicht angefasst: sein Passwort ist kein Zen-Key.
+ */
 export function readOpenCodeSources(home = homedir(), env: Record<string, string | undefined> = process.env): OpenCodeSources {
-  const configDir = opencodeConfigDir(home);
-  const stateDir = opencodeStateDir(home);
-  const paths = {
-    opencode: join(configDir, "opencode.json"),
-    service: join(configDir, "service.json"),
-    stateService: join(stateDir, "service.json"),
-  };
-  const sources = parseOpenCodeSources({
-    opencode: readJson(paths.opencode),
-    service: readJson(paths.service),
-    stateService: readJson(paths.stateService),
-    env,
-  });
-  sources.files = Object.values(paths).filter((path) => existsSync(path));
+  const path = join(opencodeConfigDir(home), "opencode.json");
+  const sources = parseOpenCodeSources({ opencode: readJson(path), env });
+  sources.files = existsSync(path) ? [path] : [];
   return sources;
 }
 
@@ -196,12 +192,6 @@ export function parseOpenCodeModelsOutput(output: string): Array<{ provider: str
     models.push({ provider: match[1], model: match[2] });
   }
   return models;
-}
-
-const FREE_WITHOUT_SUFFIX = new Set(["big-pickle"]);
-
-export function isFreeOpenCodeModel(model: string): boolean {
-  return /-free$/i.test(model) || FREE_WITHOUT_SUFFIX.has(model);
 }
 
 const PRETTY_WORDS: Record<string, string> = {

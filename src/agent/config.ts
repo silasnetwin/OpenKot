@@ -39,6 +39,31 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 /** OpenCode Zen/Console: OpenAI-kompatibles Gateway (Free-Tier + bezahlte Modelle). */
 export const OPENCODE_BASE_URL = "https://opencode.ai/zen/v1";
 
+/**
+ * Öffentlicher Bearer für OpenCode Free/Zen. `*-free`-Modelle (und big-pickle)
+ * akzeptieren ihn ohne Account – ein echter Key ist dafür nicht nötig.
+ */
+export const OPENCODE_PUBLIC_API_KEY = "public";
+
+const OPENCODE_FREE_WITHOUT_SUFFIX = new Set(["big-pickle"]);
+
+/** Kostenlos über OpenCode Free/Zen? */
+export function isFreeOpenCodeModel(model: string): boolean {
+  const name = model.trim();
+  return /-free$/i.test(name) || OPENCODE_FREE_WITHOUT_SUFFIX.has(name);
+}
+
+/**
+ * Bearer für ein OpenCode-Modell: ein expliziter Key gewinnt, kostenlose
+ * Modelle laufen ohne Key mit dem öffentlichen `public`-Token.
+ * `undefined` heißt: für dieses Modell ist ein echter Zen-Key nötig.
+ */
+export function opencodeApiKeyFor(model: string, explicit?: string): string | undefined {
+  const key = explicit?.trim();
+  if (key && key !== OPENCODE_PUBLIC_API_KEY) return key;
+  return isFreeOpenCodeModel(model) ? OPENCODE_PUBLIC_API_KEY : undefined;
+}
+
 export const DEFAULT_OLLAMA_URL = "http://localhost:11434";
 
 /** Konfigurationsfehler, die wir dem Nutzer freundlich erklären wollen. */
@@ -114,7 +139,9 @@ export function envApiKey(provider: ProviderName): string | undefined {
     case "openrouter":
       return process.env.OPENROUTER_API_KEY ?? process.env.CK_API_KEY;
     case "opencode":
-      return process.env.OPENCODE_API_KEY ?? process.env.CK_API_KEY;
+      // Nur ein expliziter OpenCode-Key zählt – das interne service.json-Passwort
+      // ist kein Zen-API-Key und führt sonst nur zu 401 Unauthorized.
+      return process.env.OPENCODE_API_KEY;
     case "custom":
       return process.env.CK_API_KEY ?? process.env.OPENAI_API_KEY;
     default:
@@ -193,7 +220,14 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
       return createOpenAI({ apiKey, baseURL, name: "openrouter" }).chat(modelId);
     }
     case "opencode": {
-      const apiKey = requireApiKey(config, provider, "OPENCODE_API_KEY");
+      // Free-Modelle starten ohne Key mit dem öffentlichen `public`-Bearer;
+      // nur bezahlte Modelle brauchen einen echten Zen-Key.
+      const apiKey = opencodeApiKeyFor(modelId, apiKeyFor(config, provider));
+      if (!apiKey) {
+        throw new ConfigError(
+          `Kein API-Key für opencode · ${modelId}. Kostenlose *-free-Modelle laufen ohne Key – für dieses Modell brauchst du einen Zen-Key von https://opencode.ai (im Model-Hub per Enter eingeben) oder OPENCODE_API_KEY.`,
+        );
+      }
       const baseURL = process.env.CK_BASE_URL ?? config.providers.opencode?.baseURL ?? OPENCODE_BASE_URL;
       return createOpenAI({ apiKey, baseURL, name: "opencode" }).chat(modelId);
     }

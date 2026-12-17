@@ -4,15 +4,30 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
-import { DEFAULT_MODELS, PROVIDERS, type CkConfig } from "../src/agent/config.js";
+import {
+  ConfigError,
+  DEFAULT_MODELS,
+  isFreeOpenCodeModel as isFreeFromConfig,
+  opencodeApiKeyFor,
+  PROVIDERS,
+  resolveModel,
+  type CkConfig,
+} from "../src/agent/config.js";
 import { compressMessages, estimateMessageTokens } from "../src/agent/compress.js";
 import { parsePullLine } from "../src/agent/ollama.js";
 import { collectAutoContext, expandMentions, matchMention } from "../src/agent/smartContext.js";
+import { baseSystemPrompt } from "../src/agent/system.js";
 import { parseLooseJson, repairJsonToolCall } from "../src/agent/toolRepair.js";
 import { createSession, deleteSession, listSessions, loadSession, saveSession, titleFromMessage } from "../src/session/store.js";
 import { padAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { renderBox } from "../src/tui/box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp } from "../src/tui/completion.js";
+import {
+  connectFieldValue,
+  createConnectState,
+  handleConnectKey,
+  renderConnectModal,
+} from "../src/tui/connectModal.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "../src/tui/editor.js";
 import {
   CLOUD_OFFERS,
@@ -45,7 +60,7 @@ import {
 } from "../src/tui/stats.js";
 import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
-import { Terminal } from "../src/tui/term.js";
+import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -347,8 +362,12 @@ function check(condition: boolean, label: string): void {
   const cloudText = stripAnsi(renderModelHub(state, 120, config).join("\n"));
   check(cloudText.includes("OPENCODE · 1-KLICK VERBINDEN"), "Cloud-Tab zeigt den OpenCode-Import ganz oben");
   check(cloudText.includes("SubQ Savant 1.4"), "Erkannte OpenCode-Modelle werden gelistet");
-  check(cloudText.includes("FREE · über OpenCode"), "OpenCode-Free-Modelle tragen das FREE-Badge");
-  check(cloudText.includes("regulär ~5–15 $/Mio. Tokens"), "Regulärer Preis wird transparent gezeigt");
+  check(cloudText.includes("FREE"), "OpenCode-Free-Modelle tragen ein FREE-Tag");
+  check(!cloudText.includes("regulär ~5–15") && !cloudText.includes("0,00 €"), "Kein Preis-Spam unter jedem OpenCode-Modell");
+  const subqRow = stripAnsi(renderModelHub(state, 120, config).join("\n"))
+    .split("\n")
+    .find((line) => line.includes("SubQ Savant 1.4"))!;
+  check(subqRow.includes("FREE") && subqRow.includes("subq-savant-1.4-free"), "FREE-Tag steht neben Name und Modell-ID");
   check(cloudText.includes("✓ Key · 1-Klick"), "Vorhandener Token wird als verbunden markiert");
   check(cloudText.includes("OPENAI") && cloudText.includes("ANTHROPIC"), "Weitere Provider sind gelistet");
   check(CLOUD_OFFERS.some((offer) => offer.provider === "opencode"), "OpenCode ist im Cloud-Katalog");
@@ -424,6 +443,13 @@ function check(condition: boolean, label: string): void {
   const logoRow = rows.findIndex((row) => row.trim().length > 0);
   const inputRow = rows.findIndex((row) => row.includes("Frage, Aufgabe oder /command"));
   check(logoRow > 0 && logoRow < inputRow && inputRow < hintRow, "openKot-Logo sitzt über der Eingabe, Hints darunter");
+  const versionRow = rows.findIndex((row) => /^\s*v\d+\.\d+\.\d+\s*$/.test(row));
+  const sloganRow = rows.findIndex((row) => row.includes("was willst du heute koten"));
+  check(versionRow > logoRow && versionRow < inputRow, "Versionsnummer steht unter dem Logo");
+  check(sloganRow > versionRow && sloganRow < inputRow, "Slogan steht zwischen Version und Eingabe-Card");
+  const sloganOffset = rows[sloganRow].indexOf("was willst du heute koten");
+  const sloganLen = "was willst du heute koten".length;
+  check(Math.abs(sloganOffset - (120 - sloganLen) / 2) <= 1, "Slogan ist horizontal zentriert");
   const cardStart = rows[inputRow].indexOf("┃");
   const cardWidth = visibleWidth(rows[inputRow].slice(cardStart, cardStart + 76));
   check(cardWidth === 76 && cardStart === 22, "Eingabe-Card ist max. 76 breit und horizontal zentriert");
@@ -478,9 +504,13 @@ function check(condition: boolean, label: string): void {
   check(sources.tokenScope === "provider.opencode.options.apiKey", "Token-Herkunft wird ohne Wert gemerkt");
 
   const serviceOnly = parseOpenCodeSources({ service: { password: "service-secret" }, env: {} });
-  check(serviceOnly.token === "service-secret", "Service-Passwort dient als Token-Fallback");
+  check(serviceOnly.token === undefined, "Internes service.json-Passwort wird NICHT als Zen-Key genutzt");
+  const stateOnly = parseOpenCodeSources({ stateService: { password: "state-secret" }, env: {} });
+  check(stateOnly.token === undefined, "Auch das State-Service-Passwort bleibt ignoriert");
   const envOnly = parseOpenCodeSources({ env: { OPENCODE_API_KEY: "env-key" } });
-  check(envOnly.token === "env-key", "Env-Key wird als letzter Fallback genommen");
+  check(envOnly.token === "env-key", "Expliziter OPENCODE_API_KEY wird übernommen");
+  const genericKey = parseOpenCodeSources({ env: { CK_API_KEY: "generic" } });
+  check(genericKey.token === undefined, "Ein generischer CK_API_KEY gilt nicht als Zen-Key");
   check(normalizeOpenCodeBaseURL(undefined) === "https://opencode.ai/zen/v1", "Ohne URL gilt der Zen-Default");
   check(normalizeOpenCodeBaseURL("https://example.com/v1/") === "https://example.com/v1", "Custom-URLs werden getrimmt");
 
@@ -501,12 +531,145 @@ function check(condition: boolean, label: string): void {
   check(!isFreeOpenCodeModel("gpt-x") && isFreeOpenCodeModel("big-pickle"), "Free-Erkennung kennt Suffix und Favoriten");
   check(prettyModelName("deepseek-v4.1-flash-free") === "DeepSeek V4.1 Flash", "Modellnamen werden lesbar");
 
+  // Free-Modelle brauchen keinen Key: öffentlicher Bearer statt 401.
+  check(
+    isFreeFromConfig("subq-savant-1.4-free") && isFreeFromConfig("big-pickle") && !isFreeFromConfig("gpt-x"),
+    "Free-Erkennung lebt in der Config (Suffix + big-pickle)",
+  );
+  check(opencodeApiKeyFor("subq-savant-1.4-free") === "public", "Free-Modell nutzt den öffentlichen Bearer");
+  check(opencodeApiKeyFor("big-pickle") === "public", "big-pickle läuft ohne Key");
+  check(opencodeApiKeyFor("gpt-x") === undefined, "Bezahltes Modell ohne Key → In-App-Abfrage");
+  check(opencodeApiKeyFor("gpt-x", "sk-zen") === "sk-zen", "Expliziter Zen-Key gewinnt");
+  check(opencodeApiKeyFor("gpt-x", "public") === undefined, "public zählt nicht als echter Key für bezahlte Modelle");
+
+  const savedOpencodeKey = process.env.OPENCODE_API_KEY;
+  const savedModel = process.env.CK_MODEL;
+  delete process.env.OPENCODE_API_KEY;
+  delete process.env.CK_MODEL;
+  try {
+    const free = resolveModel({ provider: "opencode", model: "subq-savant-1.4-free", providers: {} } as CkConfig);
+    check(free !== undefined, "Free-Modell wird ohne Key aufgelöst");
+    let needsKey = false;
+    try {
+      resolveModel({ provider: "opencode", model: "gpt-x", providers: {} } as CkConfig);
+    } catch (error) {
+      needsKey = error instanceof ConfigError;
+    }
+    check(needsKey, "Bezahltes Modell ohne Key meldet einen ConfigError statt 401");
+  } finally {
+    if (savedOpencodeKey !== undefined) process.env.OPENCODE_API_KEY = savedOpencodeKey;
+    if (savedModel !== undefined) process.env.CK_MODEL = savedModel;
+  }
+
   // Kein Secret im gerenderten Hub – dort kommt nur der Boolean an.
   const secretConfig = { provider: "ollama", model: "x", providers: {} } as CkConfig;
   const secretState = createHubState("cloud", { provider: "ollama", model: "x" });
   secretState.opencode = { status: "ready", models: entries, tokenAvailable: true, baseURL: sources.baseURL };
   const rendered = stripAnsi(renderModelHub(secretState, 120, secretConfig).join("\n"));
   check(!rendered.includes("sk-live-secret") && !rendered.includes("service-secret"), "Tokens erscheinen nie im Hub");
+}
+
+// 7i) /connect-Modal: Provider-Auswahl, Felder, maskierte Eingabe – ohne clack.
+{
+  const config = { provider: "ollama", model: "qwen2.5-coder", providers: {} } as CkConfig;
+  const state = createConnectState(config);
+  check(state.step === "provider", "Connect-Modal startet mit der Provider-Auswahl");
+  const lines = renderConnectModal(state, 120);
+  const text = stripAnsi(lines.join("\n"));
+  check(lines[0].startsWith("╭─"), "Connect-Modal ist ein Kästchen");
+  check(lines.every((line) => visibleWidth(line) === 76), "Connect-Modal hält die Breite");
+  check(text.includes("Ollama (lokal, kostenlos)") && text.includes("OpenCode Free / Zen"), "Alle Provider sind gelistet");
+
+  check(handleConnectKey(state, { name: "down" }, config) === "continue", "Pfeil bewegt die Auswahl");
+  check(handleConnectKey(state, { name: "enter" }, config) === "continue", "Enter öffnet das Formular");
+  check(state.step === "form" && state.provider === "opencode", "OpenCode ist gewählt");
+  const ids = state.fields.map((field) => field.id);
+  check(ids.includes("apiKey") && ids.includes("baseURL") && ids.includes("model"), "OpenCode fragt Key, URL und Modell ab");
+  check(state.fields.find((field) => field.id === "apiKey")?.optional === true, "OpenCode-Key ist optional (Free)");
+
+  handleConnectKey(state, { name: "char", text: "s" }, config);
+  handleConnectKey(state, { name: "char", text: "k" }, config);
+  const masked = stripAnsi(renderConnectModal(state, 120).join("\n"));
+  check(masked.includes("••") && !masked.includes("sk"), "Key-Eingabe wird maskiert gerendert");
+  check(connectFieldValue(state, "apiKey") === "sk", "Feldwert bleibt intern vollständig erhalten");
+
+  handleConnectKey(state, { name: "tab" }, config);
+  handleConnectKey(state, { name: "tab" }, config);
+  check(handleConnectKey(state, { name: "enter" }, config) === "submit", "Enter auf dem letzten Feld startet den Test");
+  check(handleConnectKey(state, { name: "escape" }, config) === "continue", "Esc im Formular springt zurück");
+  check(state.step === "provider", "Esc führt zur Provider-Auswahl");
+  check(handleConnectKey(state, { name: "ctrl-c" }, config) === "cancel", "Ctrl+C schließt das Modal");
+}
+
+// 7j) System-Prompt: konkretes Du-Beispiel statt „Wie kann ich Ihnen helfen?“.
+{
+  const prompt = baseSystemPrompt(process.cwd());
+  check(prompt.includes("Woran arbeiten wir gerade?"), "System-Prompt enthält das lockere Du-Beispiel");
+  check(prompt.includes("niemals") && prompt.includes("Wie kann ich Ihnen helfen?"), "System-Prompt verbietet das Siezen konkret");
+}
+
+// 7k) Action-Pills & Code-Box: klickbare Regionen mit stabilen Referenzen.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 40), stats, { title: "Pills" });
+  screen.writeLine("Antwort");
+  screen.writeActions("  ▸ qwen2.5-coder · 1.0s · 40 tok/s", [
+    { action: "copy-answer", ref: 7, label: "Kopieren" },
+    { action: "regen-answer", ref: 7, label: "Neu" },
+  ]);
+  const codeRef = screen.writeCodeBlock("ts", "const x = 1;", ["const x = 1;"]);
+  screen.writeCard("meine Nachricht", 42);
+  const frame = screen.compose();
+  const rows = frame.map((line) => stripAnsi(line));
+  check(rows.every((row) => visibleWidth(row) === 80), "Pill-/Code-Zeilen halten die Terminalbreite");
+
+  const metaRow = rows.findIndex((row) => row.includes("Kopieren") && !row.includes("╭─"));
+  check(metaRow > 0, "Meta-Zeile mit Action-Pills erscheint");
+  const copyHit = screen.pillAt(rows[metaRow].indexOf("[Kopieren]") + 1, metaRow);
+  check(copyHit?.action === "copy-answer" && copyHit.ref === 7, "Klick auf [Kopieren] trifft die Antwort");
+  const neuHit = screen.pillAt(rows[metaRow].indexOf("[Neu]") + 1, metaRow);
+  check(neuHit?.action === "regen-answer", "Klick auf [Neu] trifft die Regenerate-Aktion");
+  check(screen.pillAt(0, metaRow) === null, "Text neben den Pills ist nicht klickbar");
+
+  const headerRow = rows.findIndex((row) => row.includes("╭─") && row.includes("[Kopieren]"));
+  check(headerRow > 0, "Code-Box hat einen Header mit Kopieren-Pill");
+  check(rows[headerRow].includes(" ts "), "Header zeigt die Sprache");
+  check(rows.some((row) => row.startsWith("│ ") && row.includes("const x = 1;")), "Code steht eingerückt in der Box");
+  check(rows.some((row) => row.startsWith("╰")), "Code-Box hat eine untere Linie");
+  const codeHit = screen.pillAt(rows[headerRow].indexOf("[Kopieren]") + 1, headerRow);
+  check(codeHit?.action === "copy-code" && codeHit.ref === codeRef, "Kopieren im Header gehört zu genau diesem Block");
+  check(screen.payloadFor(codeRef) === "const x = 1;", "Code-Inhalt liegt für die Zwischenablage bereit");
+
+  const cardRow = rows.findIndex((row) => row.includes("meine Nachricht"));
+  const cardHit = screen.pillAt(3, cardRow);
+  check(cardHit?.action === "user-menu" && cardHit.ref === 42, "User-Karte ist das Ziel fürs Kontextmenü");
+}
+
+// 7l) Scrollen: exakt geklemmt, Auto-Scroll pausiert nach oben.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(60, 20), stats, { title: "Scroll" });
+  for (let i = 0; i < 100; i++) screen.writeLine(`Zeile ${i}`);
+  screen.compose(); // setzt das Viewport für die Scroll-Berechnung
+  (screen as unknown as { renderNow: () => void }).renderNow = () => {};
+
+  screen.scrollBy(1);
+  check(screen.scrolledBack > 0, "Scrollen nach oben setzt den Offset");
+  const first = screen.scrolledBack;
+  screen.scrollBy(1000);
+  const max = screen.scrolledBack;
+  check(max > first, "Weiteres Scrollen erhöht den Offset");
+  screen.scrollBy(1000);
+  check(screen.scrolledBack === max, "Offset wird am Maximum (totalLines - viewport) geklemmt");
+  check(screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("Zeile 0")), "Am Maximum steht die älteste Zeile im Fenster");
+
+  screen.scrollBy(-1000);
+  check(screen.scrolledBack === 0, "PageDown bis unten aktiviert Auto-Scroll wieder");
+  check(screen.compose().map((line) => stripAnsi(line)).join("\n").includes("Zeile 99"), "Unten ist die neueste Zeile sichtbar");
 }
 
 // 8) /stats-Report.
@@ -736,6 +899,24 @@ function check(condition: boolean, label: string): void {
     process.stdin.pause();
     (process.stdout as unknown as { write: typeof originalWrite }).write = originalWrite;
   }
+}
+
+// 17) Terminal-Cleanup: ohne betretenen Alt-Screen bleibt stdout unangetastet.
+{
+  const written: string[] = [];
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  (process.stdout as unknown as { write: unknown }).write = (chunk: unknown) => {
+    written.push(String(chunk));
+    return true;
+  };
+  const removeGuards = installTerminalGuards();
+  try {
+    restoreTerminal();
+  } finally {
+    removeGuards();
+    (process.stdout as unknown as { write: typeof originalWrite }).write = originalWrite;
+  }
+  check(written.length === 0, "restoreTerminal schreibt nichts, wenn die TUI nie gestartet wurde");
 }
 
 console.log(`\n✓ ${checks} Checks bestanden`);

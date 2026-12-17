@@ -35,6 +35,8 @@
 - **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
 - **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
+- **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
+- **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
 - **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
@@ -110,6 +112,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/commit` | Commit-Message generieren & bestätigen |
 | `/model` | Alias für `/models` (Model-Hub) |
 | `/clear` | Chat-Verlauf zurücksetzen |
+| `/copy` | Letzten Codeblock in die Zwischenablage kopieren |
 | `/undo` | Letzten Austausch zurücknehmen – inkl. Dateiänderungen des Turns (nach Rückfrage) |
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
@@ -144,7 +147,8 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | Tool | Was es tut |
 | --- | --- |
 | `readFile` | Liest Dateien mit optionalen Zeilenbereichen. Unvollständige Pfade werden automatisch per `git ls-files` gefunden. |
-| `writeFile` | Schreibt/editiert Dateien: farbiger Unified-Diff, dann **Ja / Nein / Alle in dieser Session erlauben**. |
+| `writeFile` | Erstellt/schreibt/editiert Dateien (fehlende Unterordner werden angelegt, `~`/absolute Pfade gehen): farbiger Unified-Diff, dann **Ja / Nein / Alle in dieser Session erlauben**. |
+| `deleteFile` | Löscht Dateien nach farbiger Warn-Vorschau und **Ja / Nein**-Bestätigung (journalisiert für `/undo`). |
 | `searchCode` | Text/Regex-Suche: `ripgrep` → `git grep` → Node-Fallback. Ignoriert `.git`, `node_modules`, `.tools`, `bin`, `obj`. |
 | `gitInfo` | Lesende Git-Befehle: `status`, `diff`, `diff-staged`, `log -n 10`. |
 | `runCommand` | Führt Shell-Befehle aus (Builds, Tests …) – erst nach Erlaubnis, mit farbigem Befehl und Timeout. |
@@ -168,9 +172,9 @@ Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~
 
 Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 
-**OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`, Key über `OPENCODE_API_KEY` oder `/connect`. Free-Modelle (z. B. `big-pickle`, `subq-savant-1.4-free`) kosten nichts, das Free-Tier kann an den OpenCode-Account gebunden sein.
+**OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`. Free-Modelle (alle `*-free`, z. B. `subq-savant-1.4-free`, und `big-pickle`) laufen **ohne Key** über den öffentlichen Bearer `public` – ein echter Zen-Key ist nur für bezahlte Modelle nötig (`OPENCODE_API_KEY`, `/connect` oder `provider.opencode.options.apiKey` in `opencode.json`). Das interne Passwort aus `~/.config/opencode/service.json` ist bewusst **kein** Zen-API-Key und wird nie verwendet (es führte nur zu `401 Unauthorized`).
 
-Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config/opencode/opencode.json` und `~/.config/opencode/service.json`, fragt die verfügbaren Modelle asynchron und gecacht über `opencode models` ab und listet sie ganz oben unter **OPENCODE** (Free-Modelle mit Badge `FREE · über OpenCode (0,00 € · regulär ~5–15 $/Mio. Tokens)`). **Enter** auf einem Modell übernimmt Endpoint und Token ohne Key-Abfrage in `~/.config/openkot/config.json`, testet die Verbindung und aktiviert das Modell sofort – Secrets werden nie im Klartext angezeigt.
+Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config/opencode/opencode.json`, fragt die verfügbaren Modelle asynchron und gecacht über `opencode models` ab und listet sie ganz oben unter **OPENCODE** (Free-Modelle mit Badge `FREE · über OpenCode (0,00 € · regulär ~5–15 $/Mio. Tokens)`). **Enter** auf einem Free-Modell übernimmt Endpoint und startet sofort ohne Key-Abfrage; braucht ein Modell wirklich einen Zen-Key, öffnet sich direkt ein maskiertes In-App-Eingabefeld mit Hinweis auf `https://opencode.ai`. Danach wird die Verbindung getestet und das Modell ohne Neustart aktiviert – Secrets werden nie im Klartext angezeigt.
 
 **OpenRouter und eigene Endpoints** verbindest du mit `/connect` (in der TUI) oder `ok config`: OpenRouter nutzt `https://openrouter.ai/api/v1`, „Custom“ jede beliebige OpenAI-kompatible Base-URL. Die Verbindung wird beim Speichern mit einem echten Mini-Request geprüft, bevor sie aktiv wird.
 

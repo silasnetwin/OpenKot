@@ -1,8 +1,8 @@
 import chalk from "chalk";
 import stringWidth from "string-width";
-import { openKotBanner } from "../lib/banner.js";
-import { brand, getUiOutput, setUiOutput } from "../lib/ui.js";
-import { padAnsi, sliceAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
+import { openKotBanner, openKotVersion } from "../lib/banner.js";
+import { brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
+import { padAnsi, sliceAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { ServiceStatus } from "./services.js";
 import {
   renderFooterBar,
@@ -26,8 +26,31 @@ interface VisualLine {
   end: number;
 }
 
-/** Eintrag im Chat-Log: normale Zeile oder User-Karte (wird auf Panelbreite gezogen). */
-type LogEntry = string | { card: string };
+/** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
+export interface ScreenPill {
+  action: "copy-answer" | "regen-answer" | "copy-code" | "user-menu";
+  /** Turn-ID, Codeblock-ID oder User-Nachrichten-ID. */
+  ref: number;
+  label: string;
+}
+
+/** Eintrag im Chat-Log: Zeile, User-Karte, Meta-Zeile mit Pills oder Code-Box. */
+type LogEntry =
+  | string
+  | { card: string; ref?: number }
+  | { actions: string; pills: ScreenPill[] }
+  | { code: { language: string; code: string; highlighted: string[]; ref: number } };
+
+interface LogHit extends ScreenPill {
+  row: number;
+  start: number;
+  end: number;
+}
+
+interface EntryRender {
+  lines: string[];
+  hits: Array<{ row: number; start: number; end: number; action: ScreenPill["action"]; ref: number; label: string }>;
+}
 
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_LOG_LINES = 4000;
@@ -38,6 +61,9 @@ const PLACEHOLDER = "Frage, Aufgabe oder /command …";
 /** Start-Eingabe bleibt kompakt und zentriert – wie bei OpenCode. */
 const EMPTY_CARD_MAX_WIDTH = 76;
 const EMPTY_GAP = 2;
+/** Unter dem Logo: Version + Slogan, beide zentriert. */
+const EMPTY_SLOGAN = "was willst du heute koten";
+const EMPTY_META_HEIGHT = 2;
 
 export type EmptyAction = "palette" | "models" | "connect" | "mention";
 
@@ -86,6 +112,17 @@ export class Screen {
   private renderTimer: NodeJS.Timeout | null = null;
   private spinnerTick = 0;
   private scrollOffset = 0;
+  /** Zählt Log-Änderungen für den Zeilen-Cache (Scroll-Klemmung). */
+  private logVersion = 0;
+  private codeRefCounter = 0;
+  private codePayloads = new Map<number, string>();
+  /** Klick-Regionen des zuletzt gezeichneten Frames (Pills, User-Karten). */
+  private logHits: LogHit[] = [];
+  private totalCache: { width: number; version: number; total: number } | null = null;
+  /** Zuletzt gezeichnetes Chat-Viewport – Basis für exaktes Scrollen. */
+  private lastChatHeight = 20;
+  private lastLeftWidth = 80;
+  private overlayPlacement: { x: number; y: number } | null = null;
   private suspended = false;
   private cursorPosition: { row: number; col: number } | null = null;
   private overlay: ((width: number) => string[]) | null = null;
@@ -112,6 +149,7 @@ export class Screen {
 
   private pushLog(entry: LogEntry): void {
     this.logLines.push(entry);
+    this.logVersion++;
     if (this.logLines.length > MAX_LOG_LINES) {
       this.logLines.splice(0, this.logLines.length - MAX_LOG_LINES);
     }
@@ -121,6 +159,7 @@ export class Screen {
     const text = this.partial + chunk;
     const parts = text.split("\n");
     this.partial = parts.pop() ?? "";
+    this.logVersion++;
     for (const part of parts) this.pushLog(part);
   }
 
@@ -129,14 +168,51 @@ export class Screen {
   }
 
   /** User-Nachricht als Karte – wird beim Rendern auf die volle Panelbreite gezogen. */
-  writeCard(text: string): void {
-    this.pushLog({ card: text });
+  writeCard(text: string, ref?: number): void {
+    this.pushLog({ card: text, ref });
+  }
+
+  /** Meta-Zeile mit klickbaren Action-Pills (z. B. [Kopieren] [Neu]). */
+  writeActions(text: string, pills: ScreenPill[]): void {
+    this.pushLog({ actions: text, pills });
+  }
+
+  /** Edle Code-Box mit Header und Kopier-Pill; gibt die Referenz für den Klick zurück. */
+  writeCodeBlock(language: string, code: string, highlighted: string[]): number {
+    const ref = ++this.codeRefCounter;
+    this.codePayloads.set(ref, code);
+    // Nur die letzten Blöcke behalten – der Rest ist ohnehin nicht mehr sichtbar.
+    if (this.codePayloads.size > 400) {
+      const oldest = this.codePayloads.keys().next().value;
+      if (oldest !== undefined) this.codePayloads.delete(oldest);
+    }
+    this.pushLog({ code: { language, code, highlighted, ref } });
+    return ref;
+  }
+
+  /** Roher Inhalt zu einer Codeblock-Referenz (fürs Kopieren). */
+  payloadFor(ref: number): string | undefined {
+    return this.codePayloads.get(ref);
+  }
+
+  /** Schneidet das Log auf `length` Einträge zurück (Edit/Löschen/Regenerate). */
+  truncateLog(length: number): void {
+    const next = Math.max(0, Math.min(length, this.logLines.length));
+    if (next === this.logLines.length) return;
+    this.logLines.length = next;
+    this.partial = "";
+    this.logVersion++;
+    this.scrollOffset = 0;
   }
 
   clearLog(): void {
     this.logLines = [];
     this.partial = "";
     this.scrollOffset = 0;
+    this.logVersion++;
+    this.logHits = [];
+    this.codePayloads.clear();
+    this.totalCache = null;
   }
 
   get logSize(): number {
@@ -202,6 +278,15 @@ export class Screen {
     return null;
   }
 
+  /** Klick-Treffer auf Pills oder User-Karten im Chat-Log (x/y 0-basiert). */
+  pillAt(x: number, y: number): ScreenPill | null {
+    for (const hit of this.logHits) {
+      if (hit.row !== y || x < hit.start || x >= hit.end) continue;
+      return { action: hit.action, ref: hit.ref, label: hit.label };
+    }
+    return null;
+  }
+
   /** True, solange der aktive Tab noch keine Nachricht hat (zentrierter Startscreen). */
   get isEmptyState(): boolean {
     return this.logLines.length === 0 && this.partial.length === 0;
@@ -218,6 +303,10 @@ export class Screen {
   /** Kontext-Hinweis unter der Eingabe (z. B. @-Mention-Vorschläge). */
   setInputHint(hint: string | null): void {
     this.inputHint = hint;
+  }
+
+  get hint(): string | null {
+    return this.inputHint;
   }
 
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
@@ -241,8 +330,12 @@ export class Screen {
    * Schwebendes Overlay (z. B. Command-Palette) über dem bestehenden Layout.
    * Der Renderer bekommt die aktuelle Terminalbreite und liefert fertige Zeilen.
    */
-  setOverlay(render: ((width: number) => string[]) | null): void {
+  setOverlay(
+    render: ((width: number) => string[]) | null,
+    placement: { x: number; y: number } | null = null,
+  ): void {
     this.overlay = render;
+    this.overlayPlacement = render ? placement : null;
   }
 
   get overlayOpen(): boolean {
@@ -261,10 +354,12 @@ export class Screen {
     return this.sidebarPreferred;
   }
 
-  /** Scrollt im Chat-Log (positiv = weiter zurück), eine Seite pro Schritt. */
+  /** Scrollt im Chat-Log (positiv = weiter zurück), exakt geklemmt auf [0, maxScroll]. */
   scrollBy(pages: number): void {
-    const page = Math.max(1, this.term.size().rows - 8);
-    this.scrollOffset = Math.max(0, this.scrollOffset + pages * page);
+    const height = Math.max(1, this.lastChatHeight);
+    const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
+    const page = Math.max(1, height - 4);
+    this.scrollOffset = Math.max(0, Math.min(max, this.scrollOffset + pages * page));
     this.invalidate();
     this.renderNow();
   }
@@ -437,15 +532,115 @@ export class Screen {
     return `${before}${chalk.inverse(middle)}${after}`;
   }
 
-  private visibleLog(width: number, height: number): string[] {
-    const out: string[] = [];
-    const all: LogEntry[] = [...this.logLines, ...(this.partial ? [this.partial] : [])];
-    for (let i = all.length - 1; i >= 0 && out.length < height; i--) {
-      const entry = all[i];
-      const rendered = typeof entry === "string" ? wrapAnsi(entry, width) : this.cardLines(entry.card, width);
-      for (let j = rendered.length - 1; j >= 0 && out.length < height; j--) out.push(rendered[j]);
+  /** Ein Log-Eintrag zu fertigen Zeilen + Klick-Regionen (Zeilen relativ zum Eintrag). */
+  private renderEntry(entry: LogEntry, width: number): EntryRender {
+    if (typeof entry === "string") return { lines: wrapAnsi(entry, width), hits: [] };
+    if ("card" in entry) {
+      const lines = this.cardLines(entry.card, width);
+      const ref = entry.ref;
+      const hits =
+        ref === undefined
+          ? []
+          : lines.map((_, row) => ({ row, start: 0, end: width, action: "user-menu" as const, ref, label: "Nachricht" }));
+      return { lines, hits };
     }
-    return out.reverse();
+    if ("actions" in entry) return this.actionLines(entry.actions, entry.pills, width);
+    return this.codeBlockLines(entry.code, width);
+  }
+
+  /** Meta-Zeile: Text links (gekürzt), Pills rechtsbündig und klickbar. */
+  private actionLines(text: string, pills: ScreenPill[], width: number): EntryRender {
+    const raw = pills.map((pill) => `[${pill.label}]`);
+    const pillsWidth =
+      raw.reduce((sum, value) => sum + visibleWidth(value), 0) + Math.max(0, pills.length - 1) * 2;
+    const left = truncateAnsi(text, Math.max(1, width - pillsWidth - 1));
+    const gap = Math.max(1, width - visibleWidth(left) - pillsWidth);
+    let line = `${left}${" ".repeat(gap)}`;
+    let x = visibleWidth(left) + gap;
+    const hits: EntryRender["hits"] = [];
+    pills.forEach((pill, index) => {
+      const pillWidth = visibleWidth(raw[index]);
+      hits.push({ row: 0, start: x, end: x + pillWidth, action: pill.action, ref: pill.ref, label: pill.label });
+      line += `${brand.amber("[")}${brand.sand(pill.label)}${brand.amber("]")}`;
+      x += pillWidth;
+      if (index < pills.length - 1) {
+        line += "  ";
+        x += 2;
+      }
+    });
+    return { lines: [line], hits };
+  }
+
+  /** Code-Box: ╭─ lang ──── [Kopieren] ─╮ · │ code │ · ╰────╯ */
+  private codeBlockLines(
+    block: { language: string; code: string; highlighted: string[]; ref: number },
+    width: number,
+  ): EntryRender {
+    const boxWidth = Math.max(20, width);
+    const inner = boxWidth - 2;
+    const border = brand.warmGray;
+    const pill = "[Kopieren]";
+    const pillWidth = visibleWidth(pill);
+    const langShown = truncateAnsi(block.language || "code", Math.max(1, Math.min(14, inner - pillWidth - 10)));
+    const langWidth = visibleWidth(langShown);
+    const fill = Math.max(1, inner - langWidth - pillWidth - 6);
+    let top = `${border("╭─")} ${brand.amber(langShown)} ${border("─".repeat(fill))} `;
+    const pillStart = visibleWidth(top);
+    top += `${brand.sand(pill)} ${border("─╮")}`;
+
+    const lines = [padAnsi(top, boxWidth)];
+    for (const line of block.highlighted) {
+      lines.push(`${border("│")}${padAnsi(` ${truncateAnsi(line, inner - 2)}`, inner)}${border("│")}`);
+    }
+    lines.push(border(`╰${"─".repeat(inner)}╯`));
+
+    return {
+      lines,
+      hits: [{ row: 0, start: pillStart, end: pillStart + pillWidth, action: "copy-code", ref: block.ref, label: "Kopieren" }],
+    };
+  }
+
+  /**
+   * Fenster auf das Log: zeigt die letzten `height` Zeilen, um `offset` Zeilen
+   * nach oben verschoben. Liefert Klick-Regionen relativ zum Fenster.
+   */
+  private visibleLog(width: number, height: number, offset = 0): { lines: string[]; hits: LogHit[] } {
+    const all: LogEntry[] = [...this.logLines, ...(this.partial ? [this.partial] : [])];
+    const want = height + Math.max(0, offset);
+    const rendered: EntryRender[] = [];
+    let total = 0;
+    for (let index = all.length - 1; index >= 0 && total < want; index--) {
+      const entry = this.renderEntry(all[index], width);
+      rendered.unshift(entry);
+      total += entry.lines.length;
+    }
+    const overflow = Math.max(0, total - want);
+    const lines: string[] = [];
+    const hits: LogHit[] = [];
+    let row = 0;
+    for (const entry of rendered) {
+      for (let index = 0; index < entry.lines.length; index++) {
+        const at = row + index - overflow;
+        if (at < 0) continue;
+        if (at >= want) break;
+        lines.push(entry.lines[index]);
+        for (const hit of entry.hits) if (hit.row === index) hits.push({ ...hit, row: at });
+      }
+      row += entry.lines.length;
+    }
+    return { lines: lines.slice(0, height), hits: hits.filter((hit) => hit.row < height) };
+  }
+
+  /** Alle gerenderten Zeilen des Logs – Basis für die exakte Scroll-Klemmung. */
+  private totalLogLines(width: number): number {
+    if (this.totalCache && this.totalCache.width === width && this.totalCache.version === this.logVersion) {
+      return this.totalCache.total;
+    }
+    let total = 0;
+    for (const entry of this.logLines) total += this.renderEntry(entry, width).lines.length;
+    if (this.partial) total += wrapAnsi(this.partial, width).length;
+    this.totalCache = { width, version: this.logVersion, total };
+    return total;
   }
 
   compose(): string[] {
@@ -457,6 +652,7 @@ export class Screen {
 
     this.cursorPosition = null;
     this.emptyHits = [];
+    this.logHits = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -468,9 +664,11 @@ export class Screen {
     const logo = openKotBanner()
       .replace(/^\n+|\n+$/g, "")
       .split("\n");
-    const blockHeight = logo.length + EMPTY_GAP + input.rows.length + EMPTY_GAP + 1;
+    const blockHeight = logo.length + EMPTY_META_HEIGHT + EMPTY_GAP + input.rows.length + EMPTY_GAP + 1;
     const top = tabHeight + Math.max(0, Math.floor((bodyHeight - blockHeight) / 2));
     const frame: string[] = new Array(height).fill("");
+    const centered = (line: string): string =>
+      `${" ".repeat(Math.max(0, Math.floor((width - visibleWidth(line)) / 2)))}${line}`;
 
     if (this.tabBar) {
       const bar = renderTabBar(this.tabBar.labels, this.tabBar.active, width);
@@ -480,10 +678,12 @@ export class Screen {
     let row = top;
     for (const line of logo) {
       if (row >= height) break;
-      const offset = Math.max(0, Math.floor((width - visibleWidth(line)) / 2));
-      frame[row] = `${" ".repeat(offset)}${line}`;
+      frame[row] = centered(line);
       row++;
     }
+    // Version dezent, Slogan in edlem Gold – beides direkt unter dem Logo.
+    if (row < height) frame[row++] = centered(brand.label(openKotVersion()));
+    if (row < height) frame[row++] = centered(goldGradient(EMPTY_SLOGAN));
     row += EMPTY_GAP;
 
     const cardOffset = Math.max(0, Math.floor((width - cardWidth) / 2));
@@ -558,18 +758,18 @@ export class Screen {
     const spacerHeight = 1;
     const footerHeight = 1;
     const chatHeight = Math.max(1, bodyHeight - headerHeight - spacerHeight - inputHeight - footerHeight);
+    this.lastChatHeight = chatHeight;
+    this.lastLeftWidth = leftWidth;
 
     const topBar = renderTopBar(
       { title: this.title, branch: this.branch, status: this.status, scrolledBack: this.scrollOffset },
       leftWidth,
     );
-    // Bei Scroll-Offset das Fenster entsprechend weiter oben ausschneiden.
-    const log =
-      this.scrollOffset === 0
-        ? this.visibleLog(leftWidth, chatHeight)
-        : this.visibleLog(leftWidth, chatHeight + this.scrollOffset).slice(0, chatHeight);
+    const log = this.visibleLog(leftWidth, chatHeight, this.scrollOffset);
+    // Klick-Regionen auf absolute Frame-Zeilen verschieben (Tab-Leiste + Top-Bar + Luft).
+    this.logHits = log.hits.map((hit) => ({ ...hit, row: hit.row + tabHeight + headerHeight + spacerHeight }));
     const left: string[] = [topBar, ""];
-    for (let row = 0; row < chatHeight; row++) left.push(log[row] ?? "");
+    for (let row = 0; row < chatHeight; row++) left.push(log.lines[row] ?? "");
     left.push(...input.rows);
     left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
 
@@ -611,8 +811,12 @@ export class Screen {
     const lines = this.overlay(width);
     if (lines.length === 0) return;
     const boxWidth = Math.max(...lines.map((line) => visibleWidth(line)));
-    const x = Math.max(0, Math.floor((width - boxWidth) / 2));
-    const y = Math.max(0, Math.floor((height - lines.length) / 2));
+    const x = this.overlayPlacement
+      ? Math.max(0, Math.min(this.overlayPlacement.x, width - boxWidth))
+      : Math.max(0, Math.floor((width - boxWidth) / 2));
+    const y = this.overlayPlacement
+      ? Math.max(0, Math.min(this.overlayPlacement.y, height - lines.length))
+      : Math.max(0, Math.floor((height - lines.length) / 2));
     for (let index = 0; index < lines.length && y + index < height; index++) {
       const base = frame[y + index] ?? "";
       const left = sliceAnsi(base, 0, x);

@@ -181,6 +181,12 @@ export class AgentSession {
     this.undoStack = [];
   }
 
+  /** Schneidet den Verlauf auf die ersten `length` Nachrichten zurück (Edit/Löschen alter Turns). */
+  truncate(length: number): void {
+    this.messages = this.messages.slice(0, Math.max(0, length));
+    this.undoStack = [];
+  }
+
   /** Lädt einen gespeicherten Verlauf (aus ~/.config/openkot/sessions/). */
   restore(messages: ModelMessage[]): void {
     this.messages = [...messages];

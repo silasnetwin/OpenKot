@@ -211,7 +211,7 @@ export function hubRows(state: HubState, config: CkConfig): HubRow[] {
         ? "– CLI fehlt"
         : opencode.tokenAvailable
           ? "✓ Key · 1-Klick"
-          : "1-Klick";
+          : "FREE · 1-Klick ohne Key";
   rows.push({ header: "OPENCODE · 1-KLICK VERBINDEN", right: opencodeRight });
   const detected: OpenCodeModel[] =
     opencode.models.length > 0
@@ -229,8 +229,8 @@ export function hubRows(state: HubState, config: CkConfig): HubRow[] {
         model: model.model,
         label: model.label,
         meta: model.model,
-        badge: model.free ? "FREE · über OpenCode" : "über OpenCode",
-        detail: model.free ? "0,00 € · regulär ~5–15 $/Mio. Tokens" : "Nutzung über dein OpenCode-Konto",
+        // Nur ein dezentes FREE-Tag – kein Preis-Spam unter jedem Modell.
+        badge: model.free ? "FREE" : undefined,
         keyed: true,
         active: state.active.provider === "opencode" && state.active.model === model.model,
       },
@@ -297,11 +297,17 @@ function entryLines(entry: HubEntry, selected: boolean, inner: number): string[]
   const marker = entry.active ? brand.amber("◆") : selected ? brand.amber("▸") : " ";
   const label = selected || entry.active ? bold(brand.white(entry.label)) : brand.white(entry.label);
   const meta = entry.meta ? chalk.gray(entry.meta) : "";
-  const gap = Math.max(1, inner - 4 - visibleWidth(entry.label) - visibleWidth(entry.meta ?? ""));
-  const line = ` ${marker} ${label}${" ".repeat(gap)}${meta}`;
+  // OpenCode-Modelle tragen nur ein ruhiges FREE-Tag neben dem Namen – die
+  // Modell-ID steht rechts, keine wiederholte Preis-Marketing-Zeile.
+  const tag = entry.kind === "opencode" && entry.badge ? `  ${brand.label(entry.badge)}` : "";
+  const gap = Math.max(
+    1,
+    inner - 4 - visibleWidth(entry.label) - visibleWidth(tag) - visibleWidth(entry.meta ?? ""),
+  );
+  const line = ` ${marker} ${label}${tag}${" ".repeat(gap)}${meta}`;
   const lines = [selected ? selectionBg(padAnsi(line, inner)) : padAnsi(line, inner)];
 
-  if (entry.badge || entry.detail) {
+  if (entry.kind !== "opencode" && (entry.badge || entry.detail)) {
     const badge = entry.badge ? badgeStyle(entry.badge) : "";
     const detail = entry.detail ? chalk.gray(entry.detail) : "";
     const second = `    ${badge}${badge && detail ? chalk.gray("  ") : ""}${detail}`;

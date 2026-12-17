@@ -6,9 +6,13 @@ import { homedir } from "node:os";
 import { basename, isAbsolute, resolve } from "node:path";
 import {
   ConfigError,
+  DEFAULT_MODELS,
+  DEFAULT_OLLAMA_URL,
   describeModel,
+  isFreeOpenCodeModel,
   loadConfig,
   ollamaBaseURL,
+  opencodeApiKeyFor,
   resolveModel,
   saveConfig,
   PROVIDERS,
@@ -30,6 +34,7 @@ import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
+import { copyToClipboard } from "../lib/clipboard.js";
 import { currentBranch } from "../lib/git.js";
 import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
 import {
@@ -44,13 +49,20 @@ import { padAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
-import { connectProvider, testConnection } from "./connect.js";
+import { testConnection } from "./connect.js";
+import {
+  connectFieldValue,
+  createConnectState,
+  handleConnectKey,
+  renderConnectModal,
+  type ConnectState,
+} from "./connectModal.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
 import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
-import { createStreamRenderer } from "./render.js";
-import { Screen } from "./screen.js";
+import { createStreamRenderer, highlightCode } from "./render.js";
+import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
 import { prepareOllama } from "./setup.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
@@ -58,6 +70,9 @@ import { formatDuration, formatTokens, SessionStats } from "./stats.js";
 import { Terminal, type Key } from "./term.js";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Zuletzt gerenderter Codeblock – Ziel für den /copy-Shortcut. */
+let lastCodePayload: string | null = null;
 
 function graphemesBefore(value: string, index: number): number {
   let last = 0;
@@ -78,7 +93,11 @@ interface Recorder {
   line(text: string): void;
   lines(texts: readonly string[]): void;
   /** User-Nachricht als volle Karte im Screen, lesbar im Transkript. */
-  card(text: string): void;
+  card(text: string, ref?: number): void;
+  /** Meta-Zeile mit klickbaren Pills (Kopieren/Neu). */
+  actions(text: string, pills: ScreenPill[]): void;
+  /** Codeblock als Box im Screen, als Fence im Transkript (replaybar). */
+  codeBlock(language: string, code: string, highlighted: string[]): void;
   /** Noch nicht abgeschlossene Zeile (Streaming) – für sauberes Replay beim Tab-Wechsel. */
   readonly pending: string;
 }
@@ -107,15 +126,41 @@ function createRecorder(target: () => Screen | null, record: SessionRecord): Rec
     lines(texts) {
       for (const text of texts) this.line(text);
     },
-    card(text) {
-      target()?.writeCard(text);
+    card(text, ref) {
+      target()?.writeCard(text, ref);
       for (const line of text.split("\n")) record.transcript.push(`┃ ${line}`);
+    },
+    actions(text, pills) {
+      target()?.writeActions(text, pills);
+      record.transcript.push(text);
+    },
+    codeBlock(language, code, highlighted) {
+      target()?.writeCodeBlock(language, code, highlighted);
+      lastCodePayload = code;
+      record.transcript.push(`\`\`\`${language}`, ...code.split("\n"), "```");
     },
   };
 }
 
+/** Ein abgeschickter Turn: Ankerpunkte, um ihn editieren/löschen/neu generieren zu können. */
+interface TurnRecord {
+  id: number;
+  /** Roher Eingabetext (vor Smart-Context-Erweiterung). */
+  text: string;
+  /** Log-Index im Screen vor Leerzeile/User-Karte. */
+  logIndex: number;
+  /** transcript.length vor dem Turn. */
+  transcriptIndex: number;
+  /** session.history.length vor dem Turn. */
+  historyIndex: number;
+  /** Gestreamte Antwort (für [Kopieren]). */
+  answer: string;
+}
+
 /** Ein Workspace-Tab: eigener Verlauf, cwd, Branch, Stats, Eingabe und Turn-Zustand. */
 interface ChatTab {
+  /** Turns dieses Tabs (in Absende-Reihenfolge) für Bearbeiten/Löschen/Neu. */
+  turns: TurnRecord[];
   id: number;
   title: string;
   /** Titel, den die erste Nachricht ersetzen darf (Auto-Titel). */
@@ -183,6 +228,18 @@ export async function runChatTui(): Promise<void> {
   let hubPullController: AbortController | null = null;
   let hubResumeAfterConnect = false;
   let newTabPrompt: string | null = null;
+  /** Kurzes In-App-Feld für einen echten OpenCode-Zen-Key (nur wenn nötig). */
+  let keyPrompt: { model: string; value: string } | null = null;
+  let lastActivationError: string | null = null;
+  /** Offenes /connect-Modal (Provider + Key/Endpoint eintippen). */
+  let connectState: ConnectState | null = null;
+  /** Offenes Kontext-Menü an einer User-Nachricht. */
+  let userMenu: { turnId: number; index: number } | null = null;
+  let flashTimer: NodeJS.Timeout | null = null;
+
+  /** Turns des aktiven Tabs (für Edit/Löschen/Neu) + stabile IDs. */
+  let turns: TurnRecord[] = [];
+  let turnCounter = 0;
 
   let inputValue = "";
   let cursor = 0;
@@ -222,7 +279,7 @@ export async function runChatTui(): Promise<void> {
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
     // Erst wenn kein Overlay im Weg ist – die Bestätigung geht sonst verloren.
-    if (hub || palette || newTabPrompt !== null) return;
+    if (hub || palette || newTabPrompt !== null || keyPrompt !== null || connectState !== null || userMenu) return;
     const request = confirmQueue[0];
     // Der Tab, der fragt, bekommt den Fokus – auch wenn er im Hintergrund lief.
     if (request.tab !== activeTab) switchTab(request.tab);
@@ -267,6 +324,7 @@ export async function runChatTui(): Promise<void> {
     const tabStats = new SessionStats({ provider: config.provider, model: config.model });
     const tabJournal = new WriteJournal();
     const tab: ChatTab = {
+      turns: [],
       id: ++tabCounter,
       title: record.title,
       autoTitle: record.title,
@@ -320,11 +378,13 @@ export async function runChatTui(): Promise<void> {
     activeTab.liveTimer = liveTimer;
     activeTab.current = current;
     activeTab.recorder = recorder;
+    activeTab.turns = turns;
   };
 
   const installTab = (tab: ChatTab): void => {
     activeTab = tab;
     cwd = tab.cwd;
+    turns = tab.turns;
     stats = tab.stats;
     current = tab.current;
     journal = tab.journal;
@@ -342,20 +402,55 @@ export async function runChatTui(): Promise<void> {
     liveTimer = tab.liveTimer;
   };
 
-  /** Replay des Transkripts beim Tab-Wechsel – Karten bleiben Karten. */
+  /**
+   * Replay des Transkripts beim Tab-Wechsel – Karten bleiben Karten,
+   * Codeblöcke werden wieder zu klickbaren Boxen, und die Turn-Anker
+   * (logIndex) werden an die neu aufgebaute Anzeige angepasst.
+   */
   const replayTranscript = (tab: ChatTab): void => {
     screen.clearLog();
     const lines = tab.current.transcript.slice(-500);
+    const cardCount = lines.filter((line) => line.startsWith("┃ ")).length;
+    // Von hinten zuordnen: die letzten Karten gehören den letzten Turns –
+    // ältere Karten (vor dem Turn-Tracking) bleiben ohne Referenz.
+    const firstTrackedCard = Math.max(0, cardCount - tab.turns.length);
+    const firstTurn = Math.max(0, tab.turns.length - cardCount);
+    let cardSeen = 0;
+    let codeLang: string | null = null;
+    let codeLines: string[] = [];
+    const flushCode = (): void => {
+      if (codeLang === null) return;
+      const code = codeLines.join("\n");
+      if (code.trim()) screen.writeCodeBlock(codeLang, code, highlightCode(code, codeLang).split("\n"));
+      codeLang = null;
+      codeLines = [];
+    };
     for (let index = 0; index < lines.length; index++) {
       const line = lines[index];
+      if (codeLang !== null) {
+        if (/^```/.test(line)) flushCode();
+        else codeLines.push(line);
+        continue;
+      }
+      const fence = /^```(\S*)$/.exec(line);
+      if (fence) {
+        codeLang = fence[1] ?? "";
+        codeLines = [];
+        continue;
+      }
       if (line.startsWith("┃ ")) {
         const card = [line.slice(2)];
         while (index + 1 < lines.length && lines[index + 1].startsWith("┃ ")) card.push(lines[++index].slice(2));
-        screen.writeCard(card.join("\n"));
+        const turn =
+          cardSeen >= firstTrackedCard ? tab.turns[firstTurn + (cardSeen - firstTrackedCard)] : undefined;
+        if (turn) turn.logIndex = screen.logSize;
+        screen.writeCard(card.join("\n"), turn?.id);
+        cardSeen++;
       } else {
         screen.writeLine(line);
       }
     }
+    flushCode();
     const pending = tab.recorder.pending;
     if (pending) screen.write(pending);
   };
@@ -557,7 +652,7 @@ export async function runChatTui(): Promise<void> {
   };
 
   // ── Ein Agent-Turn ──────────────────────────────────────────────────
-  const runTurn = async (prompt: string): Promise<void> => {
+  const runTurn = async (prompt: string, turn: TurnRecord): Promise<void> => {
     // Alles, was zum startenden Tab gehört, festhalten: während der Turn
     // läuft, darf der Nutzer in einen anderen Tab wechseln.
     const turnTab = activeTab;
@@ -583,13 +678,25 @@ export async function runChatTui(): Promise<void> {
     }, 250);
     turnTab.liveTimer = timer;
     liveTimer = timer;
-    const renderer = createStreamRenderer({ sink: (chunk) => turnRecorder.write(chunk), spinner: false, indent: 2 });
+    const renderer = createStreamRenderer({
+      sink: (chunk) => turnRecorder.write(chunk),
+      spinner: false,
+      indent: 2,
+      // Codeblöcke werden als edle, klickbare Box mit Copy-Pill gerendert.
+      onCodeBlock: ({ language, code, highlighted }) => {
+        turnRecorder.codeBlock(language, code, highlighted);
+        return true;
+      },
+    });
     const facts: TurnFacts = { wroteFiles: 0, ranCommands: 0, toolCalls: 0, hadError: false };
     let aborted = false;
 
     // Bei 80 % Kontext-Auslastung alte Turns zusammenfassen.
     const compression = turnSession.compressHistory(turnStats.contextMax);
     if (compression) {
+      // Turn-Anker verschieben sich, wenn alte Nachrichten zusammengefasst werden.
+      const shift = Math.max(0, compression.removed - 1);
+      for (const record of turnTab.turns) record.historyIndex = Math.max(1, record.historyIndex - shift);
       turnRecorder.line(
         hint(
           `  ─ Kontext komprimiert: ${compression.removed} Nachrichten (${compression.turns} Turns) entfernt – ~${formatTokens(compression.before)} → ~${formatTokens(compression.after)} Tokens`,
@@ -608,6 +715,7 @@ export async function runChatTui(): Promise<void> {
             if (event.name === "runCommand") facts.ranCommands++;
           }
           if (event.type === "error") facts.hadError = true;
+          if (event.type === "text") turn.answer += event.text;
           renderer.handle(event);
           if (isActive()) {
             screen.setStatus(turnStats.status);
@@ -637,7 +745,11 @@ export async function runChatTui(): Promise<void> {
           formatDuration(turnStats.lastTurnDurationMs),
           ...(speed !== null && speed > 0 ? [`${Math.round(speed)} tok/s`] : []),
         ].join(" · ");
-        turnRecorder.line(hint(`  ${meta}`));
+        // Meta-Zeile mit klickbaren Pills: Antwort kopieren oder neu generieren.
+        turnRecorder.actions(`  ${meta}`, [
+          { action: "copy-answer", ref: turn.id, label: "Kopieren" },
+          { action: "regen-answer", ref: turn.id, label: "Neu" },
+        ]);
         turnRecorder.line("");
       }
       turnJournal.commit();
@@ -697,6 +809,10 @@ export async function runChatTui(): Promise<void> {
     session.restore(record.messages);
     journal.clear();
     followUp = null;
+    // Geladene Session: alte Turn-Anker gelten nicht mehr, neu aufbauen.
+    turns = [];
+    activeTab.turns = turns;
+    lastCodePayload = null;
     activeTab.current = current;
     // Geladene Sessions behalten ihren Titel – die erste Nachricht benennt nichts um.
     activeTab.autoTitle = "";
@@ -726,31 +842,78 @@ export async function runChatTui(): Promise<void> {
     screen.renderNow();
   };
 
-  // ── Slash-Befehle ───────────────────────────────────────────────────
-  const connect = async (provider?: ProviderName): Promise<void> => {
-    slashBusy = true;
+  // ── /connect als In-App-Modal (kein clack, kein Screen-Clear) ───────
+  const closeConnectModal = (): void => {
+    connectState = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+    if (hubResumeAfterConnect) {
+      hubResumeAfterConnect = false;
+      openHub("cloud");
+    }
+  };
+
+  const openConnectModal = (provider?: ProviderName): void => {
+    connectState = createConnectState(config, provider);
+    screen.setOverlay((width) => (connectState ? renderConnectModal(connectState, width) : []));
+    screen.renderNow();
+  };
+
+  /** Baut aus den Modal-Feldern die Config, testet live und aktiviert ohne Neustart. */
+  const submitConnect = async (): Promise<void> => {
+    if (!connectState) return;
+    const modal = connectState;
+    const provider = modal.provider;
+    const model = connectFieldValue(modal, "model") || DEFAULT_MODELS[provider];
+    const key = connectFieldValue(modal, "apiKey");
+    const base = connectFieldValue(modal, "baseURL");
+    const settings = { ...(config.providers[provider] ?? {}) };
+    if (key) settings.apiKey = key;
+    if (base) settings.baseURL = base;
+    else if (provider === "ollama") settings.baseURL = DEFAULT_OLLAMA_URL;
+    const next: CkConfig = {
+      ...config,
+      provider,
+      model,
+      providers: { ...config.providers, [provider]: settings },
+    };
+
+    modal.testing = true;
+    modal.status = `Teste Verbindung zu ${provider} · ${model} …`;
+    screen.renderNow();
     try {
-      const next = await screen.withSuspended(() => connectProvider(config, provider));
-      if (!next) return;
+      if (provider === "ollama") await prepareOllama(next, false);
+      await testConnection(next);
       const nextModel = resolveModel(next);
       saveConfig(next);
       config = next;
       activeModel = nextModel;
-      applyModelToTabs(nextModel, { provider: next.provider, model: next.model });
-      current.provider = next.provider;
-      current.model = next.model;
+      applyModelToTabs(nextModel, { provider, model });
+      current.provider = provider;
+      current.model = model;
       persist();
       recorder.line(kot(`Verbunden & aktiv: ${describeModel(next)}`));
+      closeConnectModal();
     } catch (error) {
-      recorder.line(fail(`Verbindung fehlgeschlagen: ${describeAgentError(error)}`));
-    } finally {
-      slashBusy = false;
+      modal.testing = false;
+      modal.status = `Fehlgeschlagen: ${describeAgentError(error)}`;
       screen.renderNow();
-      if (hubResumeAfterConnect) {
-        hubResumeAfterConnect = false;
-        openHub("cloud");
-      }
     }
+  };
+
+  const handleConnectModalKey = async (key: Key): Promise<void> => {
+    if (!connectState) return;
+    const result = handleConnectKey(connectState, key, config);
+    if (result === "cancel") {
+      closeConnectModal();
+      return;
+    }
+    if (result === "submit") {
+      await submitConnect();
+      return;
+    }
+    screen.renderNow();
   };
 
   // ── Model-Hub (/models) ─────────────────────────────────────────────
@@ -805,12 +968,15 @@ export async function runChatTui(): Promise<void> {
     void refreshHubOpenCode();
   };
 
-  /** Live-Test, speichern, sofort im laufenden Chat aktivieren – ohne Neustart. */
+  /**
+   * Live-Test, speichern, sofort im laufenden Chat aktivieren – ohne Neustart.
+   * true = aktiviert, false = Verbindung fehlgeschlagen (Grund in lastActivationError).
+   */
   const activateModel = async (
     provider: ProviderName,
     model: string,
     overrides?: Partial<CkConfig>,
-  ): Promise<void> => {
+  ): Promise<boolean> => {
     const nextConfig: CkConfig = {
       ...config,
       ...overrides,
@@ -818,6 +984,7 @@ export async function runChatTui(): Promise<void> {
       model,
       providers: { ...config.providers, ...(overrides?.providers ?? {}) },
     };
+    lastActivationError = null;
     if (hub) {
       hub.status = `Teste ${provider} · ${model} …`;
       screen.scheduleRender();
@@ -838,23 +1005,122 @@ export async function runChatTui(): Promise<void> {
         hub.status = `Aktiv: ${describeModel(nextConfig)} – kein Neustart nötig.`;
       }
       recorder.line(kot(`Aktiv ohne Neustart: ${describeModel(nextConfig)}`));
+      return true;
     } catch (error) {
-      if (hub) hub.status = `Verbindung fehlgeschlagen: ${describeAgentError(error)}`;
+      lastActivationError = describeAgentError(error);
+      if (hub) hub.status = `Verbindung fehlgeschlagen: ${lastActivationError}`;
+      return false;
+    } finally {
+      screen.scheduleRender();
     }
-    screen.scheduleRender();
   };
 
-  /** 1-Klick-Import: Endpoint & Token aus der OpenCode-Config übernehmen, testen, aktivieren. */
+  /** Klingt der Fehler nach abgelehntem Key (401/403) oder fehlender Auth? */
+  const isAuthError = (message: string | null): boolean =>
+    message !== null && /401|403|unauthorized|invalid.?api.?key|api.?key|auth/i.test(message);
+
+  /** Kurzes In-App-Feld für einen Zen-Key – öffnet nur, wenn wirklich einer nötig ist. */
+  const openKeyPrompt = (model: string): void => {
+    keyPrompt = { model, value: "" };
+    screen.setOverlay((width) => renderKeyPrompt(width));
+    screen.renderNow();
+  };
+
+  const closeKeyPrompt = (): void => {
+    keyPrompt = null;
+    // Zurück in den Hub, wenn er darunter noch offen ist – sonst Overlay schließen.
+    if (hub) screen.setOverlay((width) => (hub ? renderModelHub(hub, width, config) : []));
+    else screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const renderKeyPrompt = (width: number): string[] => {
+    const boxWidth = Math.min(72, Math.max(48, width - 20));
+    const inner = boxWidth - 2;
+    const model = keyPrompt?.model ?? "";
+    const masked = "•".repeat(keyPrompt?.value.length ?? 0);
+    const rows = [
+      padAnsi(` ${brand.amber("›")} ${masked}${brand.amber("▏")}`, inner),
+      chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      padAnsi(` ${chalk.gray("Zen-Key für")} ${brand.white(model)} ${chalk.gray(isFreeOpenCodeModel(model) ? "(optional – Free läuft ohne)" : "(nötig)")}`, inner),
+      padAnsi(` ${chalk.gray("Key erstellen/verwalten:")} ${brand.sand("https://opencode.ai")}`, inner),
+      padAnsi(chalk.gray(" Enter übernimmt & testet · Esc bricht ab · Eingabe wird maskiert"), inner),
+    ];
+    return renderBox(" OPENCODE ZEN KEY ", rows, boxWidth);
+  };
+
+  const handleKeyPromptKey = async (key: Key): Promise<void> => {
+    if (!keyPrompt) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeKeyPrompt();
+        return;
+      case "enter": {
+        const value = keyPrompt.value.trim();
+        const model = keyPrompt.model;
+        if (!value) return;
+        keyPrompt = null;
+        const baseURL = readOpenCodeSources().baseURL;
+        const settings = { ...(config.providers.opencode ?? {}), apiKey: value, baseURL };
+        const activated = await activateModel("opencode", model, { providers: { opencode: settings } });
+        if (!activated) {
+          // Key behalten, damit ein Retry nicht neu getippt werden muss.
+          config = { ...config, providers: { ...config.providers, opencode: settings } };
+          try {
+            saveConfig(config);
+          } catch {
+            // Speichern darf den Chat nie blockieren.
+          }
+          recorder.line(hint("Verbunden leider nicht – der Key bleibt gespeichert, Retry im Hub mit Enter."));
+        }
+        if (hub) screen.setOverlay((width) => (hub ? renderModelHub(hub, width, config) : []));
+        else screen.setOverlay(null);
+        screen.renderNow();
+        showNextConfirm();
+        return;
+      }
+      case "char":
+        keyPrompt.value += key.text ?? "";
+        break;
+      case "paste":
+        keyPrompt.value += (key.text ?? "").replace(/\r\n|\r|\n/g, "");
+        break;
+      case "backspace":
+        keyPrompt.value = keyPrompt.value.slice(0, -1);
+        break;
+      case "ctrl-u":
+        keyPrompt.value = "";
+        break;
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  /**
+   * 1-Klick-Import: Free-Modelle (*-free, big-pickle) starten ohne Key mit dem
+   * öffentlichen `public`-Bearer. Ein expliziter OPENCODE_API_KEY oder
+   * provider.opencode.options.apiKey gewinnt. Fehlt ein echter Key für ein
+   * bezahltes Modell, öffnet sich direkt das In-App-Eingabefeld statt 401.
+   */
   const activateOpenCodeModel = async (model: string): Promise<void> => {
     const sources = readOpenCodeSources();
-    const settings = { ...(config.providers.opencode ?? {}) };
-    if (sources.token) settings.apiKey = sources.token;
-    settings.baseURL = sources.baseURL;
+    const explicit = sources.token ?? config.providers.opencode?.apiKey;
     if (hub) {
       hub.opencode.tokenAvailable = Boolean(sources.token);
       hub.opencode.baseURL = sources.baseURL;
     }
-    await activateModel("opencode", model, { providers: { opencode: settings } });
+    if (!opencodeApiKeyFor(model, explicit)) {
+      openKeyPrompt(model);
+      return;
+    }
+    const settings = { ...(config.providers.opencode ?? {}), baseURL: sources.baseURL };
+    // Den öffentlichen Fallback nie als echten Key persistieren.
+    if (explicit) settings.apiKey = explicit;
+    const activated = await activateModel("opencode", model, { providers: { opencode: settings } });
+    if (!activated && isAuthError(lastActivationError)) openKeyPrompt(model);
   };
 
   const startHubPull = (model: string): void => {
@@ -965,7 +1231,7 @@ export async function runChatTui(): Promise<void> {
           // Key fehlt: in den /connect-Flow springen und danach zurück in den Hub.
           closeHub();
           hubResumeAfterConnect = true;
-          await connect(entry.provider);
+          openConnectModal(entry.provider);
           return;
         }
         await activateModel(entry.provider, entry.model);
@@ -1021,6 +1287,7 @@ export async function runChatTui(): Promise<void> {
       "  /commit   – Conventional Commit vorschlagen & bestätigen",
       "  /model    – Alias für /models",
       "  /clear    – aktuellen Chat-Verlauf zurücksetzen",
+      "  /copy     – letzten Codeblock in die Zwischenablage kopieren",
       "  /undo     – letzten Austausch inkl. Dateiänderungen zurücknehmen",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
@@ -1213,7 +1480,7 @@ export async function runChatTui(): Promise<void> {
         break;
       }
       case "connect":
-        await connect();
+        openConnectModal();
         return;
       case "commands":
         openPalette();
@@ -1223,11 +1490,21 @@ export async function runChatTui(): Promise<void> {
         journal.clear();
         stats.reset();
         followUp = null;
+        turns = [];
+        activeTab.turns = turns;
+        lastCodePayload = null;
         current.messages = [];
         current.transcript = [];
         screen.clearLog();
         recorder.line(kot("Chat-Verlauf zurückgesetzt – frischer Start."));
         persist();
+        break;
+      case "copy":
+        if (lastCodePayload === null) recorder.line(hint("Noch kein Codeblock zum Kopieren."));
+        else
+          recorder.line(
+            copyToClipboard(lastCodePayload) ? kot("Code kopiert.") : fail("Zwischenablage nicht erreichbar."),
+          );
         break;
       case "model":
       case "models":
@@ -1278,9 +1555,9 @@ export async function runChatTui(): Promise<void> {
   };
 
   // ── Eingabe senden ──────────────────────────────────────────────────
-  const writeUserCard = (text: string): void => {
+  const writeUserCard = (text: string, ref?: number): void => {
     // Die Karte selbst zieht der Screen auf die volle Panelbreite.
-    recorder.card(text);
+    recorder.card(text, ref);
   };
 
   // Bewusst nicht awaiten: Der Key-Loop muss weiterlaufen, damit Ctrl+C den Turn
@@ -1298,10 +1575,20 @@ export async function runChatTui(): Promise<void> {
     }
     history.push(line);
     screen.resetScroll();
+    // Ankerpunkte für Bearbeiten/Löschen/Neu festhalten – noch vor Leerzeile und Karte.
+    const turn: TurnRecord = {
+      id: ++turnCounter,
+      text: line,
+      logIndex: screen.logSize,
+      transcriptIndex: current.transcript.length,
+      historyIndex: session.history.length,
+      answer: "",
+    };
+    turns.push(turn);
     // Luft zwischen den Turns: eine Leerzeile vor der nächsten User-Karte.
     if (current.transcript.length > 0 && current.transcript.at(-1) !== "") recorder.line("");
     // User-Nachrichten bekommen eine dezente linke Akzentlinie.
-    writeUserCard(line);
+    writeUserCard(line, turn.id);
     recorder.line("");
     screen.renderNow();
 
@@ -1329,7 +1616,148 @@ export async function runChatTui(): Promise<void> {
       recorder.line(hint(`  • Auto-Kontext: ${auto.parts.join(", ")} (~${formatTokens(auto.tokens)} tok)`));
     }
     const fullPrompt = [prompt, auto.text].filter(Boolean).join("\n\n");
-    void runTurn(fullPrompt);
+    void runTurn(fullPrompt, turn);
+  };
+
+  // ── Turn-Aktionen: Kopieren, Neu, Bearbeiten, Löschen ──────────────
+
+  /** Kurzes Feedback unter der Eingabe (z. B. ✓ Kopiert), das sich selbst räumt. */
+  const flash = (message: string): void => {
+    screen.setInputHint(message);
+    screen.renderNow();
+    if (flashTimer) clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => {
+      flashTimer = null;
+      if (screen.hint === message) {
+        screen.setInputHint(null);
+        screen.scheduleRender();
+      }
+    }, 1500);
+  };
+
+  /** Schneidet Anzeige, Transkript und Modell-Verlauf ab diesem Turn ab. */
+  const cutTurnsFrom = (turn: TurnRecord): void => {
+    const index = turns.indexOf(turn);
+    if (index < 0) return;
+    turns.splice(index);
+    screen.truncateLog(turn.logIndex);
+    current.transcript.length = Math.min(current.transcript.length, turn.transcriptIndex);
+    session.truncate(turn.historyIndex);
+    persist();
+  };
+
+  const regenerateTurn = (turn: TurnRecord): void => {
+    if (busy) {
+      flash("Warte, bis die Antwort fertig ist");
+      return;
+    }
+    if (turns.at(-1) !== turn) {
+      flash("Nur die letzte Antwort lässt sich neu generieren");
+      return;
+    }
+    cutTurnsFrom(turn);
+    setInput(turn.text);
+    submit();
+  };
+
+  const editTurn = (turn: TurnRecord): void => {
+    if (busy) {
+      flash("Warte, bis die Antwort fertig ist");
+      return;
+    }
+    cutTurnsFrom(turn);
+    setInput(turn.text);
+    updateCompletions();
+    screen.renderNow();
+  };
+
+  const deleteTurn = (turn: TurnRecord): void => {
+    if (busy) {
+      flash("Warte, bis die Antwort fertig ist");
+      return;
+    }
+    cutTurnsFrom(turn);
+    screen.renderNow();
+  };
+
+  // Kontext-Menü an einer User-Karte (Rechtsklick oder Klick).
+  const USER_MENU_ITEMS = [
+    { label: "Bearbeiten", action: "edit" },
+    { label: "Löschen", action: "delete" },
+  ] as const;
+
+  const closeUserMenu = (): void => {
+    userMenu = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const openUserMenu = (turnId: number, x?: number, y?: number): void => {
+    if (!turns.some((turn) => turn.id === turnId)) return;
+    userMenu = { turnId, index: 0 };
+    screen.setOverlay(
+      (width) => {
+        const inner = 28;
+        const rows = USER_MENU_ITEMS.map((item, index) =>
+          index === userMenu?.index
+            ? chalk.bgHex("#221F1A")(padAnsi(` ▸ ${item.label}`, inner))
+            : padAnsi(`   ${item.label}`, inner),
+        );
+        return renderBox(" NACHRICHT ", rows, inner + 2);
+      },
+      x !== undefined && y !== undefined ? { x, y } : null,
+    );
+    screen.renderNow();
+  };
+
+  const handleUserMenuKey = (key: Key): void => {
+    if (!userMenu) return;
+    const turn = turns.find((record) => record.id === userMenu?.turnId);
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeUserMenu();
+        return;
+      case "up":
+        userMenu.index = (userMenu.index - 1 + USER_MENU_ITEMS.length) % USER_MENU_ITEMS.length;
+        break;
+      case "down":
+        userMenu.index = (userMenu.index + 1) % USER_MENU_ITEMS.length;
+        break;
+      case "enter": {
+        const action = USER_MENU_ITEMS[userMenu.index].action;
+        closeUserMenu();
+        if (!turn) return;
+        if (action === "edit") editTurn(turn);
+        else deleteTurn(turn);
+        return;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  /** Ein Klick auf eine Pill oder User-Karte. */
+  const handlePill = (pill: ScreenPill, x?: number, y?: number): void => {
+    if (pill.action === "user-menu") {
+      openUserMenu(pill.ref, x, y);
+      return;
+    }
+    const turn = turns.find((record) => record.id === pill.ref);
+    if (pill.action === "copy-code") {
+      const code = screen.payloadFor(pill.ref);
+      if (code === undefined) return;
+      flash(copyToClipboard(code) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
+      return;
+    }
+    if (!turn) return;
+    if (pill.action === "copy-answer") {
+      flash(copyToClipboard(turn.answer) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
+      return;
+    }
+    if (pill.action === "regen-answer") regenerateTurn(turn);
   };
 
   // ── Tasten ─────────────────────────────────────────────────────────
@@ -1564,7 +1992,8 @@ export async function runChatTui(): Promise<void> {
   const handleMouse = (key: Key): void => {
     const mouse = key.mouse;
     if (!mouse || mouse.release) return;
-    // Rad scrollt den Chat, egal wo die Maus steht (im Startscreen gibt es nichts zu scrollen).
+    // Rad scrollt den Chat und pausiert das Auto-Scrollen nach oben automatisch
+    // (scrollOffset > 0); PageDown bzw. eine neue Nachricht aktiviert es wieder.
     if (mouse.button === 64) {
       if (!screen.isEmptyState) screen.scrollBy(1);
       return;
@@ -1572,6 +2001,15 @@ export async function runChatTui(): Promise<void> {
     if (mouse.button === 65) {
       if (!screen.isEmptyState) screen.scrollBy(-1);
       return;
+    }
+
+    // Links- oder Rechtsklick auf Pills / User-Karten (Rechtsklick nur dort).
+    if (mouse.button === 0 || mouse.button === 2) {
+      const pill = screen.pillAt(mouse.x - 1, mouse.y - 1);
+      if (pill && (mouse.button === 0 || pill.action === "user-menu")) {
+        handlePill(pill, mouse.x - 1, mouse.y - 1);
+        return;
+      }
     }
     if (mouse.button !== 0) return;
 
@@ -1581,7 +2019,7 @@ export async function runChatTui(): Promise<void> {
       if (!action) return;
       if (action === "palette") openPalette();
       else if (action === "models") openHub("cloud");
-      else if (action === "connect") void connect();
+      else if (action === "connect") openConnectModal();
       else if (action === "mention") {
         setInput(`${inputValue}@`, cursor + 1);
         screen.renderNow();
@@ -1622,8 +2060,22 @@ export async function runChatTui(): Promise<void> {
       }
 
       // Overlays fangen alle Tasten.
+      if (userMenu) {
+        // Klick irgendwo schließt das Menü, Tasten navigieren es.
+        if (key.name === "mouse") closeUserMenu();
+        else handleUserMenuKey(key);
+        continue;
+      }
       if (newTabPrompt !== null) {
         handleNewTabPromptKey(key);
+        continue;
+      }
+      if (keyPrompt) {
+        await handleKeyPromptKey(key);
+        continue;
+      }
+      if (connectState) {
+        await handleConnectModalKey(key);
         continue;
       }
       if (hub) {
@@ -1635,7 +2087,7 @@ export async function runChatTui(): Promise<void> {
         continue;
       }
 
-      // Maus: Klick auf Tab, [×] oder [+].
+      // Maus: Klick auf Tab, × oder + (nur dort gibt es Hit-Regionen).
       if (key.name === "mouse") {
         handleMouse(key);
         continue;

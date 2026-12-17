@@ -1,10 +1,11 @@
 import { spawn } from "cross-spawn";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
-import { accent, bold, hint, startSpinner } from "../lib/ui.js";
+import { accent, bold, fail, hint, startSpinner } from "../lib/ui.js";
 import { renderDiff } from "./diff.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
@@ -29,8 +30,12 @@ const MAX_COMMAND_OUTPUT = 12_000;
 
 const IGNORED_DIRS = [".git", "node_modules", ".tools", "bin", "obj", "dist", "build"];
 
+/** Löst Pfade auf: relativ zum cwd, absolute Pfade bleiben, `~` wird zum Home. */
 function resolveInCwd(cwd: string, path: string): string {
-  return isAbsolute(path) ? path : resolve(cwd, path);
+  let raw = path.trim();
+  if (raw === "~") raw = homedir();
+  else if (raw.startsWith("~/") || raw.startsWith("~\\")) raw = resolve(homedir(), raw.slice(2));
+  return isAbsolute(raw) ? raw : resolve(cwd, raw);
 }
 
 function displayPath(cwd: string, abs: string): string {
@@ -175,9 +180,9 @@ function makeWriteFileTool(runtime: ToolRuntime) {
 
   return tool({
     description:
-      "Schreibt oder editiert eine Datei. Zeigt vorher einen farbigen Unified-Diff und speichert erst nach Bestätigung (Ja / Nein / Alle in dieser Session). content ist immer der komplette neue Dateiinhalt.",
+      "Erstellt, schreibt oder editiert eine Datei – fehlende Unterordner werden automatisch angelegt. Zeigt vorher einen farbigen Unified-Diff und speichert erst nach Bestätigung (Ja / Nein / Alle in dieser Session). content ist immer der komplette neue Dateiinhalt.",
     inputSchema: z.object({
-      path: z.string().describe("Pfad relativ zum Arbeitsverzeichnis"),
+      path: z.string().describe("Pfad – relativ zum Arbeitsverzeichnis, absolut oder mit ~/…"),
       content: z.string().describe("Kompletter neuer Dateiinhalt"),
     }),
     execute: async ({ path, content }) => {
@@ -208,6 +213,63 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       runtime.onFileWrite?.(abs, before);
       runtime.notify(`${accent("  ✓")} gespeichert: ${displayPath(runtime.cwd, abs)}`);
       return `Gespeichert: ${displayPath(runtime.cwd, abs)} (${content.split(/\r?\n/).length} Zeilen).`;
+    },
+  });
+}
+
+function makeDeleteFileTool(runtime: ToolRuntime) {
+  let alwaysApprove = false;
+
+  return tool({
+    description:
+      "Löscht eine Datei. Zeigt vorher eine farbige Warn-Vorschau und fragt interaktiv (Ja / Nein). Für Ordner nicht geeignet.",
+    inputSchema: z.object({
+      path: z.string().describe("Pfad zur Datei – relativ zum Arbeitsverzeichnis, absolut oder mit ~/…"),
+    }),
+    execute: async ({ path }) => {
+      const resolution = resolveExistingPath(runtime.cwd, path);
+      if (!resolution.path) return `Fehler: ${resolution.message}`;
+      const abs = resolution.path;
+
+      let stat;
+      try {
+        stat = statSync(abs);
+      } catch (error) {
+        return `Fehler: ${errorText(error)}`;
+      }
+      if (stat.isDirectory()) {
+        return "Fehler: das ist ein Ordner. Dateien einzeln löschen (oder der Nutzer entscheidet über einen Shell-Befehl).";
+      }
+
+      let before = "";
+      try {
+        before = readFileSync(abs, "utf8");
+      } catch {
+        // Binär oder gesperrt: Vorschau ohne Inhalt, Löschen bleibt möglich.
+      }
+
+      runtime.notify(
+        `${fail("  ⚠ LÖSCHEN:")} ${bold(displayPath(runtime.cwd, abs))} ${hint(
+          `(${stat.size} Bytes${before ? ` · ${before.split(/\r?\n/).length} Zeilen` : ""})`,
+        )}`,
+      );
+      if (!alwaysApprove) {
+        const choice = await runtime.confirm(`Datei ${displayPath(runtime.cwd, abs)} wirklich löschen?`, {
+          allowAlways: true,
+        });
+        if (choice === "no") return "Abgelehnt: Die Datei wurde nicht gelöscht.";
+        if (choice === "always") alwaysApprove = true;
+      }
+
+      try {
+        // Inhalt für /undo journalisieren, bevor die Datei verschwindet.
+        runtime.onFileWrite?.(abs, before);
+        unlinkSync(abs);
+      } catch (error) {
+        return `Fehler beim Löschen: ${errorText(error)}`;
+      }
+      runtime.notify(`${accent("  ✓")} gelöscht: ${displayPath(runtime.cwd, abs)}`);
+      return `Gelöscht: ${displayPath(runtime.cwd, abs)}.`;
     },
   });
 }
@@ -440,6 +502,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
   };
   if (profile === "full") {
     tools.writeFile = makeWriteFileTool(runtime);
+    tools.deleteFile = makeDeleteFileTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
@@ -140,6 +140,28 @@ try {
     check(confirmCalls === beforeAlways, "keine erneute Nachfrage nach Session-Erlaubnis");
   }
 
+  // 2b) writeFile legt Unterordner an; deleteFile löscht nach Bestätigung
+  {
+    choice = "yes";
+    await runWithTool(tools, "writeFile", { path: "tief/neu/ordner/datei.txt", content: "x\n" });
+    check(
+      readFileSync(join(dir, "tief", "neu", "ordner", "datei.txt"), "utf8") === "x\n",
+      "writeFile legt fehlende Unterordner automatisch an",
+    );
+
+    const beforeDelete = confirmCalls;
+    await runWithTool(tools, "deleteFile", { path: "tief/neu/ordner/datei.txt" });
+    check(!existsSync(join(dir, "tief", "neu", "ordner", "datei.txt")), "deleteFile löscht die Datei nach Ja");
+    check(confirmCalls === beforeDelete + 1, "deleteFile fragt nach Bestätigung");
+    check(notifications.some((n) => n.includes("LÖSCHEN")), "deleteFile zeigt eine Warn-Vorschau");
+
+    writeFileSync("behalten.txt", "bleibt", "utf8");
+    choice = "no";
+    await runWithTool(tools, "deleteFile", { path: "behalten.txt" });
+    check(existsSync("behalten.txt"), "deleteFile respektiert Nein");
+    choice = "yes";
+  }
+
   // 3) searchCode (ripgrep)
   {
     const { prompt } = await runWithTool(tools, "searchCode", { pattern: "Fixture" });
@@ -179,6 +201,8 @@ try {
     check(session.history.length === 4, "Verlauf sammelt beide Turns");
     check(session.undo(), "undo klappt");
     check(session.history.length === 2, "undo entfernt den letzten Austausch");
+    session.truncate(1);
+    check(session.history.length === 1, "truncate schneidet den Verlauf zurück");
     session.clear();
     check(session.history.length === 0, "clear leert den Verlauf");
   }

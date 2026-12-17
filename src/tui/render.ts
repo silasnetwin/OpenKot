@@ -25,7 +25,7 @@ function styleLine(line: string): string {
   }
 }
 
-function highlightCode(code: string, language: string): string {
+export function highlightCode(code: string, language: string): string {
   try {
     return language ? highlight(code, { language, ignoreIllegals: true }) : highlight(code, { ignoreIllegals: true });
   } catch {
@@ -64,6 +64,13 @@ export function summarizeToolInput(name: string, input: unknown): string {
   }
 }
 
+export interface CodeBlock {
+  language: string;
+  code: string;
+  /** Bereits syntaktisch gehighlightete Zeilen. */
+  highlighted: string[];
+}
+
 export interface StreamRendererOptions {
   /** Senke für die Ausgabe – default: stdout. */
   sink?: (chunk: string) => void;
@@ -71,6 +78,11 @@ export interface StreamRendererOptions {
   spinner?: boolean;
   /** Einrückung für Prosa-Zeilen (TUI: 2). */
   indent?: number;
+  /**
+   * TUI-Hook für komplette Codeblöcke (z. B. als klickbare Box). true bedeutet
+   * „übernommen“ – sonst rendert der Renderer die Zeilen wie gewohnt.
+   */
+  onCodeBlock?: (block: CodeBlock) => boolean;
 }
 
 interface PendingTool {
@@ -119,11 +131,12 @@ export function createStreamRenderer(options: StreamRendererOptions = {}): Rende
   const flushCode = () => {
     const code = codeLines.join("\n");
     if (code.trim()) {
-      const rendered = highlightCode(code, codeLang)
-        .split("\n")
-        .map((line) => `${indent}${brand.warmGray("┃")} ${line}`)
-        .join("\n");
-      write(`${rendered}\n`);
+      const highlighted = highlightCode(code, codeLang).split("\n");
+      const handled = options.onCodeBlock?.({ language: codeLang, code, highlighted }) ?? false;
+      if (!handled) {
+        const rendered = highlighted.map((line) => `${indent}${brand.warmGray("┃")} ${line}`).join("\n");
+        write(`${rendered}\n`);
+      }
     }
     inCode = false;
     codeLang = "";

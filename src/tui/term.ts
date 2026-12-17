@@ -124,6 +124,71 @@ const PASTE_END = "\x1b[201~";
 const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
 
+/** Verlässt den Alt-Screen, schaltet Maus & Bracketed Paste ab, zeigt den Cursor. */
+const RESTORE_SEQUENCE = `${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
+
+/** Ist die Vollbild-TUI gerade im Alternate Screen? */
+let altScreenActive = false;
+
+/**
+ * Setzt das Terminal zuverlässig in den Normalzustand zurück – idempotent und
+ * auch aus Signal-/Crash-Handlern aufrufbar. Schreibt nur, wenn die TUI den
+ * Alt-Screen wirklich betreten hat (piped output bleibt sauber).
+ */
+export function restoreTerminal(): void {
+  if (altScreenActive) {
+    altScreenActive = false;
+    try {
+      process.stdout.write(RESTORE_SEQUENCE);
+    } catch {
+      // stdout kann beim Herunterfahren schon geschlossen sein.
+    }
+  }
+  try {
+    if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false);
+  } catch {
+    // Kein TTY / schon freigegeben.
+  }
+  try {
+    process.stdin.pause();
+  } catch {
+    // stdin kann bereits beendet sein.
+  }
+}
+
+/**
+ * Globale Notfall-Handler: Ctrl+C (SIGINT), SIGTERM/SIGHUP, Crashes und
+ * process.exit verlassen immer sauber den Alt-Screen – auch mitten in einem
+ * Dialog. Gibt eine Funktion zum Abmelden zurück.
+ */
+export function installTerminalGuards(): () => void {
+  const onExit = (): void => restoreTerminal();
+  const onSignal = (signal: NodeJS.Signals) => (): void => {
+    restoreTerminal();
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  const onCrash = (error: unknown): void => {
+    restoreTerminal();
+    console.error(error);
+    process.exit(1);
+  };
+  const signals: NodeJS.Signals[] = ["SIGINT", "SIGTERM", "SIGHUP"];
+  const signalHandlers = signals.map((signal) => {
+    const handler = onSignal(signal);
+    process.on(signal, handler);
+    return { signal, handler };
+  });
+
+  process.on("exit", onExit);
+  process.on("uncaughtException", onCrash);
+
+  return () => {
+    process.off("exit", onExit);
+    process.off("uncaughtException", onCrash);
+    for (const { signal, handler } of signalHandlers) process.off(signal, handler);
+  };
+}
+
 /**
  * Rohes Terminal: Alternate Screen, Raw Mode, Tastatur-Parsing.
  * Liefert Keys als AsyncIterator – Escape-Sequenzen werden aus chunks zusammengesetzt.
@@ -288,7 +353,8 @@ export class Terminal {
   suspend(): void {
     if (!this.entered) return;
     this.entered = false;
-    process.stdout.write(`${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`);
+    altScreenActive = false;
+    process.stdout.write(RESTORE_SEQUENCE);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
   }
 
@@ -296,6 +362,7 @@ export class Terminal {
   resume(): void {
     if (this.entered || this.closed) return;
     this.entered = true;
+    altScreenActive = true;
     process.stdout.write(`\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${MOUSE_ON}`);
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
@@ -319,6 +386,12 @@ export class Terminal {
     this.leave();
     process.stdin.off("data", this.onData);
     process.stdout.off("resize", this.onResize);
+    // Kein Tastatur-Input mehr nach dem TUI-Ende (Guards räumen zusätzlich auf).
+    try {
+      process.stdin.pause();
+    } catch {
+      // stdin kann bereits beendet sein.
+    }
   }
 
   size(): { columns: number; rows: number } {
