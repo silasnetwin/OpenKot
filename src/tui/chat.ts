@@ -5,13 +5,15 @@ import {
   type Experimental_Steering,
   type LanguageModel,
   type ModelMessage,
+  type UserContent,
 } from "ai";
 import chalk from "chalk";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
+  configDir,
   ConfigError,
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_URL,
@@ -58,7 +60,7 @@ import {
   type SubAgentRole,
   type SubAgentRun,
 } from "../agent/subAgent.js";
-import { AgentSession } from "../agent/engine.js";
+import { AgentSession, stripBinaryContent } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
@@ -80,6 +82,28 @@ import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
 import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
 import { findUvxBinary, globalMcpConfigPath } from "../mcp/config.js";
+import { analyzeMediaAttachment, type MediaPart } from "../media/analyze.js";
+import { playAudioFile, readClipboardImage, readClipboardText } from "../media/clipboard.js";
+import {
+  extractMediaPaths,
+  mediaKindForPath,
+  mediaSize,
+  mimeTypeForPath,
+  resolveMediaPath,
+} from "../media/detect.js";
+import { extractVideoFrames, hasFfmpeg, probeMedia } from "../media/ffmpeg.js";
+import {
+  generateAudioMedia,
+  generateImageMedia,
+  generateVideoMedia,
+  mediaOutputDir,
+  pickImageProvider,
+  pickTtsProvider,
+  pickVideoProvider,
+  type GeneratedMedia,
+} from "../media/generate.js";
+import { imagePreview } from "../media/preview.js";
+import { mediaLabel, type MediaAttachment, type MediaKind } from "../media/types.js";
 import { MCPManager } from "../mcp/manager.js";
 import { findPreset } from "../mcp/presets.js";
 import {
@@ -117,7 +141,8 @@ import {
   type ConnectState,
 } from "./connectModal.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
-import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
+import { createMediaViewState, handleMediaKey, renderMediaBox, type MediaSettingKey, type MediaViewState } from "./mediaView.js";
+import { createHubState, formatBytes, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
 import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { moveQueueIndex, removeQueueIndex } from "./queueBar.js";
@@ -230,9 +255,11 @@ interface TurnRecord {
   answer: string;
 }
 
-/** Angehängter Kontext mit stabiler ID für die entfernbare Pill. */
+/** Angehängter Kontext oder Medien-Anhang mit stabiler ID für die entfernbare Pill. */
 interface TabAttachment extends ContextAttachment {
   id: number;
+  /** Gesetzt bei Bild/Audio/Video – dann gehen die Daten als Message-Parts raus. */
+  media?: { kind: MediaKind; mimeType: string; size: number; source: MediaAttachment["source"] };
 }
 
 /** Eine eingereihte Nachricht – lebt pro Tab, bis sie abgearbeitet ist. */
@@ -289,6 +316,8 @@ interface ChatTab {
   runtime: ToolRuntime;
   /** Aktives natives Steering des laufenden Turns (Alt+Enter / /steer). */
   steering: Experimental_Steering | null;
+  /** Medien-Bibliothek für /media und [Öffnen]-Pills (nur Pfade, keine Bytes). */
+  mediaLibrary: MediaAttachment[];
 }
 
 export interface ChatTuiOptions {
@@ -375,6 +404,14 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let subAgentCounter = 0;
   let subAgentTimer: NodeJS.Timeout | null = null;
   let queueView: QueueViewState | null = null;
+  /** Offenes /media-Modal (Bibliothek + Provider-Settings). */
+  let mediaView: MediaViewState | null = null;
+  /** ffmpeg-Erkennung einmal pro Lauf cachen (spawnSync ist nicht gratis). */
+  let ffmpegReady: boolean | null = null;
+  const ffmpegAvailable = (): boolean => {
+    if (ffmpegReady === null) ffmpegReady = hasFfmpeg();
+    return ffmpegReady;
+  };
 
   let inputValue = "";
   let cursor = 0;
@@ -534,6 +571,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       subAgents: [],
       runtime: null as unknown as ToolRuntime,
       steering: null,
+      mediaLibrary: [],
     };
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
@@ -580,6 +618,52 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         } catch (error) {
           return `Fehler beim MCP-Tool ${name}: ${error instanceof Error ? error.message : String(error)}`;
         }
+      },
+      // Medien-Generierung: Datei speichern, Vorschau-Karte zeigen, Pfad zurückgeben.
+      generateImage: async ({ prompt, inputImagePath }) => {
+        const result = await generateImageMedia({
+          config,
+          cwd: folder,
+          prompt,
+          inputImagePath,
+          onStatus: (message) => {
+            tab.recorder.line(hint(`  ▸ ${message}`));
+            if (tab === activeTab) screen.scheduleRender();
+          },
+          signal: tab.controller?.signal,
+        });
+        void showMediaCard(tab, registerGeneratedMedia(tab, result));
+        return `Bild erzeugt: ${result.path} (${result.backend})`;
+      },
+      generateAudio: async ({ text, voice }) => {
+        const result = await generateAudioMedia({
+          config,
+          cwd: folder,
+          prompt: text,
+          voice,
+          onStatus: (message) => {
+            tab.recorder.line(hint(`  ▸ ${message}`));
+            if (tab === activeTab) screen.scheduleRender();
+          },
+          signal: tab.controller?.signal,
+        });
+        void showMediaCard(tab, registerGeneratedMedia(tab, result));
+        return `Audio erzeugt: ${result.path} (${result.backend})`;
+      },
+      generateVideo: async ({ prompt, imagePath }) => {
+        const result = await generateVideoMedia({
+          config,
+          cwd: folder,
+          prompt,
+          inputImagePath: imagePath,
+          onStatus: (message) => {
+            tab.recorder.line(hint(`  ▸ ${message}`));
+            if (tab === activeTab) screen.scheduleRender();
+          },
+          signal: tab.controller?.signal,
+        });
+        void showMediaCard(tab, registerGeneratedMedia(tab, result));
+        return `Video erzeugt: ${result.path} (${result.backend})`;
       },
       // Sub-Agent mit isoliertem Verlauf; Ergebnis geht kompakt an den Haupt-Agenten.
       runSubAgent: async ({ role, task, model }) => {
@@ -767,7 +851,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
 
   const syncContextPills = (): void => {
     screen.setContextPills(
-      attachments.map((attachment) => ({ id: attachment.id, label: attachment.label, tokens: attachment.tokens })),
+      attachments.map((attachment) => ({
+        id: attachment.id,
+        label: attachment.label,
+        tokens: attachment.tokens,
+        meta: attachment.media ? "" : undefined,
+      })),
     );
   };
 
@@ -886,7 +975,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       toolCalls: tab.stats.toolCalls,
       contextTokens: tab.stats.contextTokens,
     };
-    tab.current.messages = [...tab.session.history] as ModelMessage[];
+    // Niemals Base64/Binärdaten in das Session-JSON schreiben.
+    tab.current.messages = stripBinaryContent(tab.session.history) as ModelMessage[];
     tab.current.provider = config.provider;
     tab.current.model = config.model;
     try {
@@ -999,6 +1089,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (item.kind === "special") {
       const content = buildSpecialContext(item.value as SpecialContextKind, cwd);
       attachContext({ kind: "special", value: item.value, label: `@${item.value}`, tokens: content.tokens });
+    } else if (mediaKindForPath(item.value)) {
+      // Medien werden als Message-Parts angehängt, nicht als Text-Kontext.
+      attachMedia(item.value, "file");
     } else {
       attachContext({ kind: "file", value: item.value, label: `@${item.value}`, tokens: item.tokens });
     }
@@ -1029,7 +1122,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   };
 
   // ── Ein Agent-Turn ──────────────────────────────────────────────────
-  const runTurn = async (prompt: string, turn: TurnRecord): Promise<void> => {
+  const runTurn = async (prompt: string, turn: TurnRecord, mediaList: MediaAttachment[] = []): Promise<void> => {
     // Alles, was zum startenden Tab gehört, festhalten: während der Turn
     // läuft, darf der Nutzer in einen anderen Tab wechseln.
     const turnTab = activeTab;
@@ -1088,7 +1181,38 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
       turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd)}${mcpManager.promptBlock()}`);
-      await turnSession.runTurn(prompt, {
+
+      // Multimodale Anhänge: nativ, per Media-Provider oder per Keyframes zerlegen.
+      let userInput: string | UserContent = prompt;
+      if (mediaList.length > 0) {
+        turnRecorder.line(hint(`  ▸ Analysiere ${mediaList.length} Medien-Anhang${mediaList.length === 1 ? "" : "e"} …`));
+        if (isActive()) screen.scheduleRender();
+        const parts: MediaPart[] = [];
+        const descriptions: string[] = [];
+        for (const media of mediaList) {
+          try {
+            const analyzed = await analyzeMediaAttachment({
+              attachment: media,
+              provider: config.provider,
+              model: config.model,
+              config,
+              resolveModel: (nextConfig) => resolveModel(nextConfig),
+              tmpDir: join(configDir(), "tmp", `media-${Date.now()}-${media.id}`),
+            });
+            if (analyzed.part) parts.push(analyzed.part);
+            if (analyzed.description) descriptions.push(analyzed.description);
+            turnRecorder.line(hint(`  ▸ ${analyzed.note}`));
+          } catch (error) {
+            turnRecorder.line(
+              hint(`  ▸ ${media.name}: ${error instanceof Error ? error.message : String(error)}`),
+            );
+          }
+        }
+        const combined = [prompt, ...descriptions].filter(Boolean).join("\n\n");
+        userInput = parts.length > 0 ? [{ type: "text", text: combined }, ...parts] : combined;
+      }
+
+      await turnSession.runTurn(userInput, {
         abortSignal: controller.signal,
         steering,
         onEvent: (event) => {
@@ -1161,6 +1285,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       // Der Agent hat den Handoff selbst gepflegt: erst jetzt ist der
       // komplette Turn im Verlauf – Auto-Sync-Anker exakt nachziehen.
       if (contextUpdated) turnTab.contextSyncIndex = turnTab.session.history.length;
+      // Binärdaten raus aus RAM/Verlauf – gespeichert wird nur der Pfad-Hinweis.
+      turnSession.stripMediaParts();
       persistTab(turnTab);
       if (turnTab === activeTab) refreshChanges();
 
@@ -1697,6 +1823,22 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
           ? "(0)"
           : `(${mcpSummary.connected}/${mcpSummary.enabled} · ${mcpSummary.tools} Tools)`,
     });
+    // Media: Vision/TTS/Video-Backends, ffmpeg und Clipboard-Paste auf einen Blick.
+    const mediaBackends = [
+      pickImageProvider(config) ? "img" : null,
+      pickTtsProvider(config) ? "tts" : null,
+      pickVideoProvider(config) ? "vid" : null,
+    ]
+      .filter(Boolean)
+      .join("/");
+    entries.push({
+      name: "Media",
+      ok: Boolean(mediaBackends),
+      tone: mediaBackends ? "ok" : "muted",
+      detail: `${mediaBackends || "nur Text"}${ffmpegAvailable() ? " · ffmpeg" : ""}${
+        process.platform === "win32" ? " · clip" : ""
+      }`,
+    });
     if (activeTab.engine) {
       const harness = detectedHarnesses().find((entry) => entry.id === activeTab.engine);
       entries.push({ name: "Engine", ok: true, detail: harness?.name ?? activeTab.engine });
@@ -1799,6 +1941,233 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     );
     for (const line of result.summary.split("\n").slice(0, 20)) recorder.line(hint(`  ${line}`));
     if (result.changedFiles.length > 0) recorder.line(hint(`  Dateien: ${result.changedFiles.join(", ")}`));
+    screen.renderNow();
+  };
+
+  // ── Medien: Anhänge, Vorschau & /media-Modal ──────────────────────
+  const openExternally = (path: string): void => {
+    const [command, args] =
+      process.platform === "win32"
+        ? ["cmd", ["/c", "start", "", path]]
+        : process.platform === "darwin"
+          ? ["open", [path]]
+          : ["xdg-open", [path]];
+    try {
+      const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+      child.unref();
+    } catch {
+      // Kein Öffner verfügbar – der Pfad steht weiter in der Karte.
+    }
+  };
+
+  const playMedia = (media: MediaAttachment): void => {
+    if (media.kind === "audio") {
+      void (async () => {
+        if (!playAudioFile(media.path)) openExternally(media.path);
+      })();
+      return;
+    }
+    openExternally(media.path);
+  };
+
+  const mediaMetaText = (media: MediaAttachment): string => {
+    const parts = [formatBytes(media.size)];
+    if (media.kind !== "image") {
+      const probe = probeMedia(media.path);
+      if (probe?.width && probe?.height) parts.push(`${probe.width}x${probe.height}`);
+      if (probe?.durationSeconds) parts.push(`${probe.durationSeconds.toFixed(1)}s`);
+    }
+    return parts.join(" · ");
+  };
+
+  /** Chat-Karte: optionale ANSI-Vorschau, Metadaten und [Öffnen]/[Abspielen]. */
+  const showMediaCard = async (tab: ChatTab, media: MediaAttachment): Promise<void> => {
+    const record = tab.recorder;
+    if (media.kind === "image") {
+      const preview = await imagePreview(media.path, 40, 14);
+      if (preview) for (const line of preview.lines) record.line(`  ${line}`);
+    }
+    if (media.kind === "audio") {
+      record.line(`  ${brand.amber("▁▃▆█▄▂▅▇ ▁▃▆█▄▂▅▇ ▁▃▆▄▂")} ${chalk.gray("Wellenform")}`);
+    }
+    // Video-Thumbnail: ein Keyframe, wenn ffmpeg da ist.
+    if (media.kind === "video" && ffmpegAvailable()) {
+      const frame = extractVideoFrames(media.path, join(configDir(), "tmp", `thumb-${media.id}`), 1)[0];
+      if (frame) {
+        const preview = await imagePreview(frame, 36, 10);
+        if (preview) for (const line of preview.lines) record.line(`  ${line}`);
+      }
+    }
+    const tag = media.kind === "image" ? "IMG" : media.kind === "audio" ? "AUD" : "VID";
+    record.line(
+      `  ${brand.amber("▸")} ${brand.white(`${tag} ${media.name}`)} ${chalk.gray(`· ${mediaMetaText(media)}`)}`,
+    );
+    record.actions(`  ${chalk.gray(media.path)}`, [
+      { action: "open-media", ref: media.id, label: "Öffnen" },
+      ...(media.kind !== "image"
+        ? [
+            { action: "play-media" as const, ref: media.id, label: "Abspielen" },
+            { action: "open-folder" as const, ref: media.id, label: "Ordner" },
+          ]
+        : []),
+    ]);
+    if (tab === activeTab) screen.scheduleRender();
+  };
+
+  /** Clipboard: Bild als PNG anhängen, sonst Text/Medien-Pfade einfügen. */
+  const pasteFromClipboard = (): void => {
+    const imagePath = readClipboardImage(join(configDir(), "tmp"));
+    if (imagePath) {
+      attachMedia(imagePath, "clipboard");
+      return;
+    }
+    const text = readClipboardText();
+    if (!text) return;
+    const extracted = extractMediaPaths(text, { cwd });
+    for (const path of extracted.paths) attachMedia(path, "file");
+    if (extracted.remaining) insertText(extracted.remaining);
+  };
+
+  /** Hängt eine Bild-/Audio-/Video-Datei an die nächste Nachricht an. */
+  const attachMedia = (path: string, source: MediaAttachment["source"] = "file"): MediaAttachment | null => {
+    const absolute = resolveMediaPath(path, cwd);
+    const kind = mediaKindForPath(absolute);
+    if (!kind || !existsSync(absolute)) return null;
+    const media: MediaAttachment = {
+      id: ++attachmentCounter,
+      kind,
+      path: absolute,
+      name: basename(absolute),
+      mimeType: mimeTypeForPath(absolute),
+      size: mediaSize(absolute),
+      source,
+      createdAt: Date.now(),
+    };
+    attachments.push({
+      id: media.id,
+      kind: "file",
+      value: absolute,
+      label: mediaLabel(kind, media.name),
+      tokens: 0,
+      media: { kind, mimeType: media.mimeType, size: media.size, source },
+    });
+    activeTab.attachments = attachments;
+    activeTab.mediaLibrary = [media, ...activeTab.mediaLibrary.filter((entry) => entry.id !== media.id)].slice(0, 100);
+    syncContextPills();
+    void showMediaCard(activeTab, media);
+    return media;
+  };
+
+  /** Vom Generator erzeugte Datei in die Tab-Bibliothek übernehmen. */
+  const registerGeneratedMedia = (tab: ChatTab, result: GeneratedMedia): MediaAttachment => {
+    const media: MediaAttachment = {
+      id: ++attachmentCounter,
+      kind: result.kind,
+      path: result.path,
+      name: basename(result.path),
+      mimeType: result.mimeType,
+      size: mediaSize(result.path),
+      source: "generated",
+      createdAt: Date.now(),
+    };
+    tab.mediaLibrary = [media, ...tab.mediaLibrary].slice(0, 100);
+    return media;
+  };
+
+  const mediaViewSettings = () => ({
+    imageProvider: config.media?.imageProvider,
+    ttsProvider: config.media?.ttsProvider,
+    ttsVoice: config.media?.ttsVoice,
+    videoProvider: config.media?.videoProvider,
+    outputDir: mediaOutputDir(config, cwd),
+  });
+
+  const openMediaView = (): void => {
+    mediaView = createMediaViewState();
+    screen.setOverlay((width) =>
+      mediaView
+        ? renderMediaBox({
+            entries: activeTab.mediaLibrary,
+            settings: mediaViewSettings(),
+            state: mediaView,
+            width,
+            height: term.size().rows,
+          })
+        : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeMediaView = (): void => {
+    mediaView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  /** Provider/Stimme im /media-Modal durchschalten und sofort speichern. */
+  const cycleMediaSetting = (setting: MediaSettingKey, delta: number): void => {
+    const media = { ...(config.media ?? {}) };
+    if (setting === "ttsVoice") {
+      const voices = ["alloy", "ash", "echo", "fable", "nova", "onyx", "shimmer"];
+      const current = Math.max(0, voices.indexOf(media.ttsVoice ?? "alloy"));
+      media.ttsVoice = voices[(current + delta + voices.length) % voices.length];
+    } else {
+      const values: Array<ProviderName | undefined> = [undefined, ...PROVIDERS];
+      const current = Math.max(0, values.indexOf(media[setting]));
+      const next = values[(current + delta + values.length) % values.length];
+      if (next) media[setting] = next;
+      else delete media[setting];
+    }
+    config = { ...config, media };
+    saveConfig(config);
+    if (mediaView) mediaView.status = `${setting}: ${media[setting] ?? "auto"}`;
+  };
+
+  /** /image, /audio und /video teilen sich den Weg über die Tab-Runtime. */
+  const runMediaGeneration = async (kind: MediaKind, prompt: string): Promise<void> => {
+    const runtime = activeTab.runtime;
+    recorder.line(hint(`  ▸ ${kind === "image" ? "Bild" : kind === "audio" ? "Audio" : "Video"} wird erzeugt …`));
+    screen.renderNow();
+    try {
+      const result =
+        kind === "image"
+          ? await runtime.generateImage?.({ prompt })
+          : kind === "audio"
+            ? await runtime.generateAudio?.({ text: prompt })
+            : await runtime.generateVideo?.({ prompt });
+      if (!result) recorder.line(fail("Media-Generierung ist in diesem Modus nicht verfügbar."));
+    } catch (error) {
+      recorder.line(fail(`Fehlgeschlagen: ${error instanceof Error ? error.message : String(error)}`));
+    }
+    screen.renderNow();
+  };
+
+  const handleMediaViewKey = (key: Key): void => {
+    if (!mediaView) return;
+    const action = handleMediaKey(mediaView, key, activeTab.mediaLibrary);
+    switch (action.type) {
+      case "close":
+        closeMediaView();
+        return;
+      case "open": {
+        const media = activeTab.mediaLibrary.find((entry) => entry.id === action.id);
+        if (media) openExternally(media.path);
+        break;
+      }
+      case "play": {
+        const media = activeTab.mediaLibrary.find((entry) => entry.id === action.id);
+        if (media) playMedia(media);
+        break;
+      }
+      case "remove":
+        activeTab.mediaLibrary = activeTab.mediaLibrary.filter((entry) => entry.id !== action.id);
+        mediaView.index = Math.max(0, mediaView.index - 1);
+        break;
+      case "cycle":
+        cycleMediaSetting(action.setting, action.delta);
+        break;
+    }
     screen.renderNow();
   };
 
@@ -2835,13 +3204,20 @@ Bei Konflikten gilt diese Datei.
         await activateModel(entry.provider, entry.model);
         return;
       }
-      case "char":
-        if ((key.text ?? "").toLowerCase() === "r") {
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "r") {
           state.installedStatus = "loading";
           void refreshHubModels();
           void refreshHubOpenCode(true);
         }
+        if (text === "m") {
+          closeHub();
+          openMediaView();
+          return;
+        }
         break;
+      }
       default:
         return;
     }
@@ -2882,6 +3258,9 @@ Bei Konflikten gilt diese Datei.
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
       "  /context  – CONTEXT.md ansehen, aus dem Chat aktualisieren (sync), zurücksetzen",
+      "  /attach <pfad> – Bild/Audio/Video an die nächste Nachricht anhängen (auch Drag & Drop/Paste)",
+      "  /image <prompt> – Bild erzeugen · /audio <text> – Sprache erzeugen · /video <prompt> – Clip erzeugen",
+      "  /media    – Medien-Bibliothek & Provider-Einstellungen (Bild/TTS/Video)",
       "  /mcp      – MCP-Hub: Server verbinden/an/aus, Presets, Tools · /mcp list|reload|add",
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
@@ -3184,6 +3563,41 @@ Bei Konflikten gilt diese Datei.
         openMcpHub();
         return;
       }
+      case "attach": {
+        const extracted = extractMediaPaths(rest, { cwd });
+        const attached = extracted.paths.filter((path) => attachMedia(path, "file") !== null);
+        recorder.line(
+          attached.length > 0
+            ? kot(`${attached.length} Medien angehängt.`)
+            : hint("Nutzung: /attach <pfad> – png/jpg/webp/gif, mp3/wav/m4a/ogg/flac, mp4/mov/webm/mkv/avi"),
+        );
+        break;
+      }
+      case "image":
+        if (!rest) {
+          recorder.line(hint("Nutzung: /image <prompt>"));
+          break;
+        }
+        await runMediaGeneration("image", rest);
+        return;
+      case "audio":
+      case "speak":
+        if (!rest) {
+          recorder.line(hint("Nutzung: /audio <text>"));
+          break;
+        }
+        await runMediaGeneration("audio", rest);
+        return;
+      case "video":
+        if (!rest) {
+          recorder.line(hint("Nutzung: /video <prompt>"));
+          break;
+        }
+        await runMediaGeneration("video", rest);
+        return;
+      case "media":
+        openMediaView();
+        return;
       case "remember": {
         if (!rest) {
           recorder.line(hint("Nutzung: /remember <fakt>  ·  /remember projekt <fakt>"));
@@ -3552,9 +3966,24 @@ Bei Konflikten gilt diese Datei.
       syncTabBar();
     }
 
+    // Medien-Anhänge gehen als Message-Parts raus, Text-Pills als Kontext.
+    const mediaList: MediaAttachment[] = attachments
+      .filter((attachment) => attachment.media)
+      .map((attachment) => ({
+        id: attachment.id,
+        kind: attachment.media!.kind,
+        path: attachment.value,
+        name: basename(attachment.value),
+        mimeType: attachment.media!.mimeType,
+        size: attachment.media!.size,
+        source: attachment.media!.source,
+        createdAt: Date.now(),
+      }));
+    const textAttachments = attachments.filter((attachment) => !attachment.media);
+
     // Smart Context aus @mentions + angehängten Pills + automatischem Projekt-Kontext.
     const mentioned = expandMentions(line, cwd);
-    const pinned = expandAttachments(attachments, cwd);
+    const pinned = expandAttachments(textAttachments, cwd);
     const auto = collectAutoContext(line, cwd);
     const attachedLabels = [
       ...mentioned.attachments.map((a) => `${a.path} (~${formatTokens(a.tokens)} tok)`),
@@ -3576,8 +4005,10 @@ Bei Konflikten gilt diese Datei.
     const engine = activeTab.engine
       ? detectedHarnesses().find((entry) => entry.id === activeTab.engine && entry.installed)
       : undefined;
-    if (engine) void runHarnessTurn(fullPrompt, turn, engine);
-    else void runTurn(fullPrompt, turn);
+    const mediaNote =
+      mediaList.length > 0 ? `\n\n[Medien-Anhänge: ${mediaList.map((media) => media.path).join(", ")}]` : "";
+    if (engine) void runHarnessTurn(`${fullPrompt}${mediaNote}`, turn, engine);
+    else void runTurn(fullPrompt, turn, mediaList);
   };
 
   /** Eingaben während eines laufenden Turns: Queue, Steer, /queue und /btw. */
@@ -3603,7 +4034,20 @@ Bei Konflikten gilt diese Datei.
   // Bewusst nicht awaiten: Der Key-Loop muss weiterlaufen, damit Ctrl+C den Turn
   // abbrechen und /undo seine Bestätigung bekommen kann.
   const submit = (): void => {
-    const line = inputValue.trim();
+    let line = inputValue.trim();
+    // Getippte/gezogene Medien-Pfade werden zu Anhängen statt Text.
+    if (line && !line.startsWith("/")) {
+      const extracted = extractMediaPaths(line, { cwd });
+      if (extracted.paths.length > 0) {
+        for (const path of extracted.paths) attachMedia(path, "file");
+        line = extracted.remaining;
+        setInput("");
+        if (!line) {
+          screen.renderNow();
+          return;
+        }
+      }
+    }
     // /steer wird nie als normaler Turn gepostet – nur als Zwischenanweisung.
     if (/^\/steer(\s|$)/i.test(line)) {
       const text = line.replace(/^\/steer\s*/i, "").trim();
@@ -3913,6 +4357,14 @@ Bei Konflikten gilt diese Datei.
       screen.renderNow();
       return;
     }
+    if (pill.action === "open-media" || pill.action === "play-media" || pill.action === "open-folder") {
+      const media = activeTab.mediaLibrary.find((entry) => entry.id === pill.ref);
+      if (!media) return;
+      if (pill.action === "open-media") openExternally(media.path);
+      else if (pill.action === "open-folder") openExternally(dirname(media.path));
+      else playMedia(media);
+      return;
+    }
     const turn = turns.find((record) => record.id === pill.ref);
     if (pill.action === "copy-code") {
       const code = screen.payloadFor(pill.ref);
@@ -3977,9 +4429,21 @@ Bei Konflikten gilt diese Datei.
         break;
       case "paste": {
         // Mehrzeiliges Einfügen bleibt mehrzeilig – nur CRLF normalisieren.
-        insertText((key.text ?? "").replace(/\r\n|\r/g, "\n"));
+        const text = (key.text ?? "").replace(/\r\n|\r/g, "\n");
+        // Drag & Drop / kopierte Pfade werden zu Medien-Anhängen statt Text.
+        const extracted = extractMediaPaths(text, { cwd });
+        for (const path of extracted.paths) attachMedia(path, "file");
+        if (extracted.remaining || extracted.paths.length === 0) insertText(extracted.remaining);
         break;
       }
+      case "ctrl-v":
+        // Windows-Clipboard: Bild (z. B. Win+Shift+S) als PNG anhängen, sonst Text.
+        pasteFromClipboard();
+        break;
+      case "alt":
+        // Alt+V ist der zuverlässige Weg für Clipboard-Bilder, wenn Ctrl+V als Paste kommt.
+        if ((key.text ?? "").toLowerCase() === "v") pasteFromClipboard();
+        break;
       case "enter":
         submit();
         return;
@@ -4314,6 +4778,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (mcpView) {
         await handleMcpViewKey(key);
+        continue;
+      }
+      if (mediaView) {
+        handleMediaViewKey(key);
         continue;
       }
       if (queueView) {

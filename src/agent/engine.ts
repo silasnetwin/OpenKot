@@ -6,6 +6,7 @@ import {
   type LanguageModel,
   type ModelMessage,
   type ToolSet,
+  type UserContent,
 } from "ai";
 import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
 import { describeAgentError, isAbortError } from "./errors.js";
@@ -131,6 +132,25 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
   }
 }
 
+/**
+ * Ersetzt binäre Bild-/Datei-Parts durch kurze Text-Platzhalter. Wird nach
+ * jedem Turn und beim Persistieren genutzt, damit Base64 nie in Session-JSON
+ * oder dauerhaft im RAM landet.
+ */
+export function stripBinaryContent(messages: readonly ModelMessage[]): ModelMessage[] {
+  return messages.map((message) => {
+    if (!Array.isArray(message.content)) return message;
+    const content = message.content.map((part) => {
+      if (part && typeof part === "object" && (part.type === "image" || part.type === "file")) {
+        const filename = "filename" in part && part.filename ? `: ${part.filename}` : "";
+        return { type: "text" as const, text: `[Medien-Anhang${filename} – auf der Platte gespeichert]` };
+      }
+      return part;
+    });
+    return { ...message, content } as ModelMessage;
+  });
+}
+
 export interface AgentSessionOptions {
   model: LanguageModel;
   system: string;
@@ -158,7 +178,7 @@ export class AgentSession {
     return this.messages;
   }
 
-  async runTurn(input: string, turnOptions: RunTurnOptions = {}): Promise<string> {
+  async runTurn(input: string | UserContent, turnOptions: RunTurnOptions = {}): Promise<string> {
     this.undoStack.push([...this.messages]);
     this.messages.push({ role: "user", content: input });
 
@@ -281,6 +301,11 @@ export class AgentSession {
   /** Erneuert den System-Prompt (z. B. frisches CONTEXT.md vor jedem Turn). */
   setSystem(system: string): void {
     this.options.system = system;
+  }
+
+  /** Entfernt binäre Medien-Parts aus dem Verlauf (nach dem Turn/beim Speichern). */
+  stripMediaParts(): void {
+    this.messages = stripBinaryContent(this.messages);
   }
 
   /** Hängt zusätzliche Tools (MCP) an – ersetzt das vorherige Extra-Set. */

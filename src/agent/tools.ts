@@ -36,6 +36,12 @@ export interface ToolRuntime {
   }): Promise<string>;
   /** Ruft ein verbundenes MCP-Tool zur Laufzeit auf – auch frisch verbundene. */
   callMcpTool?(name: string, input: Record<string, unknown>): Promise<string>;
+  /** Erzeugt ein Bild (optional mit Referenzbild) und speichert es lokal. */
+  generateImage?(input: { prompt: string; inputImagePath?: string }): Promise<string>;
+  /** Erzeugt Sprache/Audio aus Text und speichert sie lokal. */
+  generateAudio?(input: { text: string; voice?: string }): Promise<string>;
+  /** Erzeugt einen kurzen Videoclip (optional aus einem Startbild). */
+  generateVideo?(input: { prompt: string; imagePath?: string }): Promise<string>;
 }
 
 export type ToolProfile = "review" | "full";
@@ -412,6 +418,51 @@ function makeCallMcpToolTool(runtime: ToolRuntime) {
   });
 }
 
+function makeGenerateImageTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Erzeugt ein Bild aus einem Text-Prompt (optional mit Referenzbild für Image-to-Image/Edits), speichert es lokal und zeigt eine Vorschau im Chat.",
+    inputSchema: z.object({
+      prompt: z.string().min(1).describe("Bildbeschreibung"),
+      inputImagePath: z.string().optional().describe("Pfad zu einem Referenzbild für Edits"),
+    }),
+    execute: async ({ prompt, inputImagePath }) =>
+      runtime.generateImage
+        ? runtime.generateImage({ prompt, inputImagePath })
+        : "Fehler: Bildgenerierung ist in diesem Modus nicht verfügbar.",
+  });
+}
+
+function makeGenerateAudioTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Erzeugt Sprache/Audio aus Text (TTS), speichert die Datei lokal und zeigt eine Audio-Karte im Chat.",
+    inputSchema: z.object({
+      text: z.string().min(1).describe("Was gesprochen werden soll"),
+      voice: z.string().optional().describe("Stimme, z. B. alloy, ash, nova, onyx"),
+    }),
+    execute: async ({ text, voice }) =>
+      runtime.generateAudio
+        ? runtime.generateAudio({ text, voice })
+        : "Fehler: Audiogenerierung ist in diesem Modus nicht verfügbar.",
+  });
+}
+
+function makeGenerateVideoTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Erzeugt einen kurzen Videoclip aus einem Text-Prompt (optional aus einem Startbild), speichert ihn lokal und zeigt eine Vorschau im Chat.",
+    inputSchema: z.object({
+      prompt: z.string().min(1).describe("Was im Video passieren soll"),
+      imagePath: z.string().optional().describe("Startbild für Image-to-Video"),
+    }),
+    execute: async ({ prompt, imagePath }) =>
+      runtime.generateVideo
+        ? runtime.generateVideo({ prompt, imagePath })
+        : "Fehler: Videogenerierung ist in diesem Modus nicht verfügbar.",
+  });
+}
+
 interface CaptureResult {
   code: number | null;
   stdout: string;
@@ -646,6 +697,9 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.spawnSubAgent = makeSpawnSubAgentTool(runtime);
     tools.configureMcpServer = makeConfigureMcpServerTool(runtime);
     tools.callMcpTool = makeCallMcpToolTool(runtime);
+    tools.generateImage = makeGenerateImageTool(runtime);
+    tools.generateAudio = makeGenerateAudioTool(runtime);
+    tools.generateVideo = makeGenerateVideoTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;

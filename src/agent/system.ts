@@ -78,6 +78,9 @@ Werkzeuge:
 - spawnSubAgent({role, task, model?}): startet einen isolierten Sub-Agenten (research, coder, reviewer, blender, mcp, general) für eine Teilaufgabe – mehrere Aufrufe im selben Step laufen parallel, zurück kommt nur das Endergebnis plus geänderte Dateien.
 - configureMcpServer({name, command, args, env?, autoApprove?}): trägt einen MCP-Server in mcp.json ein und verbindet ihn sofort.
 - callMcpTool({name, input}): ruft ein MCP-Tool auf – auch eines, das gerade erst verbunden wurde.
+- generateImage({prompt, inputImagePath?}): erzeugt ein Bild und speichert es lokal.
+- generateAudio({text, voice?}): erzeugt Sprache/Audio (TTS) und speichert sie lokal.
+- generateVideo({prompt, imagePath?}): erzeugt einen kurzen Videoclip und speichert ihn lokal.
 - searchCode({pattern, path?, glob?}): schnelle Suche mit ripgrep (Fallback: git grep / Node), ignoriert .git, node_modules, .tools, bin, obj.
 - gitInfo({command}): lesende Git-Befehle – status, diff, diff-staged, log.
 - runCommand({command}): Shell-Befehl nach interaktiver Erlaubnis (Builds, Tests …).

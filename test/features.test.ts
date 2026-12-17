@@ -20,8 +20,21 @@ import {
   updateContextFile,
 } from "../src/agent/contextFile.js";
 import { syncContextFromChat } from "../src/agent/contextSync.js";
-import { AgentSession } from "../src/agent/engine.js";
+import { AgentSession, stripBinaryContent } from "../src/agent/engine.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
+import { toModelPart } from "../src/media/analyze.js";
+import { pickAnalysisFallback, supportsModality } from "../src/media/capabilities.js";
+import { extractMediaPaths, mediaKindForPath, mimeTypeForPath } from "../src/media/detect.js";
+import {
+  extensionForMime,
+  mediaOutputDir,
+  pickImageProvider,
+  pickTtsProvider,
+  pickVideoProvider,
+  saveGeneratedMedia,
+} from "../src/media/generate.js";
+import { renderHalfBlocks } from "../src/media/preview.js";
+import { createMediaViewState, handleMediaKey, renderMediaBox } from "../src/tui/mediaView.js";
 import { formatSubAgentResult, isSubAgentRole, toolsForRole } from "../src/agent/subAgent.js";
 import { moveQueueIndex, queueBarLines, removeQueueIndex } from "../src/tui/queueBar.js";
 import { renderQueueBox } from "../src/tui/queueView.js";
@@ -934,6 +947,154 @@ try {
 
     // Emoji-Policy steht fest im System-Prompt.
     check(baseSystemPrompt(standalone).includes("Zero-Emoji-Policy"), "System-Prompt verankert die Zero-Emoji-Policy");
+  }
+
+  // 18) Medien: Erkennung, Vorschau, Routing, Generierungs-Helfer & /media.
+  {
+    const mediaDir = join(standalone, "media");
+    mkdirSync(mediaDir, { recursive: true });
+    writeFileSync(join(mediaDir, "screenshot.png"), Buffer.from([1, 2, 3]));
+    writeFileSync(join(mediaDir, "voice.mp3"), Buffer.from([4, 5, 6]));
+    writeFileSync(join(mediaDir, "clip.mp4"), Buffer.from([7, 8, 9]));
+
+    check(
+      mediaKindForPath("a.PNG") === "image" && mediaKindForPath("b.mp3") === "audio" && mediaKindForPath("c.mov") === "video",
+      "Medien-Endungen werden erkannt",
+    );
+    check(mediaKindForPath("notes.txt") === null, "Textdateien sind keine Medien");
+    check(mimeTypeForPath("x.png") === "image/png" && mimeTypeForPath("x.mp4") === "video/mp4", "MIME-Typen stimmen");
+
+    const quoted = `"${join(mediaDir, "screenshot.png")}"`;
+    const extracted = extractMediaPaths(`analysiere ${quoted} und ./voice.mp3, bitte`, { cwd: mediaDir });
+    check(extracted.paths.length === 2, "Zwei Medien-Pfade werden erkannt");
+    check(
+      extracted.paths[0].toLowerCase().endsWith("screenshot.png") &&
+        extracted.paths[1].toLowerCase().endsWith("voice.mp3"),
+      "Pfade werden aufgelöst",
+    );
+    check(
+      !extracted.remaining.includes("screenshot.png") && !extracted.remaining.includes("voice.mp3"),
+      "Pfade verschwinden aus dem Text",
+    );
+    check(extractMediaPaths("./gibt-es-nicht.png", { cwd: mediaDir }).paths.length === 0, "Nicht existierende Pfade bleiben Text");
+
+    const imagePart = toModelPart({
+      id: 1,
+      kind: "image",
+      path: join(mediaDir, "screenshot.png"),
+      name: "screenshot.png",
+      mimeType: "image/png",
+      size: 3,
+      source: "file",
+      createdAt: 0,
+    });
+    const videoPart = toModelPart({
+      id: 2,
+      kind: "video",
+      path: join(mediaDir, "clip.mp4"),
+      name: "clip.mp4",
+      mimeType: "video/mp4",
+      size: 3,
+      source: "file",
+      createdAt: 0,
+    });
+    check(imagePart?.type === "image", "Bilder werden zu image-Parts");
+    check(videoPart?.type === "file" && videoPart.mediaType === "video/mp4", "Videos werden zu file-Parts");
+
+    const blocks = renderHalfBlocks(
+      [
+        { r: 255, g: 0, b: 0 },
+        { r: 0, g: 0, b: 255 },
+      ],
+      1,
+      2,
+    );
+    check(blocks.length === 1 && blocks[0].includes("▀"), "Halfblock-Renderer nutzt ▀");
+    check(blocks[0].includes("38;2;255;0;0") && blocks[0].includes("48;2;0;0;255"), "TrueColor Vorder-/Hintergrund");
+
+    check(supportsModality("google", "gemini-2.5-pro", "video"), "Gemini kann Video");
+    check(supportsModality("ollama", "llava:latest", "image"), "llava kann Bilder");
+    check(!supportsModality("ollama", "qwen2.5-coder:7b", "image"), "Coder-Modell kann keine Bilder");
+    const mediaConfig = {
+      provider: "ollama",
+      model: "qwen2.5-coder",
+      providers: { google: { apiKey: "g" } },
+    } as CkConfig;
+    check(pickAnalysisFallback(mediaConfig, "video")?.provider === "google", "Video-Fallback nimmt Gemini");
+    check(
+      pickImageProvider(mediaConfig) === "google" && pickVideoProvider(mediaConfig) === "google",
+      "Generierung nutzt den Google-Key",
+    );
+    check(pickTtsProvider(mediaConfig) === "google", "TTS nutzt Google, wenn nur der Key da ist");
+    check(pickImageProvider({ provider: "ollama", model: "x", providers: {} } as CkConfig) === null, "Ohne Key kein Cloud-Backend");
+
+    const outDir = mediaOutputDir({ ...mediaConfig, media: { outputDir: "out" } } as CkConfig, mediaDir);
+    check(outDir === join(mediaDir, "out"), "Config-OutputDir gewinnt");
+    check(
+      mediaOutputDir({ provider: "ollama", model: "x", providers: {} } as CkConfig, mediaDir) === join(mediaDir, "generated"),
+      "Default ist ./generated",
+    );
+    check(extensionForMime("image/png") === "png" && extensionForMime("audio/mpeg") === "mp3", "MIME → Endung");
+    const saved = saveGeneratedMedia(join(mediaDir, "gen"), Buffer.from("abc"), "png", "test");
+    check(existsSync(saved) && readFileSync(saved).toString() === "abc", "Generierte Medien werden gespeichert");
+
+    const binaryMessages = [
+      { role: "user", content: [{ type: "text", text: "hi" }, { type: "image", image: Buffer.from("x"), mediaType: "image/png" }] },
+    ] as never;
+    const stripped = stripBinaryContent(binaryMessages);
+    check(
+      JSON.stringify(stripped).includes("Medien-Anhang") && !JSON.stringify(stripped).includes("image/png"),
+      "Binäre Parts werden ersetzt",
+    );
+    check(JSON.stringify(binaryMessages).includes("image/png"), "Original-Messages bleiben unangetastet");
+
+    // /media-Modal
+    const mediaEntries = [
+      { id: 1, kind: "image" as const, name: "a.png", path: "C:/a.png", size: 1234 },
+      { id: 2, kind: "audio" as const, name: "b.mp3", path: "C:/b.mp3", size: 4321, durationSeconds: 3.2 },
+    ];
+    const mediaState = createMediaViewState();
+    const mediaText = stripAnsi(
+      renderMediaBox({
+        entries: mediaEntries,
+        settings: { outputDir: "C:/out", imageProvider: "google", ttsVoice: "alloy" },
+        state: mediaState,
+        width: 120,
+        height: 34,
+      }).join("\n"),
+    );
+    check(
+      mediaText.includes("MEDIEN") && mediaText.includes("a.png") && mediaText.includes("IMG") && mediaText.includes("AUD"),
+      "Media-Modal listet Einträge",
+    );
+    check(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(mediaText), "Media-Modal bleibt emoji-frei");
+    check(
+      handleMediaKey(mediaState, { name: "down" } as Key, mediaEntries).type === "none" && mediaState.index === 1,
+      "↓ wählt den nächsten Eintrag",
+    );
+    check(handleMediaKey(mediaState, { name: "char", text: "o" } as Key, mediaEntries).type === "open", "O öffnet den Eintrag");
+    check(
+      handleMediaKey(mediaState, { name: "char", text: "s" } as Key, mediaEntries).type === "none" &&
+        mediaState.section === "settings",
+      "S öffnet die Einstellungen",
+    );
+    check(handleMediaKey(mediaState, { name: "right" } as Key, mediaEntries).type === "cycle", "→ ändert eine Einstellung");
+    check(
+      handleMediaKey(mediaState, { name: "escape" } as Key, mediaEntries).type === "none" &&
+        mediaState.section === "list",
+      "Esc geht zurück zur Liste",
+    );
+
+    // Medien-Pill ohne Token-Suffix
+    const pillScreen = new Screen(fakeTerm(100, 24), new SessionStats({ provider: "ollama", model: "x" }), {
+      title: "Media",
+    });
+    pillScreen.setContextPills([{ id: 7, label: "IMG: a.png", tokens: 0, meta: "" }]);
+    const pillRow = pillScreen
+      .compose()
+      .map(stripAnsi)
+      .find((row) => row.includes("IMG: a.png"));
+    check(Boolean(pillRow) && !pillRow!.includes("tok"), "Medien-Pill zeigt kein Token-Suffix");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

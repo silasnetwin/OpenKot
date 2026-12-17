@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Slash-Router /mcp absichern, MCP-Selbstkonfiguration und Zero-Emoji-Policy härten
+- Multimodale Fähigkeiten (Bild, Audio, Video) für Input und Output umsetzen
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -25,6 +25,11 @@
 - callMcpTool-Tool für frisch verbundene MCP-Tools im selben Turn; System-Prompt erklärt MCP-Subsystem und Config-Pfade
 - MCP-Hub: [B] Blender-1-Klick mit uvx-PATH/Windows-Fallback und klarer Fehlermeldung
 - Zero-Emoji-Policy im System-Prompt und in der Default-SOUL verankert
+- Medien-Anhänge per Drag & Drop, Paste, @datei, /attach und Clipboard (Alt+V) inkl. entfernbarer Pills
+- Routing: native image/file-Parts für fähige Modelle, sonst Media-Provider oder ffmpeg-Keyframes + Audiospur
+- generateImage/generateAudio/generateVideo als Agent-Tools und /image, /audio, /video mit Vorschau-Karten
+- /media-Modal mit Bibliothek, Öffnen/Abspielen und Provider-Einstellungen; Sidebar-Zeile Media
+- Binärdaten bleiben auf der Platte: stripBinaryContent beim Persistieren und nach jedem Turn
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
@@ -34,15 +39,19 @@
 - Steering nutzt experimental_createSteering aus dem AI SDK statt Abort+Neustart – die Zwischenanweisung kommt am Step-Ende an
 - Sub-Agent-Toolsets werden pro Rolle gefiltert: research strikt read-only, reviewer ohne Schreiben, mcp/blender mit MCP-Tools
 - configureServer nutzt load()+connect(name) statt reload(), damit bestehende MCP-Verbindungen im laufenden Turn nicht gekappt werden
+- Generierung über die AI-SDK-APIs generateImage/generateSpeech/experimental_generateVideo; lokale Fallbacks via Automatic1111 und System-TTS
+- Medien-Pfade werden schon beim Einfügen erkannt und aus dem Text entfernt – nur existierende Dateien zählen
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
 - Optional: MCP-Ressourcen/Prompts (listResources, getPrompt) im Hub anzeigen
 - Optional: Sub-Agent-Ergebnisse aufklappbar im Chat anzeigen (Tool-Detail-Cards)
 - Optional: MCP-Tool-Annotationen (readOnlyHint) im Hub anzeigen
+- Optional: echte Wellenform aus Audiodaten und ComfyUI-Workflow-Support
 
 ## Relevante Dateien
 - src/agent/contextFile.ts, src/agent/contextSync.ts, src/agent/system.ts, src/agent/tools.ts, src/tui/chat.ts, src/tui/contextView.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/mcp/presets.ts, src/tui/mcpView.ts, src/tui/chat.ts, src/agent/engine.ts, test/features.test.ts
 - src/agent/subAgent.ts, src/agent/tools.ts, src/agent/engine.ts, src/tui/queueBar.ts, src/tui/queueView.ts, src/tui/chat.ts, src/tui/screen.ts, src/tui/sidebar.ts, src/tui/term.ts, test/agent.test.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/agent/tools.ts, src/agent/system.ts, src/agent/context.ts, src/tui/chat.ts, src/tui/mcpView.ts, src/tui/slash.ts
+- src/media/types.ts, detect.ts, clipboard.ts, preview.ts, ffmpeg.ts, capabilities.ts, analyze.ts, generate.ts, src/tui/mediaView.ts, src/tui/chat.ts, src/tui/screen.ts

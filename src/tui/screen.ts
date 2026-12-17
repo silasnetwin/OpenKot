@@ -31,17 +31,27 @@ interface VisualLine {
 
 /** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
 export interface ScreenPill {
-  action: "copy-answer" | "regen-answer" | "copy-code" | "user-menu" | "close-btw";
-  /** Turn-ID, Codeblock-ID oder User-Nachrichten-ID. */
+  action:
+    | "copy-answer"
+    | "regen-answer"
+    | "copy-code"
+    | "user-menu"
+    | "close-btw"
+    | "open-media"
+    | "play-media"
+    | "open-folder";
+  /** Turn-ID, Codeblock-ID, User-Nachrichten-ID oder Medien-ID. */
   ref: number;
   label: string;
 }
 
-/** Angehängter Kontext über der Eingabe: [× @datei · 1.2k tok]. */
+/** Angehängter Kontext über der Eingabe: [× @datei · 1.2k tok] oder [× IMG: a.png]. */
 export interface InputPill {
   id: number;
   label: string;
   tokens: number;
+  /** Ersetzt „· n tok“ – z. B. leer für Medien-Anhänge. */
+  meta?: string;
 }
 
 /** Eine Seite eines /race-Vergleichs. */
@@ -670,12 +680,12 @@ export class Screen {
       hits = [];
     };
     for (const pill of this.contextPills) {
-      const tokens = formatTokens(pill.tokens);
-      const plain = `[× ${pill.label} · ${tokens} tok]`;
+      const suffix = pill.meta !== undefined ? (pill.meta ? ` ${pill.meta}` : "") : ` · ${formatTokens(pill.tokens)} tok`;
+      const plain = `[× ${pill.label}${suffix}]`;
       const pillWidth = visibleWidth(plain);
       if (line && visibleWidth(line) + 1 + pillWidth > width) flush();
       const start = line ? visibleWidth(line) + 1 : 0;
-      const styled = `[${brand.amber("×")} ${brand.white(pill.label)} ${chalk.gray(`· ${tokens} tok`)}]`;
+      const styled = `[${brand.amber("×")} ${brand.white(pill.label)}${chalk.gray(suffix)}]`;
       line += `${line ? " " : ""}${styled}`;
       hits.push({ start, end: start + pillWidth, id: pill.id });
     }

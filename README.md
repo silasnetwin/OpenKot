@@ -36,6 +36,7 @@
 - **Prompt-Queue** – während der Agent streamt, bleibt die Eingabe offen: `Enter` reiht die Nachricht in die Tab-eigene Warteschlange, `Alt+Enter` (oder `/steer <text>`) injiziert sie per nativem Steering am nächsten Step-Ende als Zwischenanweisung. Die Queue-Leiste über der Eingabe zeigt alle Einträge (`Alt+↑/↓` sortieren, `Alt+X` löschen, `Alt+E` zurück in den Editor), `/queue` öffnet die Verwaltung (`clear`, `pause`, `resume`), und nach dem Turn läuft Element 1 automatisch weiter. `Esc` bricht den Lauf ab, die Queue bleibt erhalten.
 - **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
 - **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
+- **Multimodal (Input & Output)** – Bilder (`png/jpg/webp/gif`), Audio (`mp3/wav/m4a/ogg/flac`) und Videos (`mp4/mov/webm/mkv/avi`) landen per Drag & Drop, Paste, `@datei`, `/attach` oder Clipboard (`Win+Shift+S` → `Alt+V`) als entfernbare Pills an der Nachricht. Native Modelle (Gemini, GPT-4o, Claude, Ollama-Vision) bekommen echte `image`/`file`-Parts; text-only Modelle nutzen automatisch den Media-Provider oder ffmpeg-Keyframes + Audiospur. Umgekehrt erzeugen `generateImage`, `generateAudio` und `generateVideo` (bzw. `/image`, `/audio`, `/video`) echte Dateien mit ANSI-Vorschau, Wellenform, Thumbnail und `[Öffnen]/[Abspielen]`-Pills. `/media` verwaltet die Bibliothek und die Backend-Einstellungen.
 - **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.config/openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
 - **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
@@ -120,6 +121,11 @@ ok check        # oder direkt: Änderungen prüfen
 | `/queue [clear\|pause\|resume]` | Prompt-Queue ansehen, bearbeiten, sortieren, leeren oder pausieren |
 | `/steer <text>` | Zwischenanweisung per nativem Steering am nächsten Step-Ende einschieben (auch `Alt+Enter`) |
 | `/subagent <rolle> <aufgabe>` | Manuellen Sub-Agent starten (`research`, `coder`, `reviewer`, `blender`, `mcp`, `general`) |
+| `/attach <pfad>` | Bild/Audio/Video an die nächste Nachricht anhängen (auch Drag & Drop, Paste, `@datei`) |
+| `/image <prompt>` | Bild direkt erzeugen und im Chat anzeigen |
+| `/audio <text>` / `/speak <text>` | Sprache/Audio erzeugen und abspielbar anzeigen |
+| `/video <prompt>` | Kurzen Videoclip erzeugen |
+| `/media` | Medien-Bibliothek und Backend-Einstellungen (Bild/TTS/Video, Stimme, Ausgabeordner) |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
@@ -180,6 +186,9 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
 | `configureMcpServer` | Trägt einen MCP-Server (`name`, `command`, `args`, `env?`, `autoApprove?`) in `mcp.json` ein und verbindet ihn sofort. |
 | `callMcpTool` | Ruft ein MCP-Tool zur Laufzeit auf – auch eines, das gerade erst verbunden wurde. |
+| `generateImage` | Erzeugt ein Bild aus Text (optional Referenzbild) und speichert es unter `./generated/`. |
+| `generateAudio` | Erzeugt Sprache/Audio aus Text (Cloud-TTS oder System-TTS) und speichert sie lokal. |
+| `generateVideo` | Erzeugt einen kurzen Clip aus Text (optional Startbild) und speichert ihn lokal. |
 | `spawnSubAgent` | Startet isolierte Sub-Agents (`role`, `task`, optional `model`) – parallel bei mehreren Calls, Rückgabe nur Endergebnis + geänderte Dateien. |
 
 ## Provider
@@ -215,6 +224,43 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENCODE_API_KEY` | API-Keys |
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
+
+## Multimodale Medien (Input & Output)
+
+Medien werden **nie als Binärdaten im Zustand** gehalten: Anhänge und Generierungen liegen als Datei auf der Platte, die Session speichert nur Pfad-Platzhalter (`stripBinaryContent`). Die TUI zeigt Vorschauen lazy an.
+
+**Input** – unterstützte Endungen:
+
+| Art | Formate |
+| --- | --- |
+| Bild | `png`, `jpg`, `jpeg`, `webp`, `gif` |
+| Audio | `mp3`, `wav`, `m4a`, `ogg`, `flac`, `webm` |
+| Video | `mp4`, `mov`, `webm`, `mkv`, `avi` |
+
+Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` oder Clipboard-Bild (`Alt+V`, auf Windows als temporäres PNG in `~/.config/openkot/tmp/`). Jede Datei erscheint als Pill `[× IMG: screenshot.png]` über der Eingabe und als Chat-Karte mit ANSI-Halfblock-Vorschau (`▀` mit TrueColor), Metadaten und `[Öffnen]`.
+
+**Routing**: Kann das aktive Modell das Medium nativ lesen (Gemini, GPT-4o/4.1/5, Claude, Ollama-Vision wie `llava`/`qwen2.5vl`/`gemma3`), geht es als `image`-/`file`-Part direkt mit. Sonst wird automatisch ein konfigurierter Media-Provider beschrieben (`media.imageProvider` etc.) oder – bei Video – per ffmpeg in Keyframes + Audiospur zerlegt und einzeln analysiert. Ohne Backend bleibt ein klarer Hinweis statt eines stillen Fehlers.
+
+**Output** – `generateImage`, `generateAudio`, `generateVideo` (auch als `/image`, `/audio`, `/video`):
+
+- **Bild**: Google `imagen-3.0-generate-002`, OpenAI `gpt-image-1` (inkl. Image-to-Image) oder lokales Automatic1111 (`127.0.0.1:7860`; ComfyUI wird erkannt und sauber erklärt). MCP-Tools (z. B. Blender-Render) bleiben als Backend daneben nutzbar.
+- **Audio/TTS**: OpenAI `tts-1` (Stimmen `alloy`, `ash`, `nova`, `onyx`, …), Google Speech oder lokales System-TTS (Windows `System.Speech`, `say`, `espeak`).
+- **Video**: Google Veo (`veo-2.0-generate-001`) über das AI SDK mit Polling; Startbild für Image-to-Video möglich.
+- Zielordner: `media.outputDir` → sonst `./generated/` im Projekt → sonst `~/.config/openkot/media/`.
+
+```json
+{
+  "media": {
+    "imageProvider": "google",
+    "ttsProvider": "openai",
+    "ttsVoice": "nova",
+    "videoProvider": "google",
+    "outputDir": "./generated"
+  }
+}
+```
+
+`/media` zeigt die letzten Dateien (`[O]` öffnen, `[P]` abspielen, `[D]` aus der Liste) und die Settings (`[S]`, dann `←/→` zum Durchschalten). Unter `DIENSTE` steht `Media` mit den aktiven Backends, ffmpeg und Clipboard-Status.
 
 ## MCP-Server (Model Context Protocol)
 
@@ -264,6 +310,7 @@ src/
     diff.ts           # farbiger Unified-Diff
   commands/           # check, commit, clean, was-macht, config, setup, install-icon
   mcp/                # MCPManager, mcp.json-Config (stdio/http/sse), Presets
+  media/              # Medien-Erkennung, Clipboard, ffmpeg, Vorschau, Analyse & Generierung
   tui/                # Vollbild-TUI, Screen/Renderer, Sidebar, Stats, Undo-Journal
   lib/                # git-Helfer, Prompts, UI/Brand, Banner (FIGlet)
 assets/               # icon.png, icon.ico, banner.png

@@ -387,7 +387,7 @@ export function renderModelHub(state: HubState, width: number, config: CkConfig)
   }
   bottom.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
   bottom.push(
-    padAnsi(` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · Esc schließt")}`, inner),
+    padAnsi(` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · M Media · Esc schließt")}`, inner),
   );
 
   // Scroll-Fenster: bei bekannter Terminalhöhe nur den Ausschnitt um die

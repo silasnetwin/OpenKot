@@ -265,7 +265,7 @@ export function renderConnectModal(state: ConnectState, width: number): string[]
         chalk.gray(
           state.testing
             ? " Teste Verbindung …"
-            : " Enter weiter/verbindet · ↑↓ Feld · Tab · Esc zurück · Ctrl+C schließt",
+            : " Enter weiter/verbindet · ↑↓ Feld · Tab · Esc zurück · Ctrl+C schließt · Media: /media",
         ),
         inner,
       ),

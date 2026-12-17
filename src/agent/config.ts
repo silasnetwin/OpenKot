@@ -14,6 +14,19 @@ export interface ProviderSettings {
   baseURL?: string;
 }
 
+/** Optionale Media-Backends – z. B. lokal mit Ollama coden, aber Gemini für /image nutzen. */
+export interface MediaSettings {
+  imageProvider?: ProviderName;
+  imageModel?: string;
+  ttsProvider?: ProviderName;
+  ttsModel?: string;
+  ttsVoice?: string;
+  videoProvider?: ProviderName;
+  videoModel?: string;
+  /** Zielordner für generierte Medien (Default: ./generated bzw. ~/.config/openkot/media). */
+  outputDir?: string;
+}
+
 export interface CkConfig {
   /** Aktiver Provider. */
   provider: ProviderName;
@@ -21,6 +34,8 @@ export interface CkConfig {
   model: string;
   /** Einstellungen pro Provider (Keys, Ollama-URL …). */
   providers: Partial<Record<ProviderName, ProviderSettings>>;
+  /** Optionale Media-Backends für Bild/Audio/Video. */
+  media?: MediaSettings;
 }
 
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
@@ -113,6 +128,7 @@ function readStoredConfig(): CkConfig | null {
       provider: isProvider(parsed.provider) ? parsed.provider : "ollama",
       model: typeof parsed.model === "string" ? parsed.model : "",
       providers: parsed.providers ?? {},
+      media: parsed.media && typeof parsed.media === "object" ? parsed.media : undefined,
     };
   } catch {
     return null;
@@ -172,6 +188,7 @@ export function loadConfig(): CkConfig {
     provider,
     model: model || DEFAULT_MODELS[provider],
     providers: stored?.providers ?? {},
+    media: stored?.media,
   };
 }
 
