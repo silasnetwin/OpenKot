@@ -45,6 +45,18 @@
 
 ## Installation
 
+### Schnellinstallation (Windows PowerShell)
+
+Ein Befehl – holt openKot, baut es und macht `ok` global verfügbar:
+
+```powershell
+irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex
+```
+
+Derselbe Befehl ist gleichzeitig das **Update**: Existiert die Installation unter `~\.openkot\app` schon, wird sie per `git pull --ff-only` aktualisiert, neu gebaut und neu verlinkt.
+
+Oder manuell aus dem Quellcode:
+
 ```sh
 # aus dem Quellcode
 npm install
