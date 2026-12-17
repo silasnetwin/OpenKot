@@ -37,20 +37,13 @@ function highlightCode(code: string, language: string): string {
   }
 }
 
+// Minimale Geometrie statt Emojis: ruhig, nativ, ohne KI-Look.
 const TOOL_ICONS: Record<string, string> = {
-  readFile: "📖",
-  writeFile: "✏️",
-  searchCode: "🔍",
-  gitInfo: "🌿",
-  runCommand: "⚡",
-};
-
-const TOOL_LABELS: Record<string, string> = {
-  readFile: "Lese",
-  writeFile: "Schreibe",
-  searchCode: "Suche nach",
-  gitInfo: "Git",
-  runCommand: "Führe aus",
+  readFile: "▸",
+  writeFile: "◆",
+  searchCode: "•",
+  gitInfo: "│",
+  runCommand: "▸",
 };
 
 export function summarizeToolInput(name: string, input: unknown): string {
@@ -71,9 +64,32 @@ export function summarizeToolInput(name: string, input: unknown): string {
   }
 }
 
-/** Streaming-Renderer: Prosa live, Codeblöcke am Blockende mit Highlighting, Tools als Fortschrittszeile. */
-export function createStreamRenderer(): Renderer {
-  const spinner = process.stdout.isTTY ? startSpinner("Kumpel denkt nach…") : null;
+export interface StreamRendererOptions {
+  /** Senke für die Ausgabe – default: stdout. */
+  sink?: (chunk: string) => void;
+  /** Spinner anzeigen – default: an, außer es gibt eine eigene Senke (TUI). */
+  spinner?: boolean;
+  /** Einrückung für Prosa-Zeilen (TUI: 2). */
+  indent?: number;
+}
+
+interface PendingTool {
+  name: string;
+  input: unknown;
+  startedAt: number;
+}
+
+/**
+ * Streaming-Renderer: Prosa live, Codeblöcke am Blockende mit Highlighting.
+ * Tool-Aufrufe werden erst beim Abschluss als kompakte Status-Pill gedruckt –
+ * inklusive Laufzeit, damit die Zeile eine echte Information trägt.
+ */
+export function createStreamRenderer(options: StreamRendererOptions = {}): Renderer {
+  const sink = options.sink ?? ((chunk: string) => process.stdout.write(chunk));
+  const spinner = (options.spinner ?? !options.sink) && process.stdout.isTTY ? startSpinner("openKot denkt nach…") : null;
+  const indent = " ".repeat(options.indent ?? 0);
+  const pendingTools: PendingTool[] = [];
+
   let spinnerStopped = false;
   const stopSpinner = () => {
     if (spinner && !spinnerStopped) {
@@ -92,7 +108,7 @@ export function createStreamRenderer(): Renderer {
   const write = (text: string) => {
     stopSpinner();
     wrote = true;
-    process.stdout.write(text);
+    sink(text);
     if (text) lastChar = text[text.length - 1];
   };
 
@@ -105,7 +121,7 @@ export function createStreamRenderer(): Renderer {
     if (code.trim()) {
       const rendered = highlightCode(code, codeLang)
         .split("\n")
-        .map((line) => `  ${line}`)
+        .map((line) => `${indent}${brand.warmGray("┃")} ${line}`)
         .join("\n");
       write(`${rendered}\n`);
     }
@@ -127,7 +143,7 @@ export function createStreamRenderer(): Renderer {
       codeLines = [];
       return;
     }
-    write(`${styleLine(line)}\n`);
+    write(`${indent}${styleLine(line)}\n`);
   };
 
   const drain = () => {
@@ -148,6 +164,16 @@ export function createStreamRenderer(): Renderer {
     }
   };
 
+  const toolPill = (name: string, input: unknown, ok: boolean, ms: number | null): string => {
+    const icon = ok ? TOOL_ICONS[name] ?? "▸" : "✗";
+    const summary = summarizeToolInput(name, input);
+    const head = `${ok ? brand.amber(icon) : chalk.red(icon)} ${bold(name)}`;
+    const parts = [head];
+    if (summary) parts.push(brand.sand(summary));
+    if (ms !== null) parts.push(chalk.gray(`${ms} ms`));
+    return `${indent}${parts.join(chalk.gray(" · "))}`;
+  };
+
   return {
     handle(event) {
       switch (event.type) {
@@ -155,21 +181,24 @@ export function createStreamRenderer(): Renderer {
           buffer += event.text;
           drain();
           break;
-        case "tool-start": {
+        case "tool-start":
           endBlock();
           ensureNewline();
-          const icon = TOOL_ICONS[event.name] ?? "⏺";
-          const label = TOOL_LABELS[event.name] ?? event.name;
-          const summary = summarizeToolInput(event.name, event.input);
-          write(`${brand.violet(icon)} ${bold(label)}${summary ? ` ${hint(summary)}` : ""}\n`);
+          pendingTools.push({ name: event.name, input: event.input, startedAt: Date.now() });
+          break;
+        case "tool-end": {
+          const index = pendingTools.findIndex((pending) => pending.name === event.name);
+          const pending = index >= 0 ? pendingTools.splice(index, 1)[0] : undefined;
+          const ms = pending ? Date.now() - pending.startedAt : null;
+          write(`${toolPill(event.name, pending?.input, event.ok, ms)}\n`);
           break;
         }
-        case "tool-end":
-          break;
         case "error":
           endBlock();
           ensureNewline();
-          write(`${fail(`  ! ${event.message}`)}\n`);
+          write(`${indent}${fail(`! ${event.message}`)}\n`);
+          break;
+        default:
           break;
       }
     },

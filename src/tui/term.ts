@@ -1,0 +1,350 @@
+import { StringDecoder } from "node:string_decoder";
+
+export type KeyName =
+  | "char"
+  | "paste"
+  | "mouse"
+  | "alt"
+  | "enter"
+  | "newline"
+  | "escape"
+  | "tab"
+  | "backspace"
+  | "delete"
+  | "left"
+  | "right"
+  | "up"
+  | "down"
+  | "home"
+  | "end"
+  | "page-up"
+  | "page-down"
+  | "ctrl-a"
+  | "ctrl-b"
+  | "ctrl-d"
+  | "ctrl-e"
+  | "ctrl-f"
+  | "ctrl-g"
+  | "ctrl-h"
+  | "ctrl-k"
+  | "ctrl-l"
+  | "ctrl-n"
+  | "ctrl-p"
+  | "ctrl-r"
+  | "ctrl-t"
+  | "ctrl-u"
+  | "ctrl-v"
+  | "ctrl-w"
+  | "ctrl-x"
+  | "ctrl-y"
+  | "ctrl-z"
+  | "ctrl-c"
+  | "ctrl-tab"
+  | "ctrl-left"
+  | "ctrl-right"
+  | "ctrl-backspace"
+  | "ctrl-delete"
+  | "ctrl-page-up"
+  | "ctrl-page-down";
+
+export interface MouseInfo {
+  /** Roher Button-Code (0 = links, 64/65 = Wheel). */
+  button: number;
+  /** 1-basierte Spalte/Zeile wie vom Terminal gemeldet. */
+  x: number;
+  y: number;
+  release: boolean;
+}
+
+export interface Key {
+  name: KeyName;
+  /** Bei "char": das Zeichen (Graphem-Cluster). Bei "paste": der eingefügte Text. Bei "alt": das Zeichen nach ESC. */
+  text?: string;
+  mouse?: MouseInfo;
+}
+
+const CTRL_NAMES: Record<string, KeyName> = {
+  "\x01": "ctrl-a",
+  "\x02": "ctrl-b",
+  "\x03": "ctrl-c",
+  "\x04": "ctrl-d",
+  "\x05": "ctrl-e",
+  "\x06": "ctrl-f",
+  "\x07": "ctrl-g",
+  "\x08": "ctrl-backspace",
+  "\x0b": "ctrl-k",
+  "\x0c": "ctrl-l",
+  "\x0e": "ctrl-n",
+  "\x10": "ctrl-p",
+  "\x12": "ctrl-r",
+  "\x14": "ctrl-t",
+  "\x15": "ctrl-u",
+  "\x16": "ctrl-v",
+  "\x17": "ctrl-w",
+  "\x18": "ctrl-x",
+  "\x19": "ctrl-y",
+  "\x1a": "ctrl-z",
+};
+
+const CSI_KEYS: Record<string, KeyName> = {
+  A: "up",
+  B: "down",
+  C: "right",
+  D: "left",
+  H: "home",
+  F: "end",
+  "1~": "home",
+  "7~": "home",
+  "4~": "end",
+  "8~": "end",
+  "3~": "delete",
+  "5~": "page-up",
+  "6~": "page-down",
+  // Modifier-Varianten (Ctrl+Pfeil, Ctrl+Entf, Ctrl+Tab, Ctrl+PageUp/Down).
+  "1;5C": "ctrl-right",
+  "1;5D": "ctrl-left",
+  "3;5~": "ctrl-delete",
+  "5;5~": "ctrl-page-up",
+  "6;5~": "ctrl-page-down",
+  "9;5u": "ctrl-tab",
+  "27;5;9~": "ctrl-tab",
+};
+
+const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
+
+/**
+ * Rohes Terminal: Alternate Screen, Raw Mode, Tastatur-Parsing.
+ * Liefert Keys als AsyncIterator – Escape-Sequenzen werden aus chunks zusammengesetzt.
+ */
+export class Terminal {
+  private decoder = new StringDecoder("utf8");
+  private buffer = "";
+  private queue: Key[] = [];
+  private waiters: Array<(key: Key | null) => void> = [];
+  private escapeTimer: NodeJS.Timeout | null = null;
+  private entered = false;
+  private closed = false;
+  private readonly resizeHandlers = new Set<() => void>();
+  private lastSize = { columns: 80, rows: 24 };
+
+  constructor() {
+    process.stdin.on("data", this.onData);
+    process.stdout.on("resize", this.onResize);
+  }
+
+  private onResize = (): void => {
+    for (const handler of this.resizeHandlers) handler();
+  };
+
+  private onData = (chunk: Buffer): void => {
+    // Während clack-Prompts (suspend) gehört die Tastatur dem Prompt, nicht uns.
+    if (this.closed || !this.entered) return;
+    if (this.escapeTimer) {
+      clearTimeout(this.escapeTimer);
+      this.escapeTimer = null;
+    }
+    this.buffer += this.decoder.write(chunk);
+
+    let key: Key | null;
+    while ((key = this.parseOne())) this.emit(key);
+
+    // Ein einzelnes ESC könnte ein einsamer Escape-Druck sein – kurz warten, ob noch was kommt.
+    if (this.buffer === "\x1b") {
+      this.escapeTimer = setTimeout(() => {
+        this.escapeTimer = null;
+        if (this.buffer === "\x1b") {
+          this.buffer = "";
+          this.emit({ name: "escape" });
+        }
+      }, 60);
+    }
+  };
+
+  private take(count: number): string {
+    const value = this.buffer.slice(0, count);
+    this.buffer = this.buffer.slice(count);
+    return value;
+  }
+
+  /** Entnimmt genau einen Key vom Anfang des Buffers – null, wenn mehr Daten nötig sind. */
+  private parseOne(): Key | null {
+    if (!this.buffer) return null;
+
+    if (this.buffer.startsWith(PASTE_START)) {
+      const end = this.buffer.indexOf(PASTE_END);
+      if (end < 0) return null; // warten, bis die Einfügung komplett ist
+      const text = this.buffer.slice(PASTE_START.length, end);
+      this.buffer = this.buffer.slice(end + PASTE_END.length);
+      return { name: "paste", text };
+    }
+
+    // SGR-Maus (1006): \x1b[<button;x;yM/m – erst parsen, wenn sie komplett ist.
+    if (this.buffer.startsWith("\x1b[<")) {
+      const mouse = MOUSE_PATTERN.exec(this.buffer);
+      if (!mouse) return null;
+      this.take(mouse[0].length);
+      return {
+        name: "mouse",
+        mouse: {
+          button: Number(mouse[1]),
+          x: Number(mouse[2]),
+          y: Number(mouse[3]),
+          release: mouse[4] === "m",
+        },
+      };
+    }
+
+    if (this.buffer[0] === "\x1b") {
+      if (this.buffer.length === 1) return null; // entscheidet der Escape-Timer
+      if (this.buffer[1] === "[") {
+        const match = /^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(this.buffer);
+        if (!match) {
+          // Unbekannte/abgeschnittene Sequenz: bei Überlänge verwerfen, sonst warten.
+          if (this.buffer.length > 12) {
+            this.take(2);
+            return { name: "escape" };
+          }
+          return null;
+        }
+        this.take(match[0].length);
+        const name = CSI_KEYS[`${match[1]}${match[2]}`];
+        // Unbekannte Sequenz still ignorieren, aber den Rest des Buffers weiter parsen.
+        return name ? { name } : this.parseOne();
+      }
+      if (this.buffer[1] === "O") {
+        if (this.buffer.length < 3) return null;
+        const code = this.buffer[2];
+        this.take(3);
+        const name = CSI_KEYS[code];
+        return name ? { name } : null;
+      }
+      // Alt+Zeichen (Alt+1 … Alt+9 wechselt Tabs): Zeichen mitliefern.
+      const first = segmenter.segment(this.buffer.slice(1))[Symbol.iterator]().next().value as
+        | { segment: string }
+        | undefined;
+      if (!first) return null;
+      this.take(1 + first.segment.length);
+      return { name: "alt", text: first.segment };
+    }
+
+    const char = this.buffer[0];
+    if (char === "\r") {
+      this.take(1);
+      return { name: "enter" };
+    }
+    if (char === "\n") {
+      // Ctrl+J – neue Zeile in der mehrzeiligen Eingabe.
+      this.take(1);
+      return { name: "newline" };
+    }
+    if (char === "\t") {
+      this.take(1);
+      return { name: "tab" };
+    }
+    if (char === "\x7f") {
+      this.take(1);
+      return { name: "backspace" };
+    }
+    const ctrl = CTRL_NAMES[char];
+    if (ctrl) {
+      this.take(1);
+      return { name: ctrl };
+    }
+
+    // Ein ganzes Graphem-Cluster (Umlaut, Emoji …) einsammeln.
+    const first = segmenter.segment(this.buffer)[Symbol.iterator]().next().value as
+      | { segment: string }
+      | undefined;
+    if (!first) return null;
+    this.take(first.segment.length);
+    return { name: "char", text: first.segment };
+  }
+
+  private emit(key: Key): void {
+    const waiter = this.waiters.shift();
+    if (waiter) waiter(key);
+    else this.queue.push(key);
+  }
+
+  enter(): void {
+    if (this.entered) return;
+    this.closed = false;
+    this.resume();
+  }
+
+  /** Alt-Screen + Raw Mode verlassen, ohne den Key-Stream zu beenden (für clack-Prompts). */
+  suspend(): void {
+    if (!this.entered) return;
+    this.entered = false;
+    process.stdout.write("\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l");
+    if (process.stdin.isTTY) process.stdin.setRawMode(false);
+  }
+
+  /** Nach suspend() wieder in die Vollbild-TUI zurückkehren. */
+  resume(): void {
+    if (this.entered || this.closed) return;
+    this.entered = true;
+    process.stdout.write("\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h\x1b[?1000h\x1b[?1006h");
+    if (process.stdin.isTTY) {
+      process.stdin.setRawMode(true);
+      process.stdin.resume();
+    }
+    this.lastSize = this.size();
+  }
+
+  leave(): void {
+    this.suspend();
+    if (this.closed) return;
+    this.closed = true;
+    if (this.escapeTimer) {
+      clearTimeout(this.escapeTimer);
+      this.escapeTimer = null;
+    }
+    for (const waiter of this.waiters.splice(0)) waiter(null);
+  }
+
+  dispose(): void {
+    this.leave();
+    process.stdin.off("data", this.onData);
+    process.stdout.off("resize", this.onResize);
+  }
+
+  size(): { columns: number; rows: number } {
+    const columns = process.stdout.columns && process.stdout.columns > 0 ? process.stdout.columns : 80;
+    const rows = process.stdout.rows && process.stdout.rows > 0 ? process.stdout.rows : 24;
+    return { columns, rows };
+  }
+
+  /** Hat sich die Größe seit dem letzten Aufruf geändert? */
+  takeResized(): boolean {
+    const size = this.size();
+    const changed = size.columns !== this.lastSize.columns || size.rows !== this.lastSize.rows;
+    this.lastSize = size;
+    return changed;
+  }
+
+  onResizeEvent(handler: () => void): () => void {
+    this.resizeHandlers.add(handler);
+    return () => this.resizeHandlers.delete(handler);
+  }
+
+  nextKey(): Promise<Key | null> {
+    const queued = this.queue.shift();
+    if (queued) return Promise.resolve(queued);
+    if (this.closed) return Promise.resolve(null);
+    return new Promise((resolve) => this.waiters.push(resolve));
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<Key> {
+    return {
+      next: async (): Promise<IteratorResult<Key>> => {
+        const key = await this.nextKey();
+        return key ? { done: false, value: key } : { done: true, value: undefined as never };
+      },
+    };
+  }
+}

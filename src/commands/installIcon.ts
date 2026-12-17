@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { confirm, isCancel, log, note, select } from "@clack/prompts";
 import type { Command } from "commander";
 import { configDir } from "../agent/config.js";
-import { accent, bold, hint, kumpel } from "../lib/ui.js";
+import { accent, bold, hint, kot } from "../lib/ui.js";
 
 const ASSET_DIR = fileURLToPath(new URL("../../assets/", import.meta.url));
 
@@ -170,7 +170,7 @@ async function linkWindowsTerminal(iconFile: string, yes: boolean): Promise<void
   let index = 0;
   if (!yes) {
     const picked = await select({
-      message: "Welches Profil bekommt das ck-Icon?",
+      message: "Welches Profil bekommt das ok-Icon?",
       options: profiles.map((profile, i) => ({
         value: String(i),
         label: profile.name ?? profile.guid ?? `Profil ${i + 1}`,
@@ -183,7 +183,7 @@ async function linkWindowsTerminal(iconFile: string, yes: boolean): Promise<void
   const profile = profiles[index];
   profile.icon = iconPath(iconFile);
 
-  const backupPath = `${settingsPath}.ck-backup-${Date.now()}`;
+  const backupPath = `${settingsPath}.ok-backup-${Date.now()}`;
   copyFileSync(settingsPath, backupPath);
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 4)}\n`, "utf8");
 
@@ -213,7 +213,7 @@ export async function runInstallIcon(options: { yes?: boolean } = {}): Promise<n
     return 1;
   }
 
-  console.log(kumpel("Icon installiert:"));
+  console.log(kot("Icon installiert:"));
   for (const file of copied) console.log(`  ${accent("✓")} ${file}`);
 
   if (process.platform === "win32") {
@@ -229,7 +229,7 @@ export async function runInstallIcon(options: { yes?: boolean } = {}): Promise<n
 export function registerInstallIconCommand(program: Command): void {
   program
     .command("install-icon")
-    .description("Kopiert das ck-Icon nach ~/.config/openkumpel und verknüpft es optional mit Windows Terminal")
+    .description("Kopiert das ok-Icon nach ~/.config/openkot und verknüpft es optional mit Windows Terminal")
     .option("-y, --yes", "ohne Rückfragen ins erste Windows-Terminal-Profil eintragen", false)
     .action(async (options: { yes: boolean }) => {
       process.exitCode = await runInstallIcon({ yes: options.yes });

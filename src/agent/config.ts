@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-export const PROVIDERS = ["ollama", "openai", "anthropic", "google"] as const;
+export const PROVIDERS = ["ollama", "opencode", "openai", "anthropic", "google", "openrouter", "custom"] as const;
 export type ProviderName = (typeof PROVIDERS)[number];
 
 export interface ProviderSettings {
@@ -25,10 +25,19 @@ export interface CkConfig {
 
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
   ollama: "qwen2.5-coder",
+  opencode: "big-pickle",
   openai: "gpt-4o-mini",
   anthropic: "claude-sonnet-4-5",
   google: "gemini-2.5-pro",
+  openrouter: "openai/gpt-4o-mini",
+  custom: "gpt-4o-mini",
 };
+
+/** OpenRouter ist OpenAI-kompatibel – nur mit anderer Base-URL. */
+export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
+/** OpenCode Zen/Console: OpenAI-kompatibles Gateway (Free-Tier + bezahlte Modelle). */
+export const OPENCODE_BASE_URL = "https://opencode.ai/zen/v1";
 
 export const DEFAULT_OLLAMA_URL = "http://localhost:11434";
 
@@ -40,15 +49,24 @@ export class ConfigError extends Error {
   }
 }
 
+/** Aktueller Config-Ordner und die alten Namen, aus denen einmalig migriert wird. */
+const CONFIG_DIR_NAME = "openkot";
+const LEGACY_CONFIG_DIRS = ["openkumpel", "codekumpel"];
+
 export function configDir(): string {
-  const dir = join(homedir(), ".config", "openkumpel");
-  const legacy = join(homedir(), ".config", "codekumpel");
-  // Einmalige Migration des alten Verzeichnisses – ohne Datenverlust.
-  if (!existsSync(dir) && existsSync(legacy)) {
-    try {
-      renameSync(legacy, dir);
-    } catch {
-      // Falls das Rename scheitert, bleibt das alte Verzeichnis einfach liegen.
+  const base = join(homedir(), ".config");
+  const dir = join(base, CONFIG_DIR_NAME);
+  // Einmalige Migration der alten Verzeichnisse – ohne Datenverlust.
+  if (!existsSync(dir)) {
+    for (const legacyName of LEGACY_CONFIG_DIRS) {
+      const legacy = join(base, legacyName);
+      if (!existsSync(legacy)) continue;
+      try {
+        renameSync(legacy, dir);
+        break;
+      } catch {
+        // Falls das Rename scheitert, bleibt das alte Verzeichnis einfach liegen.
+      }
     }
   }
   return dir;
@@ -81,6 +99,7 @@ function detectProvider(): ProviderName {
   if (process.env.OPENAI_API_KEY) return "openai";
   if (process.env.ANTHROPIC_API_KEY) return "anthropic";
   if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GOOGLE_API_KEY) return "google";
+  if (process.env.OPENCODE_API_KEY) return "opencode";
   return "ollama";
 }
 
@@ -92,6 +111,12 @@ export function envApiKey(provider: ProviderName): string | undefined {
       return process.env.ANTHROPIC_API_KEY;
     case "google":
       return process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GOOGLE_API_KEY;
+    case "openrouter":
+      return process.env.OPENROUTER_API_KEY ?? process.env.CK_API_KEY;
+    case "opencode":
+      return process.env.OPENCODE_API_KEY ?? process.env.CK_API_KEY;
+    case "custom":
+      return process.env.CK_API_KEY ?? process.env.OPENAI_API_KEY;
     default:
       return undefined;
   }
@@ -124,8 +149,9 @@ export function loadConfig(): CkConfig {
 }
 
 export function saveConfig(config: CkConfig): void {
-  mkdirSync(configDir(), { recursive: true });
-  writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  // API-Keys liegen hier drin: Ordner 0700, Datei 0600 (auf POSIX; Windows ignoriert die Modi).
+  mkdirSync(configDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
 }
 
 export function apiKeyFor(config: CkConfig, provider: ProviderName): string | undefined {
@@ -136,7 +162,7 @@ function requireApiKey(config: CkConfig, provider: ProviderName, hint: string): 
   const key = apiKeyFor(config, provider);
   if (!key) {
     throw new ConfigError(
-      `Kein API-Key für ${provider}. Setze ${hint} oder führe \`ck config\` aus.`,
+      `Kein API-Key für ${provider}. Setze ${hint} oder führe \`ok config\` aus.`,
     );
   }
   return key;
@@ -151,7 +177,7 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
     case "openai": {
       const apiKey = requireApiKey(config, provider, "OPENAI_API_KEY");
       const baseURL = process.env.CK_BASE_URL ?? config.providers.openai?.baseURL;
-      return createOpenAI({ apiKey, baseURL, name: "ck" }).chat(modelId);
+      return createOpenAI({ apiKey, baseURL, name: "ok" }).chat(modelId);
     }
     case "anthropic": {
       const apiKey = requireApiKey(config, provider, "ANTHROPIC_API_KEY");
@@ -161,12 +187,32 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
       const apiKey = requireApiKey(config, provider, "GOOGLE_GENERATIVE_AI_API_KEY");
       return createGoogle({ apiKey })(modelId);
     }
+    case "openrouter": {
+      const apiKey = requireApiKey(config, provider, "OPENROUTER_API_KEY");
+      const baseURL = process.env.CK_BASE_URL ?? config.providers.openrouter?.baseURL ?? OPENROUTER_BASE_URL;
+      return createOpenAI({ apiKey, baseURL, name: "openrouter" }).chat(modelId);
+    }
+    case "opencode": {
+      const apiKey = requireApiKey(config, provider, "OPENCODE_API_KEY");
+      const baseURL = process.env.CK_BASE_URL ?? config.providers.opencode?.baseURL ?? OPENCODE_BASE_URL;
+      return createOpenAI({ apiKey, baseURL, name: "opencode" }).chat(modelId);
+    }
+    case "custom": {
+      const apiKey = requireApiKey(config, provider, "CK_API_KEY");
+      const baseURL = process.env.CK_BASE_URL ?? config.providers.custom?.baseURL;
+      if (!baseURL) {
+        throw new ConfigError(
+          "Kein Base-URL für den Custom-Endpoint. Setze CK_BASE_URL oder führe `ok config` aus.",
+        );
+      }
+      return createOpenAI({ apiKey, baseURL, name: "custom" }).chat(modelId);
+    }
     case "ollama":
       // Ollama über den OpenAI-kompatiblen Endpoint – kein Extra-Paket nötig.
       return createOpenAI({
         baseURL: `${ollamaBaseURL(config)}/v1`,
         apiKey: "ollama",
-        name: "ck-ollama",
+        name: "ok-ollama",
       }).chat(modelId);
   }
 }

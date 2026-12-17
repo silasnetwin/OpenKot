@@ -8,7 +8,7 @@ import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { listRepoFiles } from "../lib/git.js";
 import { confirmTool } from "../lib/prompt.js";
-import { fail, kumpel } from "../lib/ui.js";
+import { fail, kot } from "../lib/ui.js";
 import { createStreamRenderer } from "../tui/render.js";
 import type { AgentCommandOptions } from "./options.js";
 
@@ -34,7 +34,7 @@ export async function runWasMacht(datei: string | undefined, options: AgentComma
 
   if (!file) {
     if (!process.stdin.isTTY) {
-      console.error(fail("Gib mir eine Datei: ck was-macht <datei>"));
+      console.error(fail("Gib mir eine Datei: ok was-macht <datei>"));
       return 1;
     }
     const picked = await pickRepoFile();
@@ -64,7 +64,7 @@ export async function runWasMacht(datei: string | undefined, options: AgentComma
   };
   const renderer = createStreamRenderer();
 
-  console.log(kumpel(`Kumpel liest ${file}…\n`));
+  console.log(kot(`openKot liest ${file}…\n`));
 
   try {
     await runAgentTurn({
@@ -91,7 +91,7 @@ export function registerWasMachtCommand(program: Command): void {
   program
     .command("was-macht")
     .description("Erklärt dir kurz und verständlich, was eine Datei tut und wovon sie abhängt")
-    .argument("[datei]", "Die Datei, die der Kumpel erklären soll – ohne Angabe: Auswahl aus dem Repo")
+    .argument("[datei]", "Die Datei, die openKot erklären soll – ohne Angabe: Auswahl aus dem Repo")
     .action(async (datei: string | undefined) => {
       process.exitCode = await runWasMacht(datei);
     });

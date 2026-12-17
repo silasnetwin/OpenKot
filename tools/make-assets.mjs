@@ -1,16 +1,15 @@
-// Baut alle openKumpel-Assets neu:
-//   assets/banner.png  – breiter ASCII-Schriftzug "openKumpel"
+// Baut alle openKot-Assets neu:
+//   assets/banner.png  – breiter ASCII-Schriftzug "openKot"
 //   assets/icon.png    – quadratisches "oK"-Monogramm
 //   assets/icon.ico    – Windows-ICO (16, 32, 48, 256 px)
-// Farbverlauf: #9B5DE5 → #F15BB5 auf #0D0D0D.
+// Farbverlauf: #A47148 → #F4A261 → #FFD166 auf #0D0D0D.
 // Aufruf: npm run assets
 import { writeFile } from "node:fs/promises";
 import figlet from "figlet";
 import pngToIco from "png-to-ico";
 import sharp from "sharp";
 
-const START = "#9B5DE5";
-const END = "#F15BB5";
+const GRADIENT = ["#A47148", "#F4A261", "#FFD166"];
 const BG = "#0D0D0D";
 const FONT_STACK = "Cascadia Mono, Consolas, Courier New, monospace";
 // Monospace-Metrik: Zellenbreite ≈ 0.6 × Schriftgröße, Zeilenhöhe ≈ 1.02 × Schriftgröße.
@@ -64,11 +63,15 @@ function asciiSvg(lines, { width, height }) {
     )
     .join("\n    ");
 
+  const stops = GRADIENT.map(
+    (color, index) =>
+      `      <stop offset="${(index / (GRADIENT.length - 1)).toFixed(3)}" stop-color="${color}"/>`,
+  ).join("\n");
+
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
   <defs>
     <linearGradient id="brand" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="${width}" y2="0">
-      <stop offset="0" stop-color="${START}"/>
-      <stop offset="1" stop-color="${END}"/>
+${stops}
     </linearGradient>
   </defs>
   <rect width="${width}" height="${height}" fill="${BG}"/>
@@ -79,7 +82,7 @@ function asciiSvg(lines, { width, height }) {
 }
 
 function bannerSvg() {
-  const lines = asciiLines("openKumpel");
+  const lines = asciiLines("openKot");
   const width = 1600;
   const columns = Math.max(...lines.map((line) => line.length));
   const fontSize = (width - 2 * 96) / (columns * CELL_RATIO);

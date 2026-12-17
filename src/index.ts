@@ -2,13 +2,14 @@
 import { Command, CommanderError } from "commander";
 import { createRequire } from "node:module";
 import { ConfigError } from "./agent/config.js";
+import { describeAgentError } from "./agent/errors.js";
 import { registerCheckCommand } from "./commands/check.js";
 import { registerCleanCommand } from "./commands/clean.js";
 import { registerCommitCommand } from "./commands/commit.js";
 import { registerConfigCommand } from "./commands/config.js";
 import { registerInstallIconCommand } from "./commands/installIcon.js";
 import { registerWasMachtCommand } from "./commands/wasMacht.js";
-import { openKumpelBanner } from "./lib/banner.js";
+import { openKotBanner } from "./lib/banner.js";
 import { fail, hint } from "./lib/ui.js";
 import { runChatOnce, startTui } from "./tui/app.js";
 
@@ -18,13 +19,13 @@ const pkg = require("../package.json") as { version: string };
 const program = new Command();
 
 program
-  .name("ck")
+  .name("ok")
   .description(
-    "openKumpel – dein interaktiver AI-Agent im Terminal: chatten, Code prüfen, committen, aufräumen (ck ohne Argumente startet die TUI)",
+    "openKot – dein interaktiver AI-Agent im Terminal: chatten, Code prüfen, committen, aufräumen (ok ohne Argumente startet die TUI)",
   )
   .version(pkg.version, "-v, --version", "Version anzeigen")
   .helpOption("-h, --help", "Hilfe anzeigen")
-  .addHelpText("before", () => `\n${openKumpelBanner()}\n`);
+  .addHelpText("before", () => `\n${openKotBanner()}\n`);
 
 registerCheckCommand(program);
 registerCommitCommand(program);
@@ -68,7 +69,7 @@ program.parseAsync(process.argv).catch((error: unknown) => {
     return;
   }
 
-  const message = error instanceof Error ? error.message : String(error);
+  const message = describeAgentError(error);
   console.error(fail(`Ups, da ist was schiefgelaufen: ${message}`));
   process.exitCode = 1;
 });

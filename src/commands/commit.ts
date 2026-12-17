@@ -5,7 +5,7 @@ import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { commitWithMessage, ensureGitRepo, stagedDiff } from "../lib/git.js";
 import { confirm, confirmTool } from "../lib/prompt.js";
-import { accent, bold, fail, hint, kumpel, ok, startSpinner, warn } from "../lib/ui.js";
+import { accent, bold, fail, hint, kot, ok, startSpinner, warn } from "../lib/ui.js";
 import { createCollector } from "../tui/render.js";
 import type { AgentCommandOptions } from "./options.js";
 
@@ -48,7 +48,7 @@ export async function runCommit(options: AgentCommandOptions = {}): Promise<numb
 
   if (!stagedDiff()) {
     console.log(warn("Nichts staged – ich habe nichts zu analysieren."));
-    console.log(hint("Mach erst `git add <dateien>`, dann nochmal `ck commit`."));
+    console.log(hint("Mach erst `git add <dateien>`, dann nochmal `ok commit`."));
     return 1;
   }
 
@@ -59,7 +59,7 @@ export async function runCommit(options: AgentCommandOptions = {}): Promise<numb
     notify: (message) => console.log(message),
   };
   const collector = createCollector();
-  const spinner = startSpinner("Kumpel überlegt sich eine Commit-Message…");
+  const spinner = startSpinner("openKot überlegt sich eine Commit-Message…");
 
   try {
     await runAgentTurn({
@@ -81,7 +81,7 @@ export async function runCommit(options: AgentCommandOptions = {}): Promise<numb
     return 1;
   }
 
-  console.log(kumpel("Mein Vorschlag:"));
+  console.log(kot("Mein Vorschlag:"));
   console.log(`\n  ${accent(bold(message))}\n`);
 
   const shouldCommit = options.yes || (await confirm("Soll ich das direkt committen?", false));
@@ -92,7 +92,7 @@ export async function runCommit(options: AgentCommandOptions = {}): Promise<numb
 
   try {
     commitWithMessage(message);
-    console.log(ok("Commit ist drin. 🤝"));
+    console.log(ok("Commit ist drin."));
     return 0;
   } catch {
     console.error(fail("git commit ist fehlgeschlagen – hat ein Hook gemeckert?"));

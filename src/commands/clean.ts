@@ -6,7 +6,7 @@ import { runAgentTurn } from "../agent/engine.js";
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { confirmTool } from "../lib/prompt.js";
-import { fail, hint, kumpel } from "../lib/ui.js";
+import { fail, hint, kot } from "../lib/ui.js";
 import { createStreamRenderer } from "../tui/render.js";
 import type { AgentCommandOptions } from "./options.js";
 
@@ -37,7 +37,7 @@ export async function runClean(ziel: string, anweisung: string, options: AgentCo
   };
   const renderer = createStreamRenderer();
 
-  console.log(kumpel(`Kumpel räumt auf: ${ziel}`));
+  console.log(kot(`openKot räumt auf: ${ziel}`));
   console.log(hint(`Anweisung: ${anweisung}`));
   if (options.yes) console.log(hint("(--yes: Bestätigungen laufen automatisch durch)"));
   console.log("");
@@ -62,9 +62,9 @@ In diesem Lauf darfst du Dateien ändern (writeFile) und Befehle ausführen (run
 export function registerCleanCommand(program: Command): void {
   program
     .command("clean")
-    .description("Lässt den Kumpel eine Datei oder einen Ordner aufräumen – danach laufen die Tests")
+    .description("Lässt openKot eine Datei oder einen Ordner aufräumen – danach laufen die Tests")
     .argument("<ziel>", "Datei oder Ordner, der aufgeräumt werden soll")
-    .argument("<anweisung>", "Was soll der Kumpel konkret machen?")
+    .argument("<anweisung>", "Was soll openKot konkret machen?")
     .option("-y, --yes", "Bestätigungen automatisch erlauben", false)
     .action(async (ziel: string, anweisung: string, options: { yes: boolean }) => {
       process.exitCode = await runClean(ziel, anweisung, { yes: options.yes });

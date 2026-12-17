@@ -5,7 +5,7 @@ import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { currentDiff, ensureGitRepo } from "../lib/git.js";
 import { confirmTool } from "../lib/prompt.js";
-import { hint, kumpel } from "../lib/ui.js";
+import { hint, kot } from "../lib/ui.js";
 import { createStreamRenderer } from "../tui/render.js";
 import type { AgentCommandOptions } from "./options.js";
 
@@ -22,11 +22,11 @@ export async function runCheck(options: AgentCommandOptions = {}): Promise<numbe
   ensureGitRepo();
 
   if (!currentDiff()) {
-    console.log(kumpel("Nichts zu prüfen – keine Änderungen im Working Tree. Sauberer Laden!"));
+    console.log(kot("Nichts zu prüfen – keine Änderungen im Working Tree. Sauberer Laden!"));
     return 0;
   }
 
-  console.log(kumpel("Kumpel schaut sich deine Änderungen an…"));
+  console.log(kot("openKot schaut sich deine Änderungen an…"));
   console.log(hint("(Agent mit readFile, searchCode und gitInfo)\n"));
 
   const model = options.model ?? resolveModel();
@@ -55,7 +55,7 @@ export async function runCheck(options: AgentCommandOptions = {}): Promise<numbe
 export function registerCheckCommand(program: Command): void {
   program
     .command("check")
-    .description("Lässt den Kumpel deine Änderungen prüfen (staged diff, sonst unstaged)")
+    .description("Lässt openKot deine Änderungen prüfen (staged diff, sonst unstaged)")
     .action(async () => {
       process.exitCode = await runCheck();
     });

@@ -1,10 +1,10 @@
 {
-  "name": "openkumpel",
+  "name": "openkot",
   "version": "0.2.0",
-  "description": "ck – openKumpel: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
+  "description": "ok – openKot: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
   "bin": {
-    "ck": "./dist/index.js"
+    "ok": "./dist/index.js"
   },
   "main": "./dist/index.js",
   "files": [
@@ -18,8 +18,9 @@
     "build": "tsc",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "tsx test/agent.test.ts",
+    "test": "tsx test/agent.test.ts && tsx test/sidebar.test.ts",
     "test:render": "tsx test/render-smoke.ts",
+    "preview": "tsx test/tui-preview.ts",
     "assets": "node tools/make-assets.mjs"
   },
   "keywords": [
@@ -35,7 +36,7 @@
     "openai",
     "anthropic",
     "google",
-    "openkumpel"
+    "openkot"
   ],
   "license": "MIT",
   "dependencies": {
@@ -53,6 +54,7 @@
     "gradient-string": "^3.0.0",
     "marked": "^18.4.2",
     "marked-terminal": "^8.0.2",
+    "string-width": "^4.2.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

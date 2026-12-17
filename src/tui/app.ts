@@ -1,60 +1,49 @@
-import { isCancel, log, note, outro, select, text } from "@clack/prompts";
+import { isCancel, log, note, outro, text } from "@clack/prompts";
 import type { LanguageModel } from "ai";
 import {
   ConfigError,
-  DEFAULT_MODELS,
-  PROVIDERS,
   describeModel,
   loadConfig,
   resolveModel,
   saveConfig,
   type CkConfig,
-  type ProviderName,
 } from "../agent/config.js";
 import { AgentSession, runAgentTurn } from "../agent/engine.js";
+import { describeAgentError, isAbortError } from "../agent/errors.js";
+import type { AgentEvent } from "../agent/events.js";
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
 import { runCommit } from "../commands/commit.js";
+import { openKotBanner } from "../lib/banner.js";
 import { confirmTool } from "../lib/prompt.js";
-import { openKumpelBanner } from "../lib/banner.js";
 import { bold, brand, hint } from "../lib/ui.js";
+import { runChatTui } from "./chat.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createStreamRenderer } from "./render.js";
+import { pickModel, prepareOllama } from "./setup.js";
+import { renderStatsReport } from "./sidebar.js";
+import { SessionStats } from "./stats.js";
 
 export function printBanner(): void {
-  console.log(openKumpelBanner());
-  console.log(`  ${bold("openKumpel")} ${hint("· ck – openKumpel im Terminal")}\n`);
+  console.log(openKotBanner());
+  console.log(`  ${bold("openKot")} ${hint("· ok – openKot im Terminal")}\n`);
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/** Startet die TUI – Vollbild mit Sidebar im Terminal, sonst der klassische Prompt-Flow. */
+export async function startTui(): Promise<void> {
+  if (process.stdin.isTTY && process.stdout.isTTY) {
+    await runChatTui();
+    return;
+  }
+  await startClassicTui();
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
-}
-
-function printHelp(): void {
-  note(
-    [
-      "/check   – Änderungen prüfen lassen (Diff-Review)",
-      "/commit  – Conventional Commit vorschlagen & bestätigen",
-      "/model   – Provider/Modell wechseln",
-      "/clear   – Chat-Verlauf zurücksetzen",
-      "/undo    – letzten Austausch inkl. Dateiänderungen zurücknehmen",
-      "/help    – diese Hilfe",
-      "/exit    – beenden",
-      "",
-      "Alles andere wird einfach gechattet. Ctrl+C bricht eine laufende Antwort ab.",
-    ].join("\n"),
-    "Befehle",
-  );
-}
-
-/** Ein einzelner Agent-Turn ohne TUI – für piped stdin (`echo "…" | ck`). */
+/** Ein einzelner Agent-Turn ohne TUI – für piped stdin (`echo "…" | ok`). */
 export async function runChatOnce(prompt: string): Promise<number> {
-  const model = resolveModel(loadConfig());
+  const config = loadConfig();
+  await prepareOllama(config, false);
+  const model = resolveModel(config);
   const runtime: ToolRuntime = {
     cwd: process.cwd(),
     confirm: async () => "no",
@@ -77,25 +66,28 @@ export async function runChatOnce(prompt: string): Promise<number> {
   }
 }
 
-export async function startTui(): Promise<void> {
+/** Zeilenbasierter Fallback ohne Vollbild (stdout ist kein TTY). */
+async function startClassicTui(): Promise<void> {
   const cwd = process.cwd();
-  let config = loadConfig();
+  let config: CkConfig = loadConfig();
   let activeModel: LanguageModel;
   try {
+    await prepareOllama(config);
     activeModel = resolveModel(config);
   } catch (error) {
     if (error instanceof ConfigError) {
       log.error(error.message);
-      log.info("Starte `ck config`, um Provider, Modell und API-Key einzurichten.");
+      log.info("Starte `ok config`, um Provider, Modell und API-Key einzurichten.");
       return;
     }
     throw error;
   }
 
+  const stats = new SessionStats({ provider: config.provider, model: config.model });
   const journal = new WriteJournal();
   const runtime: ToolRuntime = {
     cwd,
-    confirm: (message, options) => confirmTool(message, options),
+    confirm: async () => "no",
     notify: (message) => {
       process.stdout.write(`${message}\n`);
     },
@@ -109,8 +101,27 @@ export async function startTui(): Promise<void> {
     maxSteps: 15,
   });
 
+  const noteStats = (event: AgentEvent): void => {
+    switch (event.type) {
+      case "text":
+        stats.noteText(event.text);
+        break;
+      case "tool-start":
+        stats.noteToolStart(event.name);
+        break;
+      case "tool-end":
+        stats.noteToolEnd();
+        break;
+      case "usage":
+        stats.noteUsage(event);
+        break;
+      default:
+        break;
+    }
+  };
+
   printBanner();
-  log.info(`Modell: ${brand.violet(describeModel(config))}  ·  ${hint(cwd)}`);
+  log.info(`Modell: ${brand.amber(describeModel(config))}  ·  ${hint(cwd)}`);
   log.info("Einfach lostippen · /help zeigt Befehle · /exit zum Beenden");
 
   const chatTurn = async (value: string): Promise<void> => {
@@ -119,54 +130,61 @@ export async function startTui(): Promise<void> {
     const onSigint = () => controller.abort();
     process.once("SIGINT", onSigint);
     journal.begin();
+    stats.beginTurn();
     try {
       await session.runTurn(value, {
-        onEvent: (event) => renderer.handle(event),
+        onEvent: (event) => {
+          noteStats(event);
+          renderer.handle(event);
+        },
         abortSignal: controller.signal,
       });
     } catch (error) {
       if (isAbortError(error)) log.warn("Abgebrochen – sag einfach, was stattdessen kommen soll.");
-      else log.error(errorMessage(error));
+      else log.error(describeAgentError(error));
     } finally {
       process.removeListener("SIGINT", onSigint);
       renderer.finish();
+      stats.endTurn();
       journal.commit();
     }
   };
 
   const switchModel = async (): Promise<void> => {
-    const provider = await select({
-      message: "Provider",
-      options: PROVIDERS.map((name) => ({
-        value: name,
-        label: name,
-        hint: name === "ollama" ? "lokal, kostenlos" : "Cloud",
-      })),
-      initialValue: config.provider,
-    });
-    if (isCancel(provider)) return;
-
-    const providerName = provider as ProviderName;
-    const suggested = providerName === config.provider ? config.model : DEFAULT_MODELS[providerName];
-    const modelName = await text({
-      message: `Modell für ${providerName}`,
-      placeholder: DEFAULT_MODELS[providerName],
-      defaultValue: suggested,
-    });
-    if (isCancel(modelName)) return;
-
-    const next: CkConfig = { ...config, provider: providerName, model: String(modelName).trim() || DEFAULT_MODELS[providerName] };
+    const next = await pickModel(config);
+    if (!next) return;
     try {
+      if (next.provider === "ollama") await prepareOllama(next);
       const nextModel = resolveModel(next);
       saveConfig(next);
       config = next;
       activeModel = nextModel;
       session.setModel(nextModel);
+      stats.setModel({ provider: next.provider, model: next.model });
       log.success(`Modell gewechselt: ${describeModel(next)}`);
     } catch (error) {
-      log.error(`Konnte das Modell nicht laden: ${errorMessage(error)}`);
-      log.info(`Fehlt vielleicht der API-Key? \`ck config\` hilft.`);
+      log.error(`Konnte das Modell nicht laden: ${error instanceof Error ? error.message : String(error)}`);
+      log.info("Fehlt vielleicht der API-Key? `ok config` hilft.");
     }
+  };
+
+  const printHelp = (): void => {
+    note(
+      [
+        "/stats   – detaillierte Session-Statistik",
+        "/sidebar – Sidebar (nur in der Vollbild-TUI)",
+        "/check   – Änderungen prüfen lassen (Diff-Review)",
+        "/commit  – Conventional Commit vorschlagen & bestätigen",
+        "/model   – Provider/Modell wechseln",
+        "/clear   – Chat-Verlauf zurücksetzen",
+        "/undo    – letzten Austausch inkl. Dateiänderungen zurücknehmen",
+        "/help    – diese Hilfe",
+        "/exit    – beenden",
+        "",
+        "Alles andere wird einfach gechattet. Ctrl+C bricht eine laufende Antwort ab.",
+      ].join("\n"),
+      "Befehle",
+    );
   };
 
   const handleSlash = async (value: string): Promise<"continue" | "exit"> => {
@@ -179,20 +197,25 @@ export async function startTui(): Promise<void> {
       case "help":
         printHelp();
         return "continue";
+      case "stats":
+        for (const line of renderStatsReport(stats)) console.log(line);
+        return "continue";
+      case "sidebar":
+        note("Die Live-Sidebar gibt es in der Vollbild-TUI (TTY, mindestens 100 Spalten).", "Sidebar");
+        return "continue";
       case "clear":
         session.clear();
         journal.clear();
         log.success("Chat-Verlauf zurückgesetzt – frischer Start.");
         return "continue";
       case "model":
+      case "models":
         await switchModel();
         return "continue";
       case "undo": {
         const writes = journal.undo();
         if (writes && writes.length > 0) {
-          const revert = await confirmTool(
-            `Auch ${writes.length} Dateiänderung(en) aus dem letzten Austausch zurücksetzen?`,
-          );
+          const revert = await confirmTool(`Auch ${writes.length} Dateiänderung(en) aus dem letzten Austausch zurücksetzen?`);
           if (revert !== "no") {
             const result = revertFileWrites(writes);
             if (result.failed.length > 0) {
@@ -223,7 +246,7 @@ export async function startTui(): Promise<void> {
   for (;;) {
     const input = await text({ message: "Du", placeholder: "Frage, Aufgabe oder /command …" });
     if (isCancel(input)) {
-      outro("Bis bald! 🤝");
+      outro("Bis bald!");
       return;
     }
     const value = String(input).trim();
@@ -231,7 +254,7 @@ export async function startTui(): Promise<void> {
 
     if (value.startsWith("/")) {
       if ((await handleSlash(value)) === "exit") {
-        outro("Bis bald! 🤝");
+        outro("Bis bald!");
         return;
       }
       continue;

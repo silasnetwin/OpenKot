@@ -37,7 +37,7 @@ export function repoRoot(cwd = process.cwd()): string | null {
 /** Bricht freundlich ab, wenn wir nicht in einem Git-Repo sind. */
 export function ensureGitRepo(): void {
   if (!isInsideGitRepo()) {
-    console.error(fail("Hier ist kein Git-Repo – ck braucht eins. (`git init` hilft.)"));
+    console.error(fail("Hier ist kein Git-Repo – ok braucht eins. (`git init` hilft.)"));
     process.exit(1);
   }
 }
@@ -61,6 +61,16 @@ export function unstagedDiff(): string {
 /** Staged diff, falls vorhanden – sonst der unstaged diff. */
 export function currentDiff(): string {
   return stagedDiff() || unstagedDiff();
+}
+
+/** Aktueller Branch (oder null außerhalb eines Repos / im detached HEAD). */
+export function currentBranch(cwd = process.cwd()): string | null {
+  try {
+    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim();
+    return branch && branch !== "HEAD" ? branch : null;
+  } catch {
+    return null;
+  }
 }
 
 export function gitStatusShort(): string {

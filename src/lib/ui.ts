@@ -1,38 +1,71 @@
 import chalk from "chalk";
+import gradient from "gradient-string";
 
 /**
- * openKumpel-Brand: Violett → Pink (#9B5DE5 → #F15BB5).
+ * openKot-Brand: Braun → Amber → Gold (#A47148 → #F4A261 → #FFD166).
  * Hex-Farben funktionieren in jedem modernen Terminal (Truecolor),
  * ältere Terminals fallen automatisch auf die nächstliegende Farbe zurück.
  */
 export const brand = {
-  violet: chalk.hex("#9B5DE5"),
-  magenta: chalk.hex("#C75CD0"),
-  pink: chalk.hex("#F15BB5"),
-  dimViolet: chalk.hex("#7C4DB8"),
+  bark: chalk.hex("#A47148"),
+  sand: chalk.hex("#F4A261"),
+  amber: chalk.hex("#FFD166"),
+  dimBark: chalk.hex("#6B4620"),
+  /** Gedämpftes Warmgrau für Rahmen und Linien. */
+  warmGray: chalk.hex("#5C5346"),
+  /** Dezente Labels in der Sidebar. */
+  label: chalk.hex("#8A8071"),
+  /** Strahlendes, warmes Weiß für Werte. */
+  white: chalk.hex("#F2EADF"),
+  /** Korallrot für Warnungen / vollen Kontext. */
+  coral: chalk.hex("#E85D4A"),
 };
 
-/** Kurze, lockere Kumpel-Ansage. */
-export function kumpel(text: string): string {
-  return `${brand.violet("🤝 ck")} ${text}`;
+/** Amber-Gold-Verlauf für Überschriften und Box-Titel. */
+export const goldGradient = gradient(["#F4A261", "#FFD166"]);
+
+/** Kurze, lockere openKot-Ansage. */
+export function kot(text: string): string {
+  return `${brand.amber("▸ ok")} ${text}`;
 }
 
 export const hint = chalk.gray;
 export const warn = chalk.yellow;
 export const fail = chalk.red;
 export const ok = chalk.green;
-export const accent = brand.violet;
-export const accentSecondary = brand.pink;
+export const accent = brand.amber;
+export const accentSecondary = brand.sand;
 export const bold = chalk.bold;
 
-const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/**
+ * Optionale Ausgabe-Senke: In der Vollbild-TUI schreiben Spinner & Co.
+ * in das Chat-Log statt direkt auf stdout (sonst zerschreddert es das Layout).
+ */
+export interface UiOutput {
+  write(text: string): void;
+  spinner(text: string): Spinner;
+}
+
+let customOutput: UiOutput | null = null;
+
+export function setUiOutput(output: UiOutput | null): void {
+  customOutput = output;
+}
+
+export function getUiOutput(): UiOutput | null {
+  return customOutput;
+}
 
 export interface Spinner {
   stop(finalText?: string): void;
 }
 
+const spinnerFrames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
 /** Kleiner Terminal-Spinner; ohne TTY wird einfach eine Zeile ausgegeben. */
 export function startSpinner(text: string): Spinner {
+  if (customOutput) return customOutput.spinner(text);
+
   if (!process.stdout.isTTY) {
     console.log(hint(text));
     return {

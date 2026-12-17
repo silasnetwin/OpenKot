@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isInsideGitRepo, repoRoot } from "../lib/git.js";
 
-const RULE_FILES = ["AGENTS.md", ".kumpelrules"];
+const RULE_FILES = ["AGENTS.md", ".kotrules", ".kumpelrules"];
 const MAX_RULES_CHARS = 20_000;
 
 export interface ProjectRules {
@@ -11,8 +11,8 @@ export interface ProjectRules {
 }
 
 /**
- * Sucht AGENTS.md / .kumpelrules im Arbeitsverzeichnis und (falls verschieden)
- * im Repo-Root. Mehrere gefundene Dateien werden kombiniert.
+ * Sucht AGENTS.md / .kotrules (inkl. Legacy .kumpelrules) im Arbeitsverzeichnis
+ * und (falls verschieden) im Repo-Root. Mehrere gefundene Dateien werden kombiniert.
  */
 export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   const dirs = [resolve(cwd)];

@@ -1,38 +1,47 @@
 <p align="center">
-  <img src="assets/banner.png" alt="openKumpel – ck im Terminal" width="100%" />
+  <img src="assets/banner.png" alt="openKot – ok im Terminal" width="100%" />
 </p>
 
-<p align="center"><sub>openKumpel · ck</sub></p>
+<p align="center"><sub>openKot · ok</sub></p>
 
-<h1 align="center">openKumpel</h1>
+<h1 align="center">openKot</h1>
 
 <p align="center">
-  <em>Der offene Kumpel für deinen Code – <code>ck</code> ist dein interaktiver AI-Agent im Terminal.</em>
+  <em>Der offene Agent für deinen Code – <code>ok</code> ist dein interaktiver AI-Agent im Terminal.</em>
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/"><img alt="Node.js" src="https://img.shields.io/badge/node-%E2%89%A522-339933?logo=nodedotjs&logoColor=white" /></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-F15BB5.svg" /></a>
-  <a href="https://ai-sdk.dev"><img alt="AI SDK" src="https://img.shields.io/badge/AI%20SDK-v7-9B5DE5" /></a>
-  <a href="#provider"><img alt="Provider" src="https://img.shields.io/badge/provider-ollama%20%7C%20openai%20%7C%20anthropic%20%7C%20google-C75CD0" /></a>
-  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-7C4DB8" />
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-F4A261.svg" /></a>
+  <a href="https://ai-sdk.dev"><img alt="AI SDK" src="https://img.shields.io/badge/AI%20SDK-v7-D4A373" /></a>
+  <a href="#provider"><img alt="Provider" src="https://img.shields.io/badge/provider-ollama%20%7C%20opencode%20%7C%20openai%20%7C%20anthropic%20%7C%20google-8B5A2B" /></a>
+  <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-6B4620" />
 </p>
 
 ---
 
-**openKumpel** ist eine eigenständige, interaktive AI-Agent-CLI: `ck` unterhält sich mit dir, liest und schreibt Dateien, durchsucht dein Repo, schaut sich Git-Änderungen an und führt Befehle aus – alles lokal in deinem Terminal, mit deinem Provider (Cloud oder Ollama daheim). Kein Runtime-Zoo, keine versteckten Dienste: ein ReAct-Loop, fünf ehrliche Werkzeuge und eine TUI, die nicht flackert.
+**openKot** ist eine eigenständige, interaktive AI-Agent-CLI: `ok` unterhält sich mit dir, liest und schreibt Dateien, durchsucht dein Repo, schaut sich Git-Änderungen an und führt Befehle aus – alles lokal in deinem Terminal, mit deinem Provider (Cloud oder Ollama daheim). Kein Runtime-Zoo, keine versteckten Dienste: ein ReAct-Loop, fünf ehrliche Werkzeuge und eine TUI, die nicht flackert.
 
-> **openKumpel** – absichtlich klein geschrieben: das `o`. Das Kommando bleibt kurz: **`ck`**.
+> **openKot** – absichtlich klein geschrieben: das `o`. Das Kommando ist kurz: **`ok`**.
 
 ## Features
 
-- **Interaktive TUI** – `ck` ohne Argumente startet den Chat mit Live-Streaming, Syntax-Highlighting, Markdown-Rendering und Tool-Fortschrittsanzeige (`🔍 Suche nach „AppController“…`).
-- **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`.
+- **Pro-Workspace-TUI** – `ok` ohne Argumente startet das Vollbild-Layout: links Chat, Top-Bar und Eingabe-Card, rechts das cleane Sidebar-Panel. Flackerfrei per ANSI-Zeilendiff, mit Resize-Handling.
+- **Multi-Tab-Workspaces** – mehrere Chats parallel offen, jeder Tab mit eigenem cwd, Verlauf, Git-Branch und eigenen Token-/Speed-Stats. Tabs per Maus (`[ 1: Chat × ] [ + ]`), `Ctrl+T` (neu, inkl. Projektordner-Wahl), `Ctrl+W` (zu) und `Alt+1…9` / `Ctrl+Tab` (wechseln).
+- **Pro-Input** – mehrzeiliges Eingabefeld mit Bracketed Paste (`Ctrl+V`), wortweiser Navigation (`Ctrl+←/→`, `Ctrl+Backspace/Delete`), Auswahl (`Ctrl+A`), Zeile leeren (`Ctrl+U`), Prompt-History (`↑/↓`) und bestehendem Ghost-Text (`Tab`).
+- **Live-Telemetrie** – Stoppuhr, tok/s live + Sparkline, TTFT, ETA, Kontext-Balken (`▰▱`) mit Farbampel, Session-Kosten und Dienst-Status (Ollama, Git, Ripgrep, MCP) – ab 100 Spalten, per `/sidebar` umschaltbar.
+- **Smart Context** – `@datei` oder `@src/` im Input hängt Dateien automatisch als Kontext an (mit Token-Vorschau und Tab-Vervollständigung); projektbezogene Fragen bekommen git status, Diffs und Regeln automatisch dazu. Ab 80 % Kontext-Auslastung werden alte Turns komprimiert.
+- **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
+- **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
+- **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
+- **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
+- **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
+- **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
-- **Vier Provider, eine Config** – `ollama`, `openai`, `anthropic`, `google`. Umschalten per `ck config`, Env-Variablen oder `/model` mitten im Chat.
-- **Projektkontext** – `AGENTS.md` oder `.kumpelrules` werden automatisch in den System-Prompt geladen.
-- **Schnell-Modus** – `ck check`, `ck commit`, `ck clean`, `ck was-macht` nutzen dieselbe Engine als Einmal-Befehle.
-- **Brand-Identity** – Violett→Pink (`#9B5DE5 → #F15BB5`) aus dem Logo, dazu `ck install-icon` für Windows Terminal.
+- **Sieben Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
+- **Projektkontext** – `AGENTS.md` oder `.kotrules` (Legacy: `.kumpelrules`) werden automatisch in den System-Prompt geladen.
+- **Schnell-Modus** – `ok check`, `ok commit`, `ok clean`, `ok was-macht` nutzen dieselbe Engine als Einmal-Befehle.
+- **Brand-Identity** – Braun→Gold/Amber (`#A47148 → #F4A261 → #FFD166`) auf `#0D0D0D`, dazu `ok install-icon` für Windows Terminal.
 
 ## Installation
 
@@ -40,7 +49,7 @@
 # aus dem Quellcode
 npm install
 npm run build
-npm link        # macht `ck` global verfügbar
+npm link        # macht `ok` global verfügbar
 ```
 
 Voraussetzungen: **Node.js ≥ 22**, **git** – und ein Modell (siehe [Provider](#provider)).
@@ -48,34 +57,67 @@ Voraussetzungen: **Node.js ≥ 22**, **git** – und ein Modell (siehe [Provider
 ## Schnellstart
 
 ```sh
-ck config       # Provider, Modell und API-Key einrichten
-ck              # interaktive TUI starten
-ck check        # oder direkt: Änderungen prüfen
+ok config       # Provider, Modell und API-Key einrichten
+ok              # interaktive TUI starten
+ok check        # oder direkt: Änderungen prüfen
 ```
 
 ## Befehle
 
 | Befehl | Was passiert |
 | --- | --- |
-| `ck` | Startet den interaktiven Chat (TUI). Piped stdin wird als eine Agent-Runde ausgeführt. |
-| `ck config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/openkumpel/config.json`. |
-| `ck check` | Lässt den Agenten deine Änderungen prüfen (Diff-Review mit Severity-Findings). |
-| `ck commit` | Staged Diff analysieren, Conventional-Commit vorschlagen, auf Wunsch committen (`-y` ohne Rückfrage). |
-| `ck clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
-| `ck was-macht [datei]` | Erklärt eine Datei – ohne Argument per Repo-Auswahl (`git ls-files`). |
-| `ck install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.config/openkumpel` und verknüpft sie optional mit Windows Terminal. |
+| `ok` | Startet den interaktiven Chat (TUI). Piped stdin wird als eine Agent-Runde ausgeführt. |
+| `ok config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/openkot/config.json`. |
+| `ok check` | Lässt den Agenten deine Änderungen prüfen (Diff-Review mit Severity-Findings). |
+| `ok commit` | Staged Diff analysieren, Conventional-Commit vorschlagen, auf Wunsch committen (`-y` ohne Rückfrage). |
+| `ok clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
+| `ok was-macht [datei]` | Erklärt eine Datei – ohne Argument per Repo-Auswahl (`git ls-files`). |
+| `ok install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.config/openkot` und verknüpft sie optional mit Windows Terminal. |
 
 ### Slash-Commands im Chat
 
 | Command | Bedeutung |
 | --- | --- |
+| `/new` | Neuen leeren Chat starten |
+| `/sessions` | Gespeicherte Chats laden (interaktive Liste) |
+| `/rename <titel>` | Session umbenennen |
+| `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
+| `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
+| `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – mit Live-Test |
+| `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
+| `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
 | `/check` | Diff-Review starten |
 | `/commit` | Commit-Message generieren & bestätigen |
-| `/model` | Provider/Modell wechseln (wird gespeichert) |
+| `/model` | Alias für `/models` (Model-Hub) |
 | `/clear` | Chat-Verlauf zurücksetzen |
 | `/undo` | Letzten Austausch zurücknehmen – inkl. Dateiänderungen des Turns (nach Rückfrage) |
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
+
+Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet Datei-Vorschläge (`Tab` vervollständigt), `Ctrl+P` öffnet die Palette, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9` und `Ctrl+Tab` wechseln, `Ctrl+←/→` springt wortweise, `Ctrl+A` wählt alles aus, `Ctrl+U` leert die Zeile, `Ctrl+C` bricht einen laufenden Turn ab, `PageUp/PageDown` scrollt im Verlauf.
+
+## TUI-Workspace
+
+Links: **Top-Bar** (Session-Titel + Git-Branch, rechts der Live-Status), der scrollbare **Chat-Verlauf** und darunter die **Eingabe-Card** (mehrzeilig, goldene Akzentlinie `┃`). Ganz unten die **Footer-Bar**: `~/pfad:branch` links, Token-Auslastung und `Ctrl+P` rechts.
+
+User-Nachrichten erscheinen als dezente dunkle Karten (`#16161A`) mit Amber-Gold-Kante, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
+
+Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter einer feinen Trennlinie `│`:
+
+| Sektion | Inhalt |
+| --- | --- |
+| Kontext | Verbrauchte Tokens (`12.4k / 32k`), Prozent, feiner Balken `▰▰▰▱▱` mit Farbampel (Gold → Amber → Korallrot ab 85 %) |
+| Speed | Stoppuhr, tok/s live + Sparkline `▁▂▃▅▇█`, TTFT, ETA, Tool-Calls |
+| Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep` … plus MCP-Server aus `~/.config/openkot/mcp.json` |
+
+Rendering läuft über ein ANSI-Zeilendiff (nur geänderte Zeilen, synchronisierte Update-Blöcke) – kein Flackern, auch beim Resize.
+
+## Sessions & Smart Context
+
+- **Sessions**: jeder Chat liegt als JSON unter `~/.config/openkot/sessions/<id>.json` (Verlauf, Transkript, Kennzahlen). `/sessions` lädt frühere Chats, `/new` startet frisch, `/rename` gibt ihnen Namen.
+- **@-Mentions**: `@AppController.cs` oder `@src/` löst per `git ls-files` auf, hängt den Dateiinhalt als `<smart-context>` an den Prompt und zeigt vorher die Token-Vorschau im Input.
+- **Auto-Kontext**: bei projektbezogenen Fragen werden git status, Diff bzw. Diffstat und geladene Projektregeln automatisch beigelegt – gekappt, damit das Kontextfenster lebt.
+- **Kompression**: ab 80 % Kontext-Auslastung werden die ältesten kompletten Turns zusammengefasst, Tool-Call/Ergebnis-Paare bleiben dabei zusammen.
 
 ## Tools des Agenten
 
@@ -89,7 +131,7 @@ ck check        # oder direkt: Änderungen prüfen
 
 ## Provider
 
-Alle Einstellungen liegen in `~/.config/openkumpel/config.json`:
+Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~/.config/openkumpel/` wird beim ersten Start automatisch dorthin migriert):
 
 ```json
 {
@@ -104,20 +146,24 @@ Alle Einstellungen liegen in `~/.config/openkumpel/config.json`:
 }
 ```
 
-Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach `ollama serve` starten und in `ck config` „ollama“ wählen.
+Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
+
+**OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`, Key über `OPENCODE_API_KEY` oder `/connect`. Free-Modelle (z. B. `big-pickle`) kosten nichts, das Free-Tier kann an den OpenCode-Account gebunden sein.
+
+**OpenRouter und eigene Endpoints** verbindest du mit `/connect` (in der TUI) oder `ok config`: OpenRouter nutzt `https://openrouter.ai/api/v1`, „Custom“ jede beliebige OpenAI-kompatible Base-URL. Die Verbindung wird beim Speichern mit einem echten Mini-Request geprüft, bevor sie aktiv wird.
 
 **Env-Variablen überschreiben die Config:**
 
 | Variable | Wirkung |
 | --- | --- |
 | `CK_PROVIDER` / `CK_MODEL` | aktiver Provider / Modell |
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` | API-Keys |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENCODE_API_KEY` | API-Keys |
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 
 ## Projektregeln
 
-Lege `AGENTS.md` oder `.kumpelrules` in dein Repo – `ck` lädt sie beim Start automatisch in den System-Prompt (Arbeitsverzeichnis und Repo-Root, bis 20 000 Zeichen).
+Lege `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) in dein Repo – `ok` lädt sie beim Start automatisch in den System-Prompt (Arbeitsverzeichnis und Repo-Root, bis 20 000 Zeichen).
 
 ## Projektstruktur
 
@@ -125,14 +171,14 @@ Lege `AGENTS.md` oder `.kumpelrules` in dein Repo – `ck` lädt sie beim Start 
 src/
   index.ts            # Commander-Setup; ohne Args → TUI
   agent/
-    config.ts         # Provider/Modell/Keys aus File + Env
-    context.ts        # AGENTS.md / .kumpelrules laden
+    config.ts         # Provider/Modell/Keys aus File + Env, Config-Migration
+    context.ts        # AGENTS.md / .kotrules laden
     system.ts         # Persönlichkeit + System-Prompt
     engine.ts         # ReAct-Loop (streamText) + AgentSession
     tools.ts          # readFile, writeFile, searchCode, gitInfo, runCommand
     diff.ts           # farbiger Unified-Diff
   commands/           # check, commit, clean, was-macht, config, install-icon
-  tui/                # TUI, Streaming-Renderer, Undo-Journal
+  tui/                # Vollbild-TUI, Screen/Renderer, Sidebar, Stats, Undo-Journal
   lib/                # git-Helfer, Prompts, UI/Brand, Banner (FIGlet)
 assets/               # icon.png, icon.ico, banner.png
 test/                 # Self-Tests mit Mock-Modell (npm test)
@@ -144,10 +190,11 @@ tools/make-assets.mjs # ASCII-Art → Banner/Icon/ICO
 ```sh
 npm run dev -- check   # tsx, ohne Build
 npm run build          # tsc → dist/
-npm test               # Agent-Loop + Tools mit Mock-Modell
+npm test               # Agent-Loop + Tools mit Mock-Modell, Sidebar/Stats-Checks
+npm run preview        # TUI-Frame ohne Terminal rendern (Layout anschauen)
 npm run assets         # Banner, Icon und ICO neu generieren
 ```
 
 ## Lizenz
 
-[MIT](LICENSE) – mach was draus, aber behalt den Copyright-Hinweis. 🤝
+[MIT](LICENSE) – mach was draus, aber behalt den Copyright-Hinweis.
