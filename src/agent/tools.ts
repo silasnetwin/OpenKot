@@ -6,12 +6,15 @@ import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
 import { accent, bold, fail, hint, startSpinner } from "../lib/ui.js";
+import { addMemory, removeMemory } from "./context.js";
 import { renderDiff } from "./diff.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
 
 export interface ToolRuntime {
   cwd: string;
+  /** Home-Verzeichnis für MEMORY.md (Tests setzen hier ein Temp-Verzeichnis). */
+  home?: string;
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
   confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
   /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
@@ -274,6 +277,34 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
   });
 }
 
+function makeRememberTool(runtime: ToolRuntime) {
+  const label = (scope: "global" | "project"): string => (scope === "global" ? "global" : "projekt");
+  return tool({
+    description:
+      "Merkt sich einen Fakt dauerhaft in MEMORY.md (scope global = persönlich, project = Repo) oder entfernt ihn wieder. Sofort aufrufen, wenn der User 'merk dir …', 'vergiss nicht …' oder ähnlich sagt.",
+    inputSchema: z.object({
+      fact: z.string().min(1).describe("Der zu merkende Fakt – kurz, eigenständig, ohne 'merk dir'"),
+      scope: z.enum(["global", "project"]).default("global").describe("global = persönlich/Stil, project = Repo-Wissen"),
+      action: z.enum(["add", "remove"]).default("add").describe("add merkt, remove vergisst"),
+    }),
+    execute: async ({ fact, scope, action }) => {
+      if (action === "remove") {
+        const result = removeMemory(fact, scope, runtime.cwd, runtime.home);
+        runtime.notify(
+          result.removed ? `${accent("✓")} Vergessen (${label(scope)}): ${fact}` : hint(`Nicht im Gedächtnis: ${fact}`),
+        );
+        return result.removed
+          ? `Vergessen (${label(scope)}): ${fact}`
+          : `Nicht im Gedächtnis gefunden (${label(scope)}): ${fact}`;
+      }
+      const result = addMemory(fact, scope, runtime.cwd, runtime.home);
+      if (!result.ok) return `Fehler: MEMORY.md konnte nicht geschrieben werden (${result.path || "unbekannter Pfad"}).`;
+      runtime.notify(`${accent("✓")} Gemerkt (${label(scope)}): ${fact}`);
+      return `Gemerkt (${label(scope)}): ${fact} → ${result.path}`;
+    },
+  });
+}
+
 interface CaptureResult {
   code: number | null;
   stdout: string;
@@ -503,6 +534,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
   if (profile === "full") {
     tools.writeFile = makeWriteFileTool(runtime);
     tools.deleteFile = makeDeleteFileTool(runtime);
+    tools.remember = makeRememberTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;

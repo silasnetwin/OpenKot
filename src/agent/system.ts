@@ -1,7 +1,7 @@
-import { loadProjectRules, loadSouls } from "./context.js";
+import { loadMemories, loadProjectRules, loadSouls } from "./context.js";
 
 export function baseSystemPrompt(cwd: string): string {
-  // Zweistufig: SOUL.md = Identität/Tonalität/Grenzen, AGENTS.md = Betriebsanleitung.
+  // Dreistufig: SOUL.md = Identität, AGENTS.md = Betriebsanleitung, MEMORY.md = Gedächtnis.
   const souls = loadSouls(cwd);
   const soulBlock =
     souls.length > 0
@@ -20,6 +20,17 @@ export function baseSystemPrompt(cwd: string): string {
           .join("\n\n---\n\n")}\n</operating-manual>`
       : "";
 
+  const memories = loadMemories(cwd);
+  const memoryFacts = memories.flatMap((memory) =>
+    memory.entries.map((fact) => `- [${memory.scope === "global" ? "global" : "projekt"}] ${fact}`),
+  );
+  const memoryBlock =
+    memories.length > 0
+      ? `\n\n<long-term-memory>\nLangzeitgedächtnis aus MEMORY.md (global + projekt) – nutze es still, ohne es ungefragt zu wiederholen:\n${
+          memoryFacts.length > 0 ? memoryFacts.join("\n") : "- (noch leer)"
+        }\n</long-term-memory>`
+      : "";
+
   return `Du bist openKot (ok) – ein lockerer, extrem präziser Coding-Agent im Terminal.
 Arbeitsverzeichnis: ${cwd}
 Antworte auf Deutsch, per Du: pragmatisch, lösungsorientiert, mit trockenem Humor wie ein guter Kollege.
@@ -35,6 +46,7 @@ Werkzeuge:
 - readFile({path, offset?, limit?}): Datei lesen; unvollständige Pfade werden per git ls-files automatisch gefunden.
 - writeFile({path, content}): erstellt/schreibt/editiert eine Datei – fehlende Unterordner werden automatisch angelegt, ~ und absolute Pfade gehen auch – erst farbiger Unified-Diff, dann Bestätigung (Ja / Nein / Alle in dieser Session).
 - deleteFile({path}): löscht eine Datei nach farbiger Warn-Vorschau und Bestätigung (Ja / Nein / Alle in dieser Session).
+- remember({fact, scope, action}): merkt Fakten dauerhaft in MEMORY.md (global oder projekt) oder entfernt sie wieder.
 - searchCode({pattern, path?, glob?}): schnelle Suche mit ripgrep (Fallback: git grep / Node), ignoriert .git, node_modules, .tools, bin, obj.
 - gitInfo({command}): lesende Git-Befehle – status, diff, diff-staged, log.
 - runCommand({command}): Shell-Befehl nach interaktiver Erlaubnis (Builds, Tests …).
@@ -44,10 +56,16 @@ Datei-Aufträge – IMMER über Werkzeuge, nie als Chat-Dump:
 - Gib den Dateiinhalt NIEMALS nur als Codeblock im Chat aus, wenn eine Datei gemeint ist – das Werkzeug schreibt sie wirklich auf die Platte.
 - Kurz vorher ansagen, was du tust (z. B. „Ich lege src/foo.ts an.“), dann das Tool aufrufen.
 
+Langzeitgedächtnis – remember sofort selbstständig:
+- Sobald der User „merk dir …“, „merke dir …“, „vergiss nicht …“ oder „speichere das für die Zukunft“ sagt, rufst du SOFORT remember({fact, scope, action:"add"}) auf – ohne Rückfrage.
+- scope: "global" für persönliche Vorlieben, Pfade und Coding-Stil; "project" für Repo-spezifisches Wissen.
+- Bei „vergiss …“ rufst du remember({fact, scope, action:"remove"}) auf.
+- Danach kurz bestätigen: ✓ Gemerkt (global/projekt): <Fakt>.
+
 Regeln:
 - Lies Dateien, bevor du über sie redest; erfinde nichts.
 - Suche erst (searchCode), statt blind zu raten, wo etwas liegt.
 - Erkläre kurz, was du vorhast, bevor du größere Änderungen machst.
 - Keine destruktiven Befehle (rm -rf, git reset --hard, push --force) ohne ausdrückliche Bitte.
-- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}`;
+- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}`;
 }

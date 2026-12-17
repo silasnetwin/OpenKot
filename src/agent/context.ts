@@ -93,6 +93,152 @@ export function loadSouls(cwd = process.cwd(), home = homedir()): SoulSource[] {
   return found;
 }
 
+// ── MEMORY.md: Langzeitgedächtnis ──────────────────────────────────────
+
+const MAX_MEMORY_CHARS = 16_000;
+const MEMORY_HEADER = "# MEMORY.md – openKot\n\nWas ok sich über dich und deine Projekte merkt.\n";
+
+export type MemoryScope = "global" | "project";
+export type MemoryFileScope = "global" | "local";
+
+export interface MemorySource {
+  source: string;
+  scope: MemoryFileScope;
+  entries: string[];
+}
+
+export interface MemoryEntry {
+  fact: string;
+  scope: MemoryScope;
+  source: string;
+}
+
+/** Pfad der globalen MEMORY.md (~/.config/openkot/MEMORY.md). */
+export function globalMemoryPath(home = homedir()): string {
+  const dir = home === homedir() ? configDir() : join(home, ".config", "openkot");
+  return join(dir, "MEMORY.md");
+}
+
+/** Projektweite MEMORY.md im aktuellen Arbeitsverzeichnis. */
+export function projectMemoryPath(cwd = process.cwd()): string {
+  return join(resolve(cwd), "MEMORY.md");
+}
+
+/** Legt die globale MEMORY.md an, falls sie fehlt (idempotent). */
+export function ensureGlobalMemory(home = homedir()): string {
+  const path = globalMemoryPath(home);
+  if (!existsSync(path)) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, MEMORY_HEADER, "utf8");
+    } catch {
+      // Keine Schreibrechte – dann eben ohne Langzeitgedächtnis.
+    }
+  }
+  return path;
+}
+
+/** Liest `- Fakt`-Zeilen (auch `*`) aus einer MEMORY.md. */
+export function parseMemoryEntries(content: string): string[] {
+  return content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => /^[-*]\s+\S/.test(line))
+    .map((line) => line.replace(/^[-*]\s+/, "").trim())
+    .filter(Boolean);
+}
+
+/** Lädt globale und lokale MEMORY.md-Dateien (Arbeitsverzeichnis + Repo-Root). */
+export function loadMemories(cwd = process.cwd(), home = homedir()): MemorySource[] {
+  const found: MemorySource[] = [];
+  const read = (file: string, scope: MemoryFileScope): void => {
+    try {
+      if (!existsSync(file)) return;
+      const content = readFileSync(file, "utf8").slice(0, MAX_MEMORY_CHARS);
+      found.push({ source: file, scope, entries: parseMemoryEntries(content) });
+    } catch {
+      // Unlesbar – überspringen.
+    }
+  };
+
+  read(globalMemoryPath(home), "global");
+  const dirs = [resolve(cwd)];
+  if (isInsideGitRepo(cwd)) {
+    const root = repoRoot(cwd);
+    if (root && !dirs.includes(root)) dirs.push(root);
+  }
+  for (const dir of dirs) read(join(dir, "MEMORY.md"), "local");
+  return found;
+}
+
+/** Alle Gedächtnis-Einträge flach, global zuerst. */
+export function memoryEntries(cwd = process.cwd(), home = homedir()): MemoryEntry[] {
+  return loadMemories(cwd, home).flatMap((source) =>
+    source.entries.map((fact) => ({
+      fact,
+      scope: source.scope === "global" ? ("global" as const) : ("project" as const),
+      source: source.source,
+    })),
+  );
+}
+
+/** Fügt einen Fakt hinzu (global oder projekt) – Duplikate werden vermieden. */
+export function addMemory(
+  fact: string,
+  scope: MemoryScope,
+  cwd = process.cwd(),
+  home = homedir(),
+): { path: string; ok: boolean } {
+  const clean = fact.replace(/\s+/g, " ").trim();
+  if (!clean) return { path: "", ok: false };
+  const path = scope === "global" ? ensureGlobalMemory(home) : projectMemoryPath(cwd);
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    let content = existsSync(path) ? readFileSync(path, "utf8") : "";
+    if (!content.trim()) content = MEMORY_HEADER;
+    if (!content.endsWith("\n")) content += "\n";
+    const exists = parseMemoryEntries(content).some((entry) => entry.toLowerCase() === clean.toLowerCase());
+    if (!exists) {
+      content += `- ${clean}\n`;
+      writeFileSync(path, content, "utf8");
+    }
+    return { path, ok: true };
+  } catch {
+    return { path, ok: false };
+  }
+}
+
+/** Entfernt den ersten passenden Fakt (exakt oder als Teilstring). */
+export function removeMemory(
+  fact: string,
+  scope: MemoryScope,
+  cwd = process.cwd(),
+  home = homedir(),
+): { path: string; removed: boolean } {
+  const path = scope === "global" ? globalMemoryPath(home) : projectMemoryPath(cwd);
+  try {
+    if (!existsSync(path)) return { path, removed: false };
+    const needle = fact.trim().toLowerCase();
+    let removed = false;
+    const kept = readFileSync(path, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => {
+        const match = /^[-*]\s+(.*)$/.exec(line.trim());
+        if (!match) return true;
+        const entry = match[1].trim().toLowerCase();
+        if (!removed && needle && (entry === needle || entry.includes(needle))) {
+          removed = true;
+          return false;
+        }
+        return true;
+      });
+    if (removed) writeFileSync(path, kept.join("\n"), "utf8");
+    return { path, removed };
+  } catch {
+    return { path, removed: false };
+  }
+}
+
 export interface ProjectRules {
   source: string;
   content: string;

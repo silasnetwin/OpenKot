@@ -16,7 +16,19 @@ import {
 import { compressMessages, estimateMessageTokens } from "../src/agent/compress.js";
 import { parsePullLine } from "../src/agent/ollama.js";
 import { collectAutoContext, expandMentions, matchMention } from "../src/agent/smartContext.js";
-import { DEFAULT_SOUL, ensureGlobalSoul, globalSoulPath, loadSouls } from "../src/agent/context.js";
+import {
+  addMemory,
+  DEFAULT_SOUL,
+  ensureGlobalMemory,
+  ensureGlobalSoul,
+  globalMemoryPath,
+  globalSoulPath,
+  loadSouls,
+  memoryEntries,
+  parseMemoryEntries,
+  removeMemory,
+} from "../src/agent/context.js";
+import { renderMemoryBox } from "../src/tui/memoryView.js";
 import { baseSystemPrompt } from "../src/agent/system.js";
 import { renderSoulBox } from "../src/tui/soulView.js";
 import { parseLooseJson, repairJsonToolCall } from "../src/agent/toolRepair.js";
@@ -320,6 +332,7 @@ function check(condition: boolean, label: string): void {
   const empty = stripAnsi(renderPaletteBox({ query: "zzz", selected: 0, width: 120 }).join("\n"));
   check(empty.includes("keine Treffer"), "Leere Trefferliste hat einen Hinweis");
   check(filterPaletteActions("soul").some((action) => action.value === "soul"), "SOUL.md ist in der Palette");
+  check(filterPaletteActions("memory").some((action) => action.value === "memory"), "MEMORY.md ist in der Palette");
 }
 
 // 7e) Model-Hub: Kataloge, Download-Fortschritt & Rendering.
@@ -775,6 +788,61 @@ function check(condition: boolean, label: string): void {
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+}
+
+// 7o) MEMORY.md: globale + lokale Einträge, Prompt-Block & Verwaltungs-View.
+{
+  const home = mkdtempSync(join(tmpdir(), "ck-mhome-"));
+  const project = mkdtempSync(join(tmpdir(), "ck-mproj-"));
+  try {
+    check(!existsSync(globalMemoryPath(home)), "Globale MEMORY.md fehlt zu Beginn");
+    ensureGlobalMemory(home);
+    check(existsSync(globalMemoryPath(home)), "Globale MEMORY.md wird angelegt");
+
+    const added = addMemory("Antworte immer knapp", "global", project, home);
+    check(added.ok && existsSync(added.path), "addMemory schreibt global");
+    addMemory("Antworte immer knapp", "global", project, home);
+    check(
+      parseMemoryEntries(readFileSync(globalMemoryPath(home), "utf8")).length === 1,
+      "Duplikate werden nicht doppelt gemerkt",
+    );
+
+    addMemory("Dieses Repo nutzt pnpm", "project", project, home);
+    check(existsSync(join(project, "MEMORY.md")), "Projekt-Memory liegt im Projekt-Root");
+
+    const loaded = memoryEntries(project, home);
+    check(loaded.length === 2, "Beide Ebenen werden geladen");
+    check(loaded[0].scope === "global" && loaded[1].scope === "project", "Global kommt vor Projekt");
+
+    const prompt = baseSystemPrompt(project);
+    check(
+      prompt.includes("<long-term-memory>") && prompt.includes("[projekt] Dieses Repo nutzt pnpm"),
+      "Gedächtnis landet im <long-term-memory>-Block",
+    );
+    check(prompt.includes("remember({fact"), "Prompt verweist auf das remember-Tool");
+    check(prompt.includes("merk dir") && prompt.includes("✓ Gemerkt"), "Prompt enthält Merk-Regel und Bestätigung");
+
+    const removed = removeMemory("knapp", "global", project, home);
+    check(removed.removed && memoryEntries(project, home).length === 1, "removeMemory entfernt per Teilstring");
+
+    const state = { index: 0, mode: "list" as const, draft: "", draftScope: "global" as const, status: null };
+    const view = renderMemoryBox(
+      memoryEntries(project, home),
+      { global: globalMemoryPath(home), project: join(project, "MEMORY.md") },
+      state,
+      120,
+      40,
+    );
+    const viewText = stripAnsi(view.join("\n"));
+    check(view[0].startsWith("╭─") && view.every((line) => visibleWidth(line) === 90), "Memory-View ist eine 90-breite Box");
+    check(
+      viewText.includes("Dieses Repo nutzt pnpm") && viewText.includes("[a]") && viewText.includes("[d]"),
+      "Memory-View zeigt Einträge und Aktionen",
+    );
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(project, { recursive: true, force: true });
   }
 }
 

@@ -162,6 +162,29 @@ try {
     choice = "yes";
   }
 
+  // 2c) remember: global/projekt merken und wieder vergessen
+  {
+    const home = join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    runtime.home = home;
+
+    await runWithTool(tools, "remember", { fact: "mag kurze Antworten", scope: "global", action: "add" });
+    const globalFile = join(home, ".config", "openkot", "MEMORY.md");
+    check(
+      existsSync(globalFile) && readFileSync(globalFile, "utf8").includes("mag kurze Antworten"),
+      "remember schreibt ins globale Gedächtnis",
+    );
+
+    await runWithTool(tools, "remember", { fact: "nutzt pnpm", scope: "project", action: "add" });
+    check(readFileSync(join(dir, "MEMORY.md"), "utf8").includes("nutzt pnpm"), "remember schreibt ins Projekt-Gedächtnis");
+
+    await runWithTool(tools, "remember", { fact: "mag kurze Antworten", scope: "global", action: "remove" });
+    check(
+      !readFileSync(globalFile, "utf8").includes("mag kurze Antworten"),
+      "remember entfernt den Fakt wieder",
+    );
+  }
+
   // 3) searchCode (ripgrep)
   {
     const { prompt } = await runWithTool(tools, "searchCode", { pattern: "Fixture" });

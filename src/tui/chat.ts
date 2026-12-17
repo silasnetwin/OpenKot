@@ -20,7 +20,17 @@ import {
   type CkConfig,
   type ProviderName,
 } from "../agent/config.js";
-import { ensureGlobalSoul, loadProjectRules, loadSouls } from "../agent/context.js";
+import {
+  addMemory,
+  ensureGlobalMemory,
+  ensureGlobalSoul,
+  globalMemoryPath,
+  loadProjectRules,
+  loadSouls,
+  memoryEntries,
+  projectMemoryPath,
+  removeMemory,
+} from "../agent/context.js";
 import { AgentSession } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
@@ -68,6 +78,7 @@ import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
 import { prepareOllama } from "./setup.js";
 import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
 import { renderSoulBox, type SoulViewState } from "./soulView.js";
 import { formatDuration, formatTokens, SessionStats } from "./stats.js";
 import { Terminal, type Key } from "./term.js";
@@ -238,6 +249,8 @@ export async function runChatTui(): Promise<void> {
   let connectState: ConnectState | null = null;
   /** Offene /soul-Vorschau (global + lokal, Editor-Option). */
   let soulView: SoulViewState | null = null;
+  /** Offene /memory-Verwaltung (Einträge, Hinzufügen, Löschen). */
+  let memoryView: MemoryViewState | null = null;
   /** Offenes Kontext-Menü an einer User-Nachricht. */
   let userMenu: { turnId: number; index: number } | null = null;
   let flashTimer: NodeJS.Timeout | null = null;
@@ -757,6 +770,8 @@ export async function runChatTui(): Promise<void> {
             if (event.name === "runCommand") facts.ranCommands++;
           }
           if (event.type === "error") facts.hadError = true;
+          // Neue Merk-Einträge sofort in der Sidebar zeigen.
+          if (event.type === "tool-end" && event.name === "remember") refreshContextServices();
           if (event.type === "text") turn.answer += event.text;
           renderer.handle(event);
           if (isActive()) {
@@ -1007,15 +1022,17 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     if (souls.length > 0) {
       const hasGlobal = souls.some((soul) => soul.scope === "global");
       const hasLocal = souls.some((soul) => soul.scope === "local");
-      entries.push({ name: "SOUL.md", ok: true, detail: hasGlobal && hasLocal ? "global + lokal" : hasLocal ? "lokal" : "global" });
+      entries.push({ name: "Soul", ok: true, detail: hasGlobal && hasLocal ? "global + lokal" : hasLocal ? "lokal" : "global" });
     }
     if (rules.length > 0) {
       entries.push({
-        name: "AGENTS.md",
+        name: "Agents",
         ok: true,
         detail: rules.length > 1 ? `${rules.length} Dateien` : basename(rules[0].source),
       });
     }
+    const memories = memoryEntries(cwd);
+    entries.push({ name: "Memory", ok: true, detail: `${memories.length} Einträge` });
     return entries;
   };
 
@@ -1068,10 +1085,8 @@ Bei Konflikten gilt diese Datei.
     }
   };
 
-  /** Öffnet die Seele im Standard-Editor (code / notepad / $EDITOR) und lädt danach neu. */
-  const editSoul = async (): Promise<void> => {
-    const local = localSoulPath();
-    const target = existsSync(local) ? local : ensureGlobalSoul();
+  /** Öffnet eine Datei im Standard-Editor (code / notepad / $EDITOR). */
+  const openPathInEditor = async (target: string): Promise<void> => {
     await screen.withSuspended(async () => {
       const envEditor = process.env.VISUAL ?? process.env.EDITOR;
       const candidates: Array<[string, string[]]> = envEditor
@@ -1091,6 +1106,13 @@ Bei Konflikten gilt diese Datei.
         break;
       }
     });
+  };
+
+  /** Öffnet die Seele im Editor und lädt danach neu. */
+  const editSoul = async (): Promise<void> => {
+    const local = localSoulPath();
+    const target = existsSync(local) ? local : ensureGlobalSoul();
+    await openPathInEditor(target);
     refreshContextServices();
     if (soulView) soulView.status = `Neu geladen: ${target}`;
     screen.renderNow();
@@ -1124,6 +1146,112 @@ Bei Konflikten gilt diese Datei.
         if (text === "l") createLocalSoul();
         else if (text === "r") {
           soulView.status = "SOUL.md neu geladen.";
+          refreshContextServices();
+        } else return;
+        break;
+      }
+      default:
+        return;
+    }
+    screen.renderNow();
+  };
+
+  // ── /memory: Langzeitgedächtnis verwalten ───────────────────────────
+  const memoryPaths = (): { global: string; project: string | null } => {
+    const project = projectMemoryPath(cwd);
+    return { global: globalMemoryPath(), project: existsSync(project) ? project : null };
+  };
+
+  const openMemoryView = (): void => {
+    ensureGlobalMemory();
+    memoryView = { index: 0, mode: "list", draft: "", draftScope: "global", status: null };
+    screen.setOverlay((width) =>
+      memoryView ? renderMemoryBox(memoryEntries(cwd), memoryPaths(), memoryView, width, term.size().rows) : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeMemoryView = (): void => {
+    memoryView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleMemoryKey = async (key: Key): Promise<void> => {
+    if (!memoryView) return;
+    const entries = memoryEntries(cwd);
+
+    if (memoryView.mode === "add") {
+      switch (key.name) {
+        case "escape":
+          memoryView.mode = "list";
+          memoryView.draft = "";
+          break;
+        case "tab":
+          memoryView.draftScope = memoryView.draftScope === "global" ? "project" : "global";
+          break;
+        case "enter": {
+          const fact = memoryView.draft.trim();
+          if (fact) {
+            const result = addMemory(fact, memoryView.draftScope, cwd);
+            memoryView.status = result.ok
+              ? `✓ Gemerkt (${memoryView.draftScope === "global" ? "global" : "projekt"}): ${fact}`
+              : "Konnte MEMORY.md nicht schreiben.";
+            refreshContextServices();
+          }
+          memoryView.mode = "list";
+          memoryView.draft = "";
+          break;
+        }
+        case "char":
+          memoryView.draft += key.text ?? "";
+          break;
+        case "paste":
+          memoryView.draft += (key.text ?? "").replace(/\r\n|\r|\n/g, " ");
+          break;
+        case "backspace":
+          memoryView.draft = memoryView.draft.slice(0, -1);
+          break;
+        case "ctrl-u":
+          memoryView.draft = "";
+          break;
+        default:
+          return;
+      }
+      screen.renderNow();
+      return;
+    }
+
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeMemoryView();
+        return;
+      case "up":
+        memoryView.index = Math.max(0, memoryView.index - 1);
+        break;
+      case "down":
+        memoryView.index = Math.min(Math.max(0, entries.length - 1), memoryView.index + 1);
+        break;
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "a") {
+          memoryView.mode = "add";
+          memoryView.draft = "";
+          memoryView.status = null;
+        } else if (text === "d") {
+          const entry = entries[memoryView.index];
+          if (entry) {
+            const result = removeMemory(entry.fact, entry.scope, cwd);
+            memoryView.status = result.removed ? `✓ Vergessen: ${entry.fact}` : "Eintrag nicht gefunden.";
+            memoryView.index = Math.max(0, Math.min(memoryView.index, entries.length - 2));
+            refreshContextServices();
+          }
+        } else if (text === "o") {
+          const target = entries[memoryView.index]?.source ?? globalMemoryPath();
+          await openPathInEditor(target);
+          memoryView.status = `Neu geladen: ${target}`;
           refreshContextServices();
         } else return;
         break;
@@ -1499,6 +1627,8 @@ Bei Konflikten gilt diese Datei.
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
+      "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
+      "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /commands – Command-Palette (auch Ctrl+P)",
       "  /stats    – detaillierte Session-Statistik",
@@ -1527,6 +1657,9 @@ Bei Konflikten gilt diese Datei.
         return;
       case "soul":
         openSoulView();
+        return;
+      case "memory":
+        openMemoryView();
         return;
       case "sessions":
         await openSession();
@@ -1708,6 +1841,26 @@ Bei Konflikten gilt diese Datei.
       case "soul":
         openSoulView();
         return;
+      case "memory":
+        openMemoryView();
+        return;
+      case "remember": {
+        if (!rest) {
+          recorder.line(hint("Nutzung: /remember <fakt>  ·  /remember projekt <fakt>"));
+          break;
+        }
+        const scoped = /^(?:projekt|project|lokal)\s+(.+)$/i.exec(rest);
+        const scope: "global" | "project" = scoped ? "project" : "global";
+        const fact = scoped ? scoped[1] : rest;
+        const result = addMemory(fact, scope, cwd);
+        recorder.line(
+          result.ok
+            ? `${brand.amber("✓")} Gemerkt (${scope === "global" ? "global" : "projekt"}): ${fact}`
+            : fail("Konnte MEMORY.md nicht schreiben."),
+        );
+        refreshContextServices();
+        break;
+      }
       case "commands":
         openPalette();
         return;
@@ -2366,6 +2519,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (soulView) {
         await handleSoulKey(key);
+        continue;
+      }
+      if (memoryView) {
+        await handleMemoryKey(key);
         continue;
       }
       if (hub) {

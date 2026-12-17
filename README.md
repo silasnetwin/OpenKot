@@ -190,12 +190,13 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 
-## SOUL.md & AGENTS.md – zwei Ebenen
+## SOUL.md, AGENTS.md & MEMORY.md – drei Ebenen
 
 - **SOUL.md = wer du bist.** Beim ersten Start legt `ok` automatisch `~/.config/openkot/SOUL.md` an (Identity & Vibe, Core Principles, Boundaries & Escalation). Eine lokale `SOUL.md` im Projekt-Root ergänzt die globale Seele und hat bei Konflikten Vorrang. `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
 - **AGENTS.md = wie hier gearbeitet wird.** `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) im Arbeitsverzeichnis und Repo-Root werden als technische Betriebsanleitung geladen.
+- **MEMORY.md = was ok sich merkt.** Das globale `~/.config/openkot/MEMORY.md` (Vorlieben, Pfade, Coding-Stil) und ein optionales Projekt-`MEMORY.md` (Repo-Wissen) werden in jede Session geladen. Der Agent schreibt selbstständig hinein, sobald du „merk dir …“, „vergiss nicht …“ oder „speichere das für die Zukunft“ sagst (`remember`-Tool), und bestätigt kurz mit `✓ Gemerkt (global/projekt): …`. `/memory` verwaltet die Einträge (hinzufügen, löschen, im Editor öffnen), `/remember <fakt>` ist der Schnellbefehl.
 
-Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test). Unter `DIENSTE` in der Sidebar siehst du, wenn beide aktiv geladen sind.
+Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test) und das Gedächtnis im `<long-term-memory>`-Block. Unter `DIENSTE` in der Sidebar siehst du Soul, Agents und Memory inklusive Eintrags-Zahl.
 
 ## Projektstruktur
 

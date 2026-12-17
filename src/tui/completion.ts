@@ -10,6 +10,8 @@ export const SLASH_COMMANDS = [
   "commands",
   "connect",
   "soul",
+  "memory",
+  "remember",
   "stats",
   "sidebar",
   "check",

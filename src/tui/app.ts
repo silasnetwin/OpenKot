@@ -8,7 +8,7 @@ import {
   saveConfig,
   type CkConfig,
 } from "../agent/config.js";
-import { ensureGlobalSoul } from "../agent/context.js";
+import { ensureGlobalMemory, ensureGlobalSoul } from "../agent/context.js";
 import { AgentSession, runAgentTurn } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
@@ -33,8 +33,9 @@ export function printBanner(): void {
 
 /** Startet die TUI – Vollbild mit Sidebar im Terminal, sonst der klassische Prompt-Flow. */
 export async function startTui(): Promise<void> {
-  // Beim ersten Start die globale SOUL.md anlegen (idempotent).
+  // Beim ersten Start die globale SOUL.md und MEMORY.md anlegen (idempotent).
   ensureGlobalSoul();
+  ensureGlobalMemory();
   if (process.stdin.isTTY && process.stdout.isTTY) {
     await runChatTui();
     return;
@@ -45,6 +46,7 @@ export async function startTui(): Promise<void> {
 /** Ein einzelner Agent-Turn ohne TUI – für piped stdin (`echo "…" | ok`). */
 export async function runChatOnce(prompt: string): Promise<number> {
   ensureGlobalSoul();
+  ensureGlobalMemory();
   const config = loadConfig();
   await prepareOllama(config, false);
   const model = resolveModel(config);
