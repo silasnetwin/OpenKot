@@ -45,7 +45,9 @@ export type KeyName =
   | "ctrl-backspace"
   | "ctrl-delete"
   | "ctrl-page-up"
-  | "ctrl-page-down";
+  | "ctrl-page-down"
+  | "alt-up"
+  | "alt-down";
 
 export interface MouseInfo {
   /** Roher Button-Code (0 = links, 64/65 = Wheel). */
@@ -108,6 +110,9 @@ const CSI_KEYS: Record<string, KeyName> = {
   "6;5~": "ctrl-page-down",
   "9;5u": "ctrl-tab",
   "27;5;9~": "ctrl-tab",
+  // Alt+Pfeil (Queue sortieren): Modifier 3.
+  "1;3A": "alt-up",
+  "1;3B": "alt-down",
 };
 
 const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;

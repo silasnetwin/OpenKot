@@ -22,6 +22,9 @@ import {
 import { syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession } from "../src/agent/engine.js";
 import { contextPromptBlock } from "../src/agent/system.js";
+import { formatSubAgentResult, isSubAgentRole, toolsForRole } from "../src/agent/subAgent.js";
+import { moveQueueIndex, queueBarLines, removeQueueIndex } from "../src/tui/queueBar.js";
+import { renderQueueBox } from "../src/tui/queueView.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
 import { expandAttachments } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
@@ -764,6 +767,107 @@ try {
     check(hubState.mode === "custom", "Custom-Preset öffnet die Eingabe");
     for (const char of "foo uvx bar") handleMcpKey(hubState, { name: "char", text: char } as Key, fakeStates);
     check(handleMcpKey(hubState, { name: "enter" } as Key, fakeStates).type === "add-custom", "Custom-Eingabe wird übernommen");
+  }
+
+  // 16) Prompt-Queue & Sub-Agents: Helfer, Rendering und Rollen-Toolsets.
+  {
+    const queue = [
+      { id: 1, text: "eins", createdAt: 0 },
+      { id: 2, text: "zwei", createdAt: 0 },
+      { id: 3, text: "drei", createdAt: 0 },
+    ];
+    check(
+      moveQueueIndex(queue, 2, -1) === 1 && queue.map((entry) => entry.text).join(",") === "eins,drei,zwei",
+      "Queue-Einträge lassen sich hochsortieren",
+    );
+    check(moveQueueIndex(queue, 0, -1) === 0, "Sortieren klemmt am Anfang");
+    check(removeQueueIndex(queue, 1) === 1 && queue.length === 2, "Queue-Eintrag wird entfernt");
+
+    const bar = queueBarLines(
+      { items: [{ text: "kurz" }, { text: "noch eine" }], index: 0, paused: true, hold: false },
+      100,
+    ).map(stripAnsi);
+    check(bar[0].includes("WARTESCHLANGE (2)") && bar[0].includes("PAUSIERT"), "Queue-Leiste zeigt Anzahl und Pause");
+    check(
+      bar.some((line) => line.includes("1. kurz")) && bar.some((line) => line.includes("2. noch eine")),
+      "Queue-Leiste listet Einträge",
+    );
+    check(!/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(bar.join("\n")), "Queue-Leiste bleibt emoji-frei");
+
+    const queueViewText = stripAnsi(
+      renderQueueBox({
+        items: queue,
+        paused: false,
+        hold: false,
+        state: { index: 0, mode: "list", draft: "", status: null },
+        width: 120,
+      }).join("\n"),
+    );
+    check(queueViewText.includes("PROMPT-QUEUE") && queueViewText.includes("eins"), "Queue-Modal listet die Einträge");
+    const editText = stripAnsi(
+      renderQueueBox({
+        items: queue,
+        paused: false,
+        hold: false,
+        state: { index: 1, mode: "edit", draft: "zwei neu", status: null },
+        width: 120,
+      }).join("\n"),
+    );
+    check(editText.includes("zwei neu"), "Queue-Modal zeigt das Editierfeld");
+
+    check(isSubAgentRole("research") && !isSubAgentRole("admin"), "Rollen werden validiert");
+    const runtime = { cwd: dir, confirm: async () => "no" as const, notify: () => {} };
+    const research = toolsForRole("research", runtime);
+    check(research.readFile !== undefined && research.searchCode !== undefined, "Research behält die Read-Tools");
+    check(
+      research.writeFile === undefined && research.runCommand === undefined,
+      "Research darf nicht schreiben oder Befehle ausführen",
+    );
+    const reviewer = toolsForRole("reviewer", runtime);
+    check(
+      reviewer.runCommand !== undefined && reviewer.writeFile === undefined,
+      "Reviewer darf Tests ausführen, aber nicht schreiben",
+    );
+    const mcpToolSet = { mcp_blender_get_scene: { description: "x" } } as never;
+    const blender = toolsForRole("blender", runtime, mcpToolSet);
+    check(blender.mcp_blender_get_scene !== undefined, "Blender-Rolle bekommt MCP-Tools");
+    check(
+      toolsForRole("research", runtime, mcpToolSet).mcp_blender_get_scene === undefined,
+      "Research bekommt keine MCP-Tools",
+    );
+
+    const formatted = formatSubAgentResult({
+      ok: true,
+      role: "research",
+      task: "Durchsuche src",
+      summary: "3 Treffer in a.ts",
+      changedFiles: ["a.ts"],
+      toolCalls: 2,
+      durationMs: 4100,
+    });
+    check(formatted.includes('ergebnis="ok"') && formatted.includes("research"), "Sub-Agent-Ergebnis ist strukturiert");
+    check(formatted.includes("3 Treffer") && formatted.includes("- a.ts"), "Ergebnis enthält Summary und Dateien");
+
+    const stats = new SessionStats({ provider: "ollama", model: "x" });
+    const sidebarText = stripAnsi(
+      renderSidebarPanel(
+        {
+          stats,
+          title: "T",
+          services: [],
+          subAgents: [{ role: "research", task: "Durchsuche src", tool: "searchCode", startedAt: Date.now() }],
+        },
+        SIDEBAR_WIDTH,
+      ).join("\n"),
+    );
+    check(sidebarText.includes("SUB-AGENTS (1 aktiv)") && sidebarText.includes("research"), "Sidebar zeigt aktive Sub-Agents");
+    check(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/.test(sidebarText), "Sidebar nutzt den Spinner");
+
+    const screen = new Screen(fakeTerm(100, 30), stats, { title: "Queue" });
+    screen.setQueue({ items: [{ text: "erste Aufgabe" }], index: 0, paused: false, hold: false });
+    const rows = screen.compose().map(stripAnsi);
+    check(rows.some((row) => row.includes("WARTESCHLANGE (1)")), "Screen rendert die Queue-Leiste");
+    check(rows.some((row) => row.includes("erste Aufgabe")), "Screen zeigt den Queue-Eintrag");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

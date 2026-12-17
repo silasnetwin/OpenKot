@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Vollständigen MCP-Support (stdio/http/sse, Tool-Integration, /mcp-Hub) umsetzen
+- Sub-Agents und interaktive Prompt-Queue mit nativem Steering umsetzen
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -15,17 +15,26 @@
 - MCP-Tools präfixiert als mcp_<server>_<tool> ins AI-SDK-Toolset gemerged, inkl. Bestätigung und autoApprove
 - MCP-Hub-Modal mit Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom) und /mcp list|reload|add|reconnect
 - System-Prompt-Übersicht verbundener Server, DIENSTE-Zeile MCP (x/y · n Tools) und echte stdio-End-to-End-Prüfung
+- spawnSubAgent-Tool mit Rollen (research/coder/reviewer/blender/mcp/general), isoliertem Verlauf und Step-Limit gebaut
+- Parallele Sub-Agents mit gemeinsamer Bestätigungs-Queue, Abbruch-Kopplung an den Tab und Live-Anzeige in Chat + Sidebar
+- Prompt-Queue pro Tab: Enter während des Streams reiht ein, Alt+Enter//steer injiziert nativ am Step-Ende
+- Queue-Leiste über der Eingabe mit Alt+↑/↓, Alt+X, Alt+E sowie /queue-Modal (clear/pause/resume) und Auto-Abarbeitung
+- Esc bricht den Lauf ab und behält die Queue; /subagent startet Worker manuell
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
 - Append ist Standard – bestehende Einträge und fremde Sektionen werden nie blind überschrieben
 - Transporte kommen von @ai-sdk/mcp (StdioMCPTransport über cross-spawn für Windows-cmd.exe/PATH); @modelcontextprotocol/sdk bleibt als kompatible Dependency verfügbar
 - Externe MCP-Tools brauchen standardmäßig Bestätigung – autoApprove pro Server oder 'immer erlauben' pro Session heben sie auf
+- Steering nutzt experimental_createSteering aus dem AI SDK statt Abort+Neustart – die Zwischenanweisung kommt am Step-Ende an
+- Sub-Agent-Toolsets werden pro Rolle gefiltert: research strikt read-only, reviewer ohne Schreiben, mcp/blender mit MCP-Tools
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
 - Optional: MCP-Ressourcen/Prompts (listResources, getPrompt) im Hub anzeigen
+- Optional: Sub-Agent-Ergebnisse aufklappbar im Chat anzeigen (Tool-Detail-Cards)
 
 ## Relevante Dateien
 - src/agent/contextFile.ts, src/agent/contextSync.ts, src/agent/system.ts, src/agent/tools.ts, src/tui/chat.ts, src/tui/contextView.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/mcp/presets.ts, src/tui/mcpView.ts, src/tui/chat.ts, src/agent/engine.ts, test/features.test.ts
+- src/agent/subAgent.ts, src/agent/tools.ts, src/agent/engine.ts, src/tui/queueBar.ts, src/tui/queueView.ts, src/tui/chat.ts, src/tui/screen.ts, src/tui/sidebar.ts, src/tui/term.ts, test/agent.test.ts, test/features.test.ts

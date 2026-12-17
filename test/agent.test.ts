@@ -3,10 +3,12 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { experimental_createSteering } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import type { AgentEvent } from "../src/agent/events.js";
 import { renderDiff } from "../src/agent/diff.js";
 import { AgentSession, runAgentTurn } from "../src/agent/engine.js";
+import { formatSubAgentResult, runSubAgent } from "../src/agent/subAgent.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../src/agent/tools.js";
 
 const usage = {
@@ -235,6 +237,66 @@ try {
     const diff = renderDiff("x.txt", "a\nb\nc\n", "a\nB\nc\nd\n");
     check(diff.includes("-b") && diff.includes("+B") && diff.includes("+d"), "Diff zeigt Änderungen");
     check(diff.includes(" a"), "Diff zeigt unveränderte Zeilen als Kontext");
+  }
+
+  // 8) Steering: Zwischenanweisung landet im nächsten Step-Prompt.
+  {
+    const model = new MockLanguageModelV4({
+      doStream: [toolStream("gitInfo", { command: "status" }, "steer-1"), textStream("fertig")],
+    });
+    const steering = experimental_createSteering();
+    let outcomePromise: ReturnType<typeof steering.steer> | null = null;
+    await runAgentTurn({
+      model,
+      system: "test",
+      messages: [{ role: "user", content: "starte" }],
+      tools,
+      maxSteps: 4,
+      steering,
+      onEvent: (event) => {
+        if (event.type === "tool-start" && !outcomePromise) {
+          outcomePromise = steering.steer("STEUER-HINWEIS: bleib auf main");
+        }
+      },
+    });
+    const outcome = await outcomePromise!;
+    check(outcome.type === "delivered", "Steering wird zugestellt");
+    const secondPrompt = JSON.stringify(model.doStreamCalls[1]?.prompt ?? []);
+    check(secondPrompt.includes("STEUER-HINWEIS"), "Steering landet im nächsten Step-Prompt");
+  }
+
+  // 9) Sub-Agent: isolierter Verlauf, Ereignisse und Ergebnisformat.
+  {
+    const subModel = new MockLanguageModelV4({ doStream: [textStream("Sub-Ergebnis: 3 Dateien geprüft")] });
+    const events: string[] = [];
+    const result = await runSubAgent({
+      id: 99,
+      role: "research",
+      task: "Prüfe die MCP-Dateien",
+      model: subModel,
+      cwd: dir,
+      runtime,
+      onEvent: (event) => events.push(event.type),
+    });
+    check(result.ok && result.summary.includes("Sub-Ergebnis"), "Sub-Agent liefert sein Ergebnis");
+    check(events.includes("start") && events.includes("done"), "Sub-Agent meldet Start und Ende");
+    const firstPrompt = JSON.stringify(subModel.doStreamCalls[0]?.prompt ?? []);
+    check(firstPrompt.includes("Prüfe die MCP-Dateien"), "Sub-Agent bekommt seine Aufgabe");
+    const formatted = formatSubAgentResult(result);
+    check(formatted.includes("<sub-agent") && formatted.includes("research"), "Ergebnis ist für den Haupt-Agenten formatiert");
+
+    // Tool-Wiring: ohne Runner sauberer Fehler, mit Runner das Endergebnis.
+    const unavailable = await runWithTool(tools, "spawnSubAgent", { role: "general", task: "x" });
+    check(unavailable.prompt.includes("nicht verfügbar"), "Ohne Runner meldet spawnSubAgent das sauber");
+    const subRuntime: ToolRuntime = {
+      ...runtime,
+      runSubAgent: async ({ role, task }) => `Sub [${role}]: ${task} erledigt`,
+    };
+    const wired = await runWithTool(createAgentTools("full", subRuntime), "spawnSubAgent", {
+      role: "research",
+      task: "prüfe x",
+    });
+    check(wired.prompt.includes("Sub [research]: prüfe x erledigt"), "spawnSubAgent reicht an den Runner durch");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

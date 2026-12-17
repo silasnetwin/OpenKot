@@ -4,6 +4,7 @@ import { openKotBanner, openKotVersion } from "../lib/banner.js";
 import type { FileChange } from "../lib/git.js";
 import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
 import { padAnsi, sliceAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
+import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
 import {
   renderFooterBar,
@@ -11,6 +12,7 @@ import {
   renderTopBar,
   SIDEBAR_MIN_COLUMNS,
   SIDEBAR_WIDTH,
+  type SubAgentIndicator,
 } from "./sidebar.js";
 import { formatTokens, type AgentStatus, type SessionStats } from "./stats.js";
 import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT, type TabHit } from "./tabs.js";
@@ -170,6 +172,10 @@ export class Screen {
   private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
   /** Dezente Handoff-Zeile unter der Eingabe-Card ("Kontext geladen: …"). */
   private contextNotice: string | null = null;
+  /** Warteschlange über der Eingabe (null = keine). */
+  private queueState: QueueBarState | null = null;
+  /** Laufende Sub-Agents für die Sidebar. */
+  private subAgents: SubAgentIndicator[] = [];
 
   constructor(
     readonly term: Terminal,
@@ -421,6 +427,16 @@ export class Screen {
     this.contextNotice = text;
   }
 
+  /** Warteschlange über der Eingabe anzeigen (null blendet die Leiste aus). */
+  setQueue(state: QueueBarState | null): void {
+    this.queueState = state;
+  }
+
+  /** Laufende Sub-Agents für die Sidebar setzen. */
+  setSubAgents(agents: SubAgentIndicator[]): void {
+    this.subAgents = agents;
+  }
+
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
   setGhost(text: string | null): void {
     this.ghostText = text;
@@ -610,7 +626,9 @@ export class Screen {
         // Während eines Turns bleibt die Eingabe offen – für /btw.
         const text = this.ghostText
           ? ghostHint(this.ghostText)
-          : chalk.gray(this.busy ? "/btw <frage> – parallele Nebenfrage …" : PLACEHOLDER);
+          : chalk.gray(
+              this.busy ? "Antwort läuft – tippen reiht ein · Alt+Enter steer · Esc bricht ab …" : PLACEHOLDER,
+            );
         return this.cardLine(` ${text}`, leftWidth);
       }
       // Ghost-Text hängt ausgegraut hinter dem Cursor (nur am Zeilenende sinnvoll).
@@ -626,7 +644,7 @@ export class Screen {
     });
 
     const busyHint = this.busy
-      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Ctrl+C bricht ab  ·  /btw <frage> parallel")}`
+      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter steer  ·  Esc/Ctrl+C bricht ab")}`
       : null;
     const hintText = this.inputHint ?? busyHint;
     const hintRows = hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [];
@@ -870,6 +888,7 @@ export class Screen {
     const cardWidth = Math.min(EMPTY_CARD_MAX_WIDTH, Math.max(20, width - 4));
     const input = this.composeInput(cardWidth);
     const pillRows = this.renderContextPills(cardWidth);
+    const queueLines = this.queueState ? queueBarLines(this.queueState, cardWidth) : [];
     const logo = openKotBanner()
       .replace(/^\n+|\n+$/g, "")
       .split("\n");
@@ -879,6 +898,7 @@ export class Screen {
       EMPTY_GAP +
       this.inputMenu.length +
       pillRows.length +
+      queueLines.length +
       input.rows.length +
       EMPTY_GAP +
       1 +
@@ -921,6 +941,11 @@ export class Screen {
           id: hit.id,
         });
       }
+      row++;
+    }
+    // Warteschlange direkt über der Eingabe-Card.
+    for (const line of queueLines) {
+      if (row < height) frame[row] = `${" ".repeat(cardOffset)}${padAnsi(line, cardWidth)}`;
       row++;
     }
     const inputTop = row;
@@ -994,7 +1019,8 @@ export class Screen {
     const input = this.composeInput(leftWidth);
     const pillRows = this.renderContextPills(leftWidth);
     const menuHeight = this.inputMenu.length;
-    const inputHeight = input.inputHeight + input.hintHeight + menuHeight + pillRows.length;
+    const queueLines = this.queueState ? queueBarLines(this.queueState, leftWidth) : [];
+    const inputHeight = input.inputHeight + input.hintHeight + menuHeight + pillRows.length + queueLines.length;
     // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
     const spacerHeight = 1;
@@ -1022,13 +1048,23 @@ export class Screen {
         this.contextHits.push({ row: pillsTop + index, start: hit.start, end: hit.end, id: hit.id });
       }
     });
+    // Warteschlange direkt über der Eingabe-Card.
+    left.push(...queueLines);
     left.push(...input.rows);
     left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
 
     // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).
     this.cursorPosition = input.cursor
       ? {
-          row: tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight + pillRows.length + input.cursor.row,
+          row:
+            tabHeight +
+            headerHeight +
+            spacerHeight +
+            chatHeight +
+            menuHeight +
+            pillRows.length +
+            queueLines.length +
+            input.cursor.row,
           col: input.cursor.col,
         }
       : null;
@@ -1044,6 +1080,7 @@ export class Screen {
             changes: this.changes,
             branch: this.branch,
             baseBranch: this.changesBase,
+            subAgents: this.subAgents,
           },
           sidebarWidth,
           bodyHeight,

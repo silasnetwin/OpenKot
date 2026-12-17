@@ -1,4 +1,12 @@
-import { generateText, isStepCount, streamText, type LanguageModel, type ModelMessage, type ToolSet } from "ai";
+import {
+  generateText,
+  isStepCount,
+  streamText,
+  type Experimental_Steering,
+  type LanguageModel,
+  type ModelMessage,
+  type ToolSet,
+} from "ai";
 import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
@@ -12,6 +20,8 @@ export interface TurnOptions {
   maxSteps?: number;
   onEvent?: (event: AgentEvent) => void;
   abortSignal?: AbortSignal;
+  /** Native Steering: User-Nachrichten werden am nächsten Step-Ende injiziert. */
+  steering?: Experimental_Steering;
 }
 
 export interface TurnResult {
@@ -38,7 +48,7 @@ function errorMessage(error: unknown): string {
  * bekommt Ergebnisse und antwortet am Ende. Events werden live gemeldet.
  */
 export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
-  const { model, system, messages, tools, maxSteps = 15, onEvent, abortSignal } = options;
+  const { model, system, messages, tools, maxSteps = 15, onEvent, abortSignal, steering } = options;
 
   let text = "";
   let streamError: unknown;
@@ -50,6 +60,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     tools,
     stopWhen: isStepCount(maxSteps),
     abortSignal,
+    experimental_steering: steering,
     // JSON-Tool-Call-Fallback: kaputte Argumente oder halluzinierte Toolnamen retten.
     repairToolCall: async ({ toolCall, tools: available }) =>
       repairJsonToolCall({ toolCall, tools: available }) as typeof toolCall | null,
@@ -131,6 +142,7 @@ export interface AgentSessionOptions {
 export interface RunTurnOptions {
   onEvent?: (event: AgentEvent) => void;
   abortSignal?: AbortSignal;
+  steering?: Experimental_Steering;
 }
 
 /** Zustandsbehaftete Unterhaltung: Verlauf, Undo, Clear. */
@@ -158,6 +170,7 @@ export class AgentSession {
         maxSteps: this.options.maxSteps,
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
         abortSignal: turnOptions.abortSignal,
+        steering: turnOptions.steering,
         messages: this.messages,
       });
       this.messages.push(...result.responseMessages);

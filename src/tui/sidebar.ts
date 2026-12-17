@@ -70,6 +70,15 @@ function sectionLabel(label: string): string {
   return brand.amber(label);
 }
 
+/** Laufender Sub-Agent für die Sidebar-Telemetrie. */
+export interface SubAgentIndicator {
+  role: string;
+  task: string;
+  /** Aktuell laufendes Tool (null = denkt nach). */
+  tool?: string | null;
+  startedAt: number;
+}
+
 export interface SidebarInfo {
   stats: SessionStats;
   title: string;
@@ -79,6 +88,8 @@ export interface SidebarInfo {
   branch?: string | null;
   /** Ziel-Branch für „feat/... → main“. */
   baseBranch?: string | null;
+  /** Aktive Sub-Agents (▸ SUB-AGENTS). */
+  subAgents?: SubAgentIndicator[];
 }
 
 /**
@@ -142,6 +153,26 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
   );
   lines.push(statRow("Tools", bold(brand.white(String(stats.toolCalls))), width));
   lines.push(rule(width));
+
+  // ── Sub-Agents: laufende Worker mit Spinner und aktuellem Tool
+  const subAgents = info.subAgents ?? [];
+  if (subAgents.length > 0) {
+    const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+    const spinner = frames[Math.floor(Date.now() / 100) % frames.length];
+    lines.push(sectionLabel(` ▸ SUB-AGENTS (${subAgents.length} aktiv)`));
+    for (const agent of subAgents.slice(0, 4)) {
+      const seconds = Math.max(0, Math.round((Date.now() - agent.startedAt) / 1000));
+      const label = agent.tool ? `${agent.tool} · ${agent.task}` : agent.task;
+      lines.push(
+        padAnsi(
+          ` ${brand.amber(spinner)} ${brand.white(agent.role)} ${chalk.gray(truncateAnsi(label, Math.max(8, inner - 16)))} ${chalk.gray(`${seconds}s`)}`,
+          width,
+        ),
+      );
+    }
+    if (subAgents.length > 4) lines.push(` ${chalk.gray(`+${subAgents.length - 4} weitere`)}`);
+    lines.push(rule(width));
+  }
 
   // ── Änderungen: Branch → Basis mit ±Summe, dann die Dateien
   const changes = info.changes ?? [];

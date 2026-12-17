@@ -1,5 +1,11 @@
 import { isCancel, select } from "@clack/prompts";
-import { generateText, type LanguageModel, type ModelMessage } from "ai";
+import {
+  experimental_createSteering,
+  generateText,
+  type Experimental_Steering,
+  type LanguageModel,
+  type ModelMessage,
+} from "ai";
 import chalk from "chalk";
 import { spawnSync } from "node:child_process";
 import { existsSync, statSync, writeFileSync } from "node:fs";
@@ -43,6 +49,15 @@ import {
   resolveContextLocation,
 } from "../agent/contextFile.js";
 import { syncContextFromChat } from "../agent/contextSync.js";
+import {
+  formatSubAgentResult,
+  isSubAgentRole,
+  runSubAgent,
+  taskTitle,
+  type SubAgentEvent,
+  type SubAgentRole,
+  type SubAgentRun,
+} from "../agent/subAgent.js";
 import { AgentSession } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
@@ -105,6 +120,8 @@ import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createHubState, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
 import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
+import { moveQueueIndex, removeQueueIndex } from "./queueBar.js";
+import { renderQueueBox, type QueueViewState } from "./queueView.js";
 import { createStreamRenderer, highlightCode } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
 import { detectServices, type ServiceStatus } from "./services.js";
@@ -217,6 +234,13 @@ interface TabAttachment extends ContextAttachment {
   id: number;
 }
 
+/** Eine eingereihte Nachricht – lebt pro Tab, bis sie abgearbeitet ist. */
+interface QueuedPrompt {
+  id: number;
+  text: string;
+  createdAt: number;
+}
+
 /** Ein Workspace-Tab: eigener Verlauf, cwd, Branch, Stats, Eingabe und Turn-Zustand. */
 interface ChatTab {
   /** Turns dieses Tabs (in Absende-Reihenfolge) für Bearbeiten/Löschen/Neu. */
@@ -249,6 +273,21 @@ interface ChatTab {
   /** Handoff: Verlaufslänge beim letzten CONTEXT.md-Sync (0 = noch nie). */
   contextSyncIndex: number;
   contextSyncing: boolean;
+  /** Eingereihte Prompts während eines laufenden Turns. */
+  queue: QueuedPrompt[];
+  /** Markierter Queue-Eintrag für Alt+↑/↓. */
+  queueIndex: number;
+  queuePaused: boolean;
+  /** Nach Abbruch angehalten, bis der User weiter macht. */
+  queueHold: boolean;
+  /** Abbruch kam von /steer – Queue soll direkt weiterlaufen. */
+  queueSteer: boolean;
+  /** Sub-Agent-Läufe dieses Tabs (aktiv + abgeschlossen). */
+  subAgents: SubAgentRun[];
+  /** Tool-Runtime des Tabs (Bestätigungen, Journal, Sub-Agents). */
+  runtime: ToolRuntime;
+  /** Aktives natives Steering des laufenden Turns (Alt+Enter / /steer). */
+  steering: Experimental_Steering | null;
 }
 
 export interface ChatTuiOptions {
@@ -330,6 +369,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   /** Laufende /btw-Nebenfragen (parallel zum Haupt-Turn, read-only). */
   let btwCounter = 0;
   const btwControllers = new Map<number, AbortController>();
+  /** Prompt-Queue-UI und Sub-Agent-Zähler. */
+  let queueCounter = 0;
+  let subAgentCounter = 0;
+  let subAgentTimer: NodeJS.Timeout | null = null;
+  let queueView: QueueViewState | null = null;
 
   let inputValue = "";
   let cursor = 0;
@@ -481,6 +525,14 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       liveTimer: null,
       contextSyncIndex: 0,
       contextSyncing: false,
+      queue: [],
+      queueIndex: 0,
+      queuePaused: false,
+      queueHold: false,
+      queueSteer: false,
+      subAgents: [],
+      runtime: null as unknown as ToolRuntime,
+      steering: null,
     };
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
@@ -503,6 +555,31 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           if (contextView) screen.scheduleRender();
         }
       },
+      // Sub-Agent mit isoliertem Verlauf; Ergebnis geht kompakt an den Haupt-Agenten.
+      runSubAgent: async ({ role, task, model }) => {
+        const resolvedRole: SubAgentRole = isSubAgentRole(role) ? role : "general";
+        const id = ++subAgentCounter;
+        let resolvedModel = activeModel;
+        if (model) {
+          try {
+            resolvedModel = resolveModel({ ...config, model });
+          } catch {
+            // Unbekanntes Modell: beim aktiven bleiben.
+          }
+        }
+        const result = await runSubAgent({
+          id,
+          role: resolvedRole,
+          task,
+          model: resolvedModel,
+          cwd: folder,
+          runtime,
+          mcpTools: mcpManager.getTools(),
+          signal: tab.controller?.signal,
+          onEvent: (event) => handleSubAgentEvent(tab, event),
+        });
+        return formatSubAgentResult(result);
+      },
     };
     tab.session = new AgentSession({
       model: activeModel,
@@ -510,6 +587,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
+    tab.runtime = runtime;
     // MCP-Tools sind global (ein Manager) – hier das aktuelle Set einhängen.
     tab.session.setExtraTools(mcpManager.getTools());
     return tab;
@@ -685,6 +763,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.setBusy(busy);
     syncTabBar();
     syncContextNotice();
+    syncQueueUi();
+    syncSubAgentUi();
     screen.renderNow();
   };
 
@@ -703,6 +783,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     changesKey = null;
     rebuildView();
     refreshChanges();
+    // Tab mit gefüllter Queue wird beim Aktivieren direkt weiter abgearbeitet.
+    processQueue();
   };
 
   const cycleTab = (delta: number): void => {
@@ -930,6 +1012,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const turnRecorder = recorder;
     const turnJournal = journal;
     const controller = new AbortController();
+    // Natives Steering: Alt+Enter / /steer schiebt User-Nachrichten am Step-Ende ein.
+    const steering = experimental_createSteering();
+    turnTab.steering = steering;
     const isActive = (): boolean => turnTab === activeTab;
 
     turnTab.busy = true;
@@ -979,6 +1064,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd)}${mcpManager.promptBlock()}`);
       await turnSession.runTurn(prompt, {
         abortSignal: controller.signal,
+        steering,
         onEvent: (event) => {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
@@ -1001,7 +1087,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     } catch (error) {
       if (isAbortError(error)) {
         aborted = true;
-        turnRecorder.line(hint("Abgebrochen – sag einfach, was stattdessen kommen soll."));
+        // Bei /steer läuft gleich der eingeschobene Hinweis – keine Abbruch-Meldung.
+        if (!turnTab.queueSteer) turnRecorder.line(hint("Abgebrochen – sag einfach, was stattdessen kommen soll."));
       } else {
         facts.hadError = true;
         turnRecorder.line(fail(`Ups, da ist was schiefgelaufen: ${describeAgentError(error)}`));
@@ -1011,6 +1098,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       clearInterval(timer);
       turnTab.liveTimer = null;
       if (liveTimer === timer) liveTimer = null;
+      if (turnTab.steering === steering) turnTab.steering = null;
       turnStats.endTurn();
       // Dezente Meta-Zeile unter jeder Agenten-Antwort, danach Luft bis zum nächsten Turn.
       if (!aborted) {
@@ -1049,6 +1137,30 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       if (contextUpdated) turnTab.contextSyncIndex = turnTab.session.history.length;
       persistTab(turnTab);
       if (turnTab === activeTab) refreshChanges();
+
+      // Queue: nach Abbruch anhalten (Ideen nicht verlieren), bei /steer oder
+      // normalem Ende direkt den nächsten Eintrag starten – nur im aktiven Tab.
+      if (aborted && turnTab.queue.length > 0) {
+        if (turnTab.queueSteer) {
+          turnTab.queueSteer = false;
+          turnTab.queueHold = false;
+        } else {
+          turnTab.queueHold = true;
+        }
+      } else {
+        turnTab.queueSteer = false;
+      }
+      if (isActive()) {
+        if (aborted && turnTab.queueHold && turnTab.queue.length > 0) {
+          turnRecorder.line(
+            hint(
+              `  ▸ Lauf abgebrochen · ${turnTab.queue.length} Nachricht${turnTab.queue.length === 1 ? "" : "en"} noch in Queue (/queue clear zum Leeren)`,
+            ),
+          );
+        }
+        syncQueueUi();
+        processQueue();
+      }
     }
   };
 
@@ -1111,7 +1223,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         screen.renderNow();
       }
       persistTab(turnTab);
-      if (turnTab === activeTab) refreshChanges();
+      if (turnTab === activeTab) {
+        refreshChanges();
+        processQueue();
+      }
     }
   };
 
@@ -1566,6 +1681,99 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   const refreshContextServices = (): void => {
     if (exiting) return;
     screen.setServices([...services, ...contextServiceEntries()]);
+  };
+
+  // ── Sub-Agent-Anzeige (Chat-Karten + Sidebar) ──────────────────────
+  const syncSubAgentUi = (): void => {
+    if (!screen || !activeTab) return;
+    screen.setSubAgents(
+      activeTab.subAgents
+        .filter((run) => run.status === "running")
+        .map((run) => ({ role: run.role, task: taskTitle(run.task), tool: run.tool, startedAt: run.startedAt })),
+    );
+    screen.scheduleRender();
+  };
+
+  /** Spinner in der Sidebar animieren, solange Worker laufen. */
+  const ensureSubAgentTicker = (): void => {
+    const running = activeTab?.subAgents.some((run) => run.status === "running") ?? false;
+    if (running && !subAgentTimer) {
+      subAgentTimer = setInterval(() => {
+        if (!exiting) screen.scheduleRender();
+      }, 150);
+    } else if (!running && subAgentTimer) {
+      clearInterval(subAgentTimer);
+      subAgentTimer = null;
+    }
+  };
+
+  const subAgentStartLine = (run: SubAgentRun): string =>
+    `${brand.amber("┃")} ${brand.amber("▸")} ${brand.white(`Sub-Agent [${run.role}]`)} ${chalk.gray("·")} ${brand.sand(taskTitle(run.task))}`;
+
+  const subAgentEndLine = (run: SubAgentRun, message?: string): string => {
+    const seconds = (((run.endedAt ?? Date.now()) - run.startedAt) / 1000).toFixed(1);
+    const files =
+      run.changedFiles.length > 0
+        ? ` · ${run.changedFiles.length} Datei${run.changedFiles.length === 1 ? "" : "en"}`
+        : "";
+    if (run.status === "done") {
+      return `${brand.amber("┃")} ${chalk.green("✓")} ${brand.white(`Sub-Agent [${run.role}] abgeschlossen`)} ${chalk.gray(`· ${seconds}s · ${run.toolCalls} Tools${files}`)}`;
+    }
+    if (run.status === "aborted") {
+      return `${brand.amber("┃")} ${chalk.gray("▪")} ${brand.white(`Sub-Agent [${run.role}] abgebrochen`)} ${chalk.gray(`· ${seconds}s`)}`;
+    }
+    return `${brand.amber("┃")} ${brand.coral("✗")} ${brand.white(`Sub-Agent [${run.role}] fehlgeschlagen`)} ${chalk.gray(`· ${message ?? "Fehler"}`)}`;
+  };
+
+  const handleSubAgentEvent = (tab: ChatTab, event: SubAgentEvent): void => {
+    if (event.type === "start") {
+      tab.subAgents.push(event.run);
+      if (tab === activeTab) tab.recorder.line(subAgentStartLine(event.run));
+    } else if (event.type === "tool") {
+      const run = tab.subAgents.find((entry) => entry.id === event.id);
+      if (run) run.tool = event.tool;
+    } else if (event.type === "tool-end") {
+      const run = tab.subAgents.find((entry) => entry.id === event.id);
+      if (run) run.tool = null;
+    } else {
+      const index = tab.subAgents.findIndex((entry) => entry.id === event.run.id);
+      if (index >= 0) tab.subAgents[index] = event.run;
+      else tab.subAgents.push(event.run);
+      if (tab === activeTab) {
+        tab.recorder.line(subAgentEndLine(event.run, event.type === "error" ? event.message : undefined));
+        tab.recorder.line("");
+      }
+    }
+    if (tab === activeTab) {
+      syncSubAgentUi();
+      ensureSubAgentTicker();
+    }
+  };
+
+  /** /subagent: manueller Worker mit demselben Runner wie das Tool. */
+  const startManualSubAgent = async (role: SubAgentRole, task: string): Promise<void> => {
+    const tab = activeTab;
+    const id = ++subAgentCounter;
+    const result = await runSubAgent({
+      id,
+      role,
+      task,
+      model: activeModel,
+      cwd,
+      runtime: tab.runtime,
+      mcpTools: mcpManager.getTools(),
+      signal: tab.controller?.signal,
+      onEvent: (event) => handleSubAgentEvent(tab, event),
+    });
+    if (tab !== activeTab) return;
+    recorder.line(
+      result.ok
+        ? kot(`Sub-Agent [${role}] fertig · ${(result.durationMs / 1000).toFixed(1)}s`)
+        : fail(`Sub-Agent [${role}] ${result.aborted ? "abgebrochen" : "fehlgeschlagen"}.`),
+    );
+    for (const line of result.summary.split("\n").slice(0, 20)) recorder.line(hint(`  ${line}`));
+    if (result.changedFiles.length > 0) recorder.line(hint(`  Dateien: ${result.changedFiles.join(", ")}`));
+    screen.renderNow();
   };
 
   const openSoulView = (): void => {
@@ -2629,6 +2837,9 @@ Bei Konflikten gilt diese Datei.
       "  /mcp      – MCP-Hub: Server verbinden/an/aus, Presets, Tools · /mcp list|reload|add",
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
+      "  /queue    – eingereihte Nachrichten ansehen, sortieren, bearbeiten (clear/pause/resume)",
+      "  /steer <text> – High-Priority-Hinweis in den laufenden Turn einschieben (auch Alt+Enter)",
+      "  /subagent <rolle> <aufgabe> – manuellen Sub-Agent starten (research, coder, reviewer, blender, mcp, general)",
       "  /commands – Command-Palette (auch Ctrl+P)",
       "  /stats    – detaillierte Session-Statistik",
       "  /sidebar  – Sidebar ein-/ausblenden",
@@ -2949,6 +3160,49 @@ Bei Konflikten gilt diese Datei.
         if (!rest) recorder.line(hint("Nutzung: /btw <frage>"));
         else void runBtw(rest);
         break;
+      case "queue": {
+        const sub = rest.split(/\s+/)[0]?.toLowerCase() ?? "";
+        if (sub === "clear") {
+          activeTab.queue.length = 0;
+          activeTab.queueIndex = 0;
+          activeTab.queueHold = false;
+          syncQueueUi();
+          recorder.line(kot("Warteschlange geleert."));
+          break;
+        }
+        if (sub === "pause") {
+          activeTab.queuePaused = true;
+          syncQueueUi();
+          recorder.line(kot("Warteschlange pausiert – /queue resume startet weiter."));
+          break;
+        }
+        if (sub === "resume") {
+          activeTab.queuePaused = false;
+          activeTab.queueHold = false;
+          syncQueueUi();
+          recorder.line(kot("Warteschlange läuft weiter."));
+          processQueue();
+          return;
+        }
+        openQueueView();
+        return;
+      }
+      case "subagent": {
+        const match = /^(\S+)\s+([\s\S]+)$/.exec(rest);
+        const requested = match ? match[1].toLowerCase() : "";
+        const role: SubAgentRole = isSubAgentRole(requested) ? requested : "general";
+        const task = match ? (isSubAgentRole(requested) ? match[2] : rest) : rest;
+        if (!task.trim()) {
+          recorder.line(hint("Nutzung: /subagent <research|coder|reviewer|blender|mcp|general> <aufgabe>"));
+          break;
+        }
+        if (busy) {
+          recorder.line(hint("Während eines Turns startet der Agent Sub-Agents selbst – oder /btw nutzen."));
+          break;
+        }
+        void startManualSubAgent(role, task.trim());
+        break;
+      }
       case "clear":
         maybeSyncContext(activeTab, "/clear");
         closeAllBtw();
@@ -3109,37 +3363,103 @@ Bei Konflikten gilt diese Datei.
     screen.renderNow();
   };
 
+  // ── Prompt-Queue: Nachrichten während eines Laufs einreihen ────────
+  const queueBarState = (tab: ChatTab = activeTab) => ({
+    items: tab.queue.map((entry) => ({ text: entry.text })),
+    index: tab.queueIndex,
+    paused: tab.queuePaused,
+    hold: tab.queueHold,
+  });
+
+  const syncQueueUi = (): void => {
+    if (!screen || !activeTab) return;
+    screen.setQueue(activeTab.queue.length > 0 ? queueBarState() : null);
+    screen.scheduleRender();
+  };
+
+  const enqueuePrompt = (text: string): void => {
+    const clean = text.trim();
+    if (!clean) return;
+    activeTab.queue.push({ id: ++queueCounter, text: clean, createdAt: Date.now() });
+    activeTab.queueIndex = activeTab.queue.length - 1;
+    activeTab.queueHold = false;
+    syncQueueUi();
+  };
+
+  /**
+   * Alt+Enter & /steer: natives Steering injiziert die Nachricht am nächsten
+   * Step-Ende, nach dem laufenden Tool-Step. Kann der Lauf nicht steeren
+   * (Harness) oder ist er schon vorbei, landet sie vorne in der Queue.
+   */
+  const steerPrompt = (text: string): void => {
+    const clean = text.trim();
+    if (!clean) return;
+    if (!busy) {
+      setInput("");
+      startPrompt(clean);
+      return;
+    }
+    setInput("");
+    const tab = activeTab;
+    const steerRecorder = recorder;
+    const steering = tab.steering;
+    if (steering) {
+      steerRecorder.line(hint("  ▸ Steer: wird am nächsten Step-Ende eingeschoben …"));
+      screen.renderNow();
+      void steering.steer(clean).then((outcome) => {
+        if (outcome.type === "delivered") {
+          steerRecorder.line(hint(`  ▸ Steer eingeschoben (Step ${outcome.stepNumber}).`));
+        } else {
+          tab.queue.unshift({ id: ++queueCounter, text: clean, createdAt: Date.now() });
+          tab.queueIndex = 0;
+          tab.queueHold = false;
+          syncQueueUi();
+          steerRecorder.line(hint(`  ▸ Steer nicht zugestellt (${outcome.reason}) – liegt jetzt in der Queue.`));
+          if (tab === activeTab && !tab.busy) processQueue();
+        }
+        screen.renderNow();
+      });
+      return;
+    }
+    // Harness-Turns o. Ä. können nicht steeren: einschieben und Lauf abbrechen.
+    tab.queue.unshift({ id: ++queueCounter, text: clean, createdAt: Date.now() });
+    tab.queueIndex = 0;
+    tab.queueHold = false;
+    tab.queueSteer = true;
+    syncQueueUi();
+    steerRecorder.line(hint("  ▸ Steer: Lauf wird unterbrochen, der Hinweis läuft als Nächstes."));
+    screen.renderNow();
+    turnState.controller?.abort();
+  };
+
+  /** Nächsten Queue-Eintrag starten, sobald der Tab frei ist. */
+  const processQueue = (): void => {
+    const tab = activeTab;
+    if (!tab || exiting || queueView) return;
+    if (tab.busy || tab.queuePaused || tab.queueHold || tab.queue.length === 0) {
+      syncQueueUi();
+      return;
+    }
+    const next = tab.queue.shift();
+    if (!next) return;
+    tab.queueIndex = Math.max(0, Math.min(tab.queueIndex, tab.queue.length - 1));
+    syncQueueUi();
+    startPrompt(next.text);
+  };
+
   // ── Eingabe senden ──────────────────────────────────────────────────
   const writeUserCard = (text: string, ref?: number): void => {
     // Die Karte selbst zieht der Screen auf die volle Panelbreite.
     recorder.card(text, ref);
   };
 
-  // Bewusst nicht awaiten: Der Key-Loop muss weiterlaufen, damit Ctrl+C den Turn
-  // abbrechen und /undo seine Bestätigung bekommen kann.
-  const submit = (): void => {
-    const line = inputValue.trim();
-
-    // Während eines laufenden Turns ist /btw die einzige erlaubte Eingabe.
-    if (busy) {
-      if (/^\/btw(\s|$)/i.test(line)) {
-        const question = line.replace(/^\/btw\s*/i, "").trim();
-        setInput("");
-        if (question) void runBtw(question);
-        else flash("Nutzung: /btw <frage>");
-      } else {
-        flash("Antwort läuft – /btw <frage> geht parallel");
-      }
-      screen.renderNow();
-      return;
-    }
-
-    setInput("");
+  /** Startet eine Nachricht als normalen Turn – auch für Queue-Einträge. */
+  const startPrompt = (line: string): void => {
     followUp = null;
     updateCompletions();
     historyIndex = -1;
     historyDraft = "";
-    if (!line) {
+    if (!line.trim()) {
       screen.renderNow();
       return;
     }
@@ -3204,6 +3524,47 @@ Bei Konflikten gilt diese Datei.
     else void runTurn(fullPrompt, turn);
   };
 
+  /** Eingaben während eines laufenden Turns: Queue, Steer, /queue und /btw. */
+  const handleBusyInput = (line: string): void => {
+    if (/^\/queue(\s|$)/i.test(line)) {
+      setInput("");
+      void handleSlash(line);
+      return;
+    }
+    if (/^\/btw(\s|$)/i.test(line)) {
+      const question = line.replace(/^\/btw\s*/i, "").trim();
+      setInput("");
+      if (question) void runBtw(question);
+      else flash("Nutzung: /btw <frage>");
+      return;
+    }
+    enqueuePrompt(line);
+    setInput("");
+    flash(`▸ In Warteschlange (#${activeTab.queue.length})`);
+  };
+
+  // Bewusst nicht awaiten: Der Key-Loop muss weiterlaufen, damit Ctrl+C den Turn
+  // abbrechen und /undo seine Bestätigung bekommen kann.
+  const submit = (): void => {
+    const line = inputValue.trim();
+    // /steer wird nie als normaler Turn gepostet – nur als Zwischenanweisung.
+    if (/^\/steer(\s|$)/i.test(line)) {
+      const text = line.replace(/^\/steer\s*/i, "").trim();
+      setInput("");
+      if (text) steerPrompt(text);
+      else flash("Nutzung: /steer <text>");
+      return;
+    }
+    if (busy) {
+      if (line) handleBusyInput(line);
+      else flash("Antwort läuft – tippen reiht ein · Alt+Enter steer · /btw parallel");
+      screen.renderNow();
+      return;
+    }
+    setInput("");
+    startPrompt(line);
+  };
+
   // ── Turn-Aktionen: Kopieren, Neu, Bearbeiten, Löschen ──────────────
 
   /** Kurzes Feedback unter der Eingabe (z. B. ✓ Kopiert), das sich selbst räumt. */
@@ -3218,6 +3579,164 @@ Bei Konflikten gilt diese Datei.
         screen.scheduleRender();
       }
     }, 1500);
+  };
+
+  // ── Queue-Modal & Shortcuts ────────────────────────────────────────
+  const openQueueView = (): void => {
+    queueView = {
+      index: Math.max(0, Math.min(activeTab.queueIndex, activeTab.queue.length - 1)),
+      mode: "list",
+      draft: "",
+      status: null,
+    };
+    screen.setOverlay((width) =>
+      queueView
+        ? renderQueueBox({
+            items: activeTab.queue,
+            paused: activeTab.queuePaused,
+            hold: activeTab.queueHold,
+            state: queueView,
+            width,
+            height: term.size().rows,
+          })
+        : [],
+    );
+    screen.renderNow();
+  };
+
+  const closeQueueView = (): void => {
+    queueView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+    processQueue();
+  };
+
+  const handleQueueKey = (key: Key): void => {
+    if (!queueView) return;
+    const tab = activeTab;
+    if (queueView.mode === "edit") {
+      switch (key.name) {
+        case "escape":
+          queueView.mode = "list";
+          queueView.draft = "";
+          break;
+        case "enter": {
+          const entry = tab.queue[queueView.index];
+          if (entry && queueView.draft.trim()) {
+            entry.text = queueView.draft.trim();
+            queueView.status = "Eintrag übernommen.";
+          }
+          queueView.mode = "list";
+          queueView.draft = "";
+          break;
+        }
+        case "char":
+          queueView.draft += key.text ?? "";
+          break;
+        case "paste":
+          queueView.draft += (key.text ?? "").replace(/\r\n|\r|\n/g, " ");
+          break;
+        case "backspace":
+          queueView.draft = queueView.draft.slice(0, -1);
+          break;
+        case "ctrl-u":
+          queueView.draft = "";
+          break;
+        default:
+          return;
+      }
+      screen.renderNow();
+      return;
+    }
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeQueueView();
+        return;
+      case "up":
+        queueView.index = Math.max(0, queueView.index - 1);
+        break;
+      case "down":
+        queueView.index = Math.min(Math.max(0, tab.queue.length - 1), queueView.index + 1);
+        break;
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "e") {
+          const entry = tab.queue[queueView.index];
+          queueView.mode = "edit";
+          queueView.draft = entry?.text ?? "";
+        } else if (text === "d") {
+          queueView.index = removeQueueIndex(tab.queue, queueView.index);
+          queueView.status = "Eintrag gelöscht.";
+        } else if (text === "k") {
+          queueView.index = moveQueueIndex(tab.queue, queueView.index, -1);
+        } else if (text === "j") {
+          queueView.index = moveQueueIndex(tab.queue, queueView.index, 1);
+        } else if (text === "p") {
+          tab.queuePaused = !tab.queuePaused;
+          if (!tab.queuePaused) tab.queueHold = false;
+          queueView.status = tab.queuePaused ? "Queue pausiert." : "Queue läuft weiter.";
+        } else if (text === "c") {
+          tab.queue.length = 0;
+          tab.queueHold = false;
+          queueView.index = 0;
+          queueView.status = "Queue geleert.";
+        } else {
+          return;
+        }
+        break;
+      }
+      default:
+        return;
+    }
+    syncQueueUi();
+    screen.renderNow();
+  };
+
+  /** Alt+↑/↓ sortieren, Alt+X löschen, Alt+E in den Editor, Alt+Enter steer. */
+  const handleQueueShortcut = (key: Key): boolean => {
+    const tab = activeTab;
+    if (key.name === "alt-up" || key.name === "alt-down") {
+      if (tab.queue.length === 0) return true;
+      tab.queueIndex = moveQueueIndex(tab.queue, tab.queueIndex, key.name === "alt-up" ? -1 : 1);
+      syncQueueUi();
+      screen.renderNow();
+      return true;
+    }
+    if (key.name !== "alt") return false;
+    const text = key.text ?? "";
+    if (text === "\r") {
+      if (inputValue.trim()) {
+        const draft = inputValue;
+        setInput("");
+        steerPrompt(draft);
+      } else {
+        flash("Alt+Enter: Text eingeben, dann einschieben");
+      }
+      return true;
+    }
+    const lower = text.toLowerCase();
+    if (tab.queue.length === 0) return false;
+    if (lower === "x") {
+      tab.queueIndex = removeQueueIndex(tab.queue, tab.queueIndex);
+      if (tab.queue.length === 0) tab.queueHold = false;
+      syncQueueUi();
+      screen.renderNow();
+      return true;
+    }
+    if (lower === "e") {
+      const entry = tab.queue[tab.queueIndex];
+      if (entry) {
+        removeQueueIndex(tab.queue, tab.queueIndex);
+        setInput(entry.text, entry.text.length);
+        updateCompletions();
+      }
+      syncQueueUi();
+      screen.renderNow();
+      return true;
+    }
+    return false;
   };
 
   /** Schneidet Anzeige, Transkript und Modell-Verlauf ab diesem Turn ab. */
@@ -3740,6 +4259,10 @@ Bei Konflikten gilt diese Datei.
         await handleMcpViewKey(key);
         continue;
       }
+      if (queueView) {
+        handleQueueKey(key);
+        continue;
+      }
       if (diffView) {
         handleDiffKey(key);
         continue;
@@ -3770,15 +4293,23 @@ Bei Konflikten gilt diese Datei.
       // Globale Tab-Shortcuts funktionieren auch, während ein Turn läuft.
       if (await handleTabShortcut(key)) continue;
 
+      // Queue-Shortcuts (Alt+↑/↓, Alt+X, Alt+E, Alt+Enter) – auch während eines Turns.
+      if (handleQueueShortcut(key)) continue;
+
       if (busy) {
-        if (key.name === "ctrl-c" && turnState.controller) {
+        // Ctrl+C und Esc brechen den Lauf ab; die Queue bleibt erhalten.
+        if ((key.name === "ctrl-c" || key.name === "escape") && turnState.controller) {
+          // Esc schließt zuerst ein offenes @-Menü oder eine Auswahl.
+          if (key.name === "escape" && (mentionMenu || selectionRange())) {
+            await handleEditKey(key);
+            continue;
+          }
           screen.setStatus("Bricht ab…");
           screen.renderNow();
           turnState.controller.abort();
           continue;
         }
-        // Tippen bleibt erlaubt, damit /btw während des Turns funktioniert –
-        // submit blockt normale Turns, solange eine Antwort läuft.
+        // Tippen bleibt offen: Enter reiht in die Queue ein, Alt+Enter steert.
         await handleEditKey(key);
         continue;
       }
@@ -3794,6 +4325,9 @@ Bei Konflikten gilt diese Datei.
     raceControllers.clear();
     for (const controller of btwControllers.values()) controller.abort();
     btwControllers.clear();
+    if (subAgentTimer) clearInterval(subAgentTimer);
+    // Laufende Turns (inkl. Sub-Agents) sauber abbrechen.
+    for (const tab of tabs) tab.controller?.abort();
     for (const tab of tabs) persistTab(tab);
     process.removeListener("exit", onExit);
     disposeMcpCleanup();

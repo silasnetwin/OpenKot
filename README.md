@@ -32,6 +32,8 @@
 - **Live-Telemetrie** – Stoppuhr, tok/s live + Sparkline, TTFT, ETA, Kontext-Balken (`▰▱`) mit Farbampel, Session-Kosten und Dienst-Status (Ollama, Git, Ripgrep, MCP) – ab 100 Spalten, per `/sidebar` umschaltbar.
 - **Smart Context** – sobald du `@` tippst, erscheint direkt über der Eingabe ein gefiltertes Datei-Dropdown (max. 6 Treffer mit Pfad, Größe und Token-Schätzung): `↑/↓` wählt, `Tab` vervollständigt den Pfad und hängt die Datei als Kontext an. `@datei` oder `@src/` im Input wird beim Senden automatisch expandiert; projektbezogene Fragen bekommen git status, Diffs und Regeln automatisch dazu. Ab 80 % Kontext-Auslastung werden alte Turns komprimiert.
 - **/btw – parallele Nebenfrage** – `/btw <frage>` geht auch mitten in einem laufenden Turn: ein eigener, leichter Read-only-Request mit Repo-Kontext antwortet in einer abgesetzten BTW-Notizkarte (`[Schließen]` oder automatisch weg beim nächsten Turn), ohne die Haupt-Session zu stoppen oder zu verändern.
+- **Sub-Agents** – der Haupt-Agent delegiert über `spawnSubAgent` an isolierte Worker (`research`, `coder`, `reviewer`, `blender`, `mcp`, `general`): eigener Verlauf, eigenes Step-Limit, nur das kompakte Endergebnis plus geänderte Dateien kommen zurück. Mehrere Aufrufe im selben Step laufen parallel, Schreibzugriffe gehen durch dieselbe Bestätigungs-Queue wie im Haupt-Chat, und ein Abbruch des Tabs reißt alle Worker mit. Live-Status im Chat (`┃ ▸ Sub-Agent [research] …`) und in der Sidebar (`SUB-AGENTS (2 aktiv)` mit Spinner); `/subagent <rolle> <aufgabe>` startet auch manuell.
+- **Prompt-Queue** – während der Agent streamt, bleibt die Eingabe offen: `Enter` reiht die Nachricht in die Tab-eigene Warteschlange, `Alt+Enter` (oder `/steer <text>`) injiziert sie per nativem Steering am nächsten Step-Ende als Zwischenanweisung. Die Queue-Leiste über der Eingabe zeigt alle Einträge (`Alt+↑/↓` sortieren, `Alt+X` löschen, `Alt+E` zurück in den Editor), `/queue` öffnet die Verwaltung (`clear`, `pause`, `resume`), und nach dem Turn läuft Element 1 automatisch weiter. `Esc` bricht den Lauf ab, die Queue bleibt erhalten.
 - **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
 - **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
 - **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.config/openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
@@ -115,6 +117,9 @@ ok check        # oder direkt: Änderungen prüfen
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
 | `/mcp [list\|reload\|add\|reconnect]` | MCP-Hub: Server verbinden/an/aus, Presets, Tools inspizieren – `add <name> <command> [args…]` oder `reconnect <name>` |
+| `/queue [clear\|pause\|resume]` | Prompt-Queue ansehen, bearbeiten, sortieren, leeren oder pausieren |
+| `/steer <text>` | Zwischenanweisung per nativem Steering am nächsten Step-Ende einschieben (auch `Alt+Enter`) |
+| `/subagent <rolle> <aufgabe>` | Manuellen Sub-Agent starten (`research`, `coder`, `reviewer`, `blender`, `mcp`, `general`) |
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
@@ -173,6 +178,7 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `remember` | Merkt Fakten in `MEMORY.md` (global/projekt) oder vergisst sie wieder. |
 | `updateContext` | Pflegt `CONTEXT.md`: Sektion (`focus`, `done`, `decisions`, `next`, `files`) ergänzen/ersetzen oder kompletten Inhalt übernehmen. |
 | `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
+| `spawnSubAgent` | Startet isolierte Sub-Agents (`role`, `task`, optional `model`) – parallel bei mehreren Calls, Rückgabe nur Endergebnis + geänderte Dateien. |
 
 ## Provider
 

@@ -24,6 +24,8 @@ export interface ToolRuntime {
   onFileWrite?(path: string, before: string | null): void;
   /** Nach einem updateContext – setzt den Auto-Sync-Anker des Tabs zurück. */
   onContextUpdate?(): void;
+  /** Startet einen isolierten Sub-Agenten (nur Voll-TUI) und liefert das Endergebnis. */
+  runSubAgent?(input: { role: string; task: string; model?: string }): Promise<string>;
 }
 
 export type ToolProfile = "review" | "full";
@@ -348,6 +350,25 @@ function makeUpdateContextTool(runtime: ToolRuntime) {
   });
 }
 
+function makeSpawnSubAgentTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Startet einen isolierten Sub-Agenten für eine unabhängige Teilaufgabe. Mehrere Aufrufe im selben Step laufen parallel (Promise.all). Der Sub-Agent hat einen eigenen, sauberen Verlauf und ein eigenes Step-Limit – zurück kommt nur ein kompaktes Endergebnis plus Liste der geänderten Dateien. Rollen: research (read-only), coder (schreibt Code), reviewer (prüft Diffs/Tests), blender/mcp (MCP-Tools), general. Schreibende oder destruktive Aktionen laufen über dieselbe Bestätigung wie im Haupt-Chat.",
+    inputSchema: z.object({
+      role: z
+        .enum(["research", "coder", "reviewer", "blender", "mcp", "general"])
+        .default("general")
+        .describe("Spezialisierung des Sub-Agenten"),
+      task: z.string().min(1).describe("Klare Aufgabe inkl. relevantem Kontext – der Sub-Agent sieht den Chat nicht"),
+      model: z.string().optional().describe("Optionales Modell für die Teilaufgabe (Standard: aktives Tab-Modell)"),
+    }),
+    execute: async ({ role, task, model }) => {
+      if (!runtime.runSubAgent) return "Fehler: Sub-Agents sind in diesem Modus nicht verfügbar.";
+      return runtime.runSubAgent({ role, task, model });
+    },
+  });
+}
+
 interface CaptureResult {
   code: number | null;
   stdout: string;
@@ -579,6 +600,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.deleteFile = makeDeleteFileTool(runtime);
     tools.remember = makeRememberTool(runtime);
     tools.updateContext = makeUpdateContextTool(runtime);
+    tools.spawnSubAgent = makeSpawnSubAgentTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
   }
   return tools;
