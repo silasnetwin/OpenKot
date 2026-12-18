@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import chalk from "chalk";
-import { generateText } from "ai";
+import { asSchema, dynamicTool, generateText, jsonSchema, streamText } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildSpecialContext, addMemory, SPECIAL_CONTEXTS } from "../src/agent/context.js";
 import {
@@ -1442,6 +1442,42 @@ try {
     );
     const permissive = sanitizeJsonSchema({ type: "object", additionalProperties: true }) as Record<string, unknown>;
     check(permissive.additionalProperties === true, "Schema: zusätzliche Felder bleiben erlaubt");
+
+    // Echter MCP-Pfad: das AI SDK liefert inputSchema bereits als jsonSchema(...)-Wrapper.
+    // Dieser Wrapper darf nie geklont werden, sonst ruft asSchema() ihn als Funktion auf.
+    const mcpTool = dynamicTool({
+      description: "MCP-Schema-Test",
+      inputSchema: jsonSchema({
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          nested: {
+            type: "object",
+            properties: { count: { type: "number" } },
+            propertyNames: { pattern: "^[a-z]+$" },
+          },
+        },
+        propertyNames: { pattern: "^[a-z]+$" },
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+      }),
+      execute: async () => "ok",
+    });
+    const sanitizedMcp = sanitizeToolDefinition(mcpTool);
+    const resolved = (await asSchema(sanitizedMcp.inputSchema).jsonSchema) as Record<string, any>;
+    check(resolved.type === "object" && resolved.properties?.path?.type === "string", "MCP-Tool-Schema bleibt gültig");
+    check(
+      resolved.propertyNames === undefined && resolved.$schema === undefined,
+      "MCP-Tool-Schema: Wrapper überlebt, propertyNames/$schema weg",
+    );
+    check(resolved.properties.nested.propertyNames === undefined, "MCP-Tool-Schema: verschachtelte propertyNames weg");
+
+    // Beweis gegen "schema is not a function": echte streamText-Tool-Konvertierung.
+    const schemaModel = new MockLanguageModelV4({ doStream: [textStream("ok")] });
+    const schemaRun = streamText({ model: schemaModel, tools: { mcp_schema_test: sanitizedMcp }, prompt: "hi" });
+    await schemaRun.consumeStream();
+    const sentTools = schemaModel.doStreamCalls[0]?.tools ?? [];
+    check(sentTools.length === 1 && sentTools[0].name === "mcp_schema_test", "MCP-Tool kommt beim Mock-Provider an");
+    check(JSON.stringify(sentTools[0].inputSchema).includes("nested"), "Verschachteltes Schema überlebt die Konvertierung");
   }
 
   // ── Sidebar-Höhe: DIENSTE bleibt immer sichtbar ────────────────────
