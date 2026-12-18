@@ -1,13 +1,17 @@
 import type { LanguageModel, ModelMessage, ToolSet } from "ai";
 import { runAgentTurn } from "./engine.js";
 import { createAgentTools, type ToolRuntime } from "./tools.js";
-import { baseSystemPrompt } from "./system.js";
+import { withOllamaSettings } from "./ollamaProvider.js";
 import { isAbortError } from "./errors.js";
 
 /**
  * Sub-Agents: isolierte Worker mit eigenem Verlauf, eigenem Step-Limit und
  * derselben Bestätigungs-Queue wie der Haupt-Agent. Der Haupt-Chat bekommt nur
  * das kompakte Endergebnis plus geänderte Dateien zurück.
+ *
+ * Wichtig für kleine lokale Modelle: Der Sub-Agent sieht NIE den Haupt-Verlauf,
+ * bekommt einen minimalen System-Prompt, nur rollenrelevante Tools und ein
+ * kleines Kontextfenster – sonst bricht die Geschwindigkeit ein.
  */
 
 export const SUB_AGENT_ROLES = ["research", "coder", "reviewer", "blender", "mcp", "general"] as const;
@@ -78,27 +82,54 @@ const ROLE_INSTRUCTIONS: Record<SubAgentRole, string> = {
 };
 
 /**
- * Toolset je Rolle: research strikt read-only, reviewer ohne Schreibzugriff,
- * coder/general voll, mcp/blender mit den MCP-Tools.
+ * Toolset je Rolle – strikt whitelisted statt „alles, dann löschen“.
+ * blender/mcp bekommen AUSSCHLIESSLICH MCP-Tools: bei 9B-Modellen spart das
+ * tausende Schema-Tokens pro Step (kein readFile/writeFile/searchCode/…).
+ * spawnSubAgent ist in keiner Rolle enthalten – Sub-Agents spawnen nie weiter.
  */
-export function toolsForRole(role: SubAgentRole, runtime: ToolRuntime, mcpTools: ToolSet = {}): ToolSet {
-  const tools = createAgentTools("full", runtime);
-  if (role === "research") {
-    for (const name of ["writeFile", "deleteFile", "runCommand", "remember", "updateContext"]) delete tools[name];
-  } else if (role === "reviewer") {
-    delete tools.writeFile;
-    delete tools.deleteFile;
-  }
+const ROLE_TOOL_NAMES: Record<SubAgentRole, readonly string[]> = {
+  research: ["readFile", "searchCode", "gitInfo"],
+  coder: ["readFile", "writeFile", "deleteFile", "searchCode", "gitInfo", "runCommand"],
+  reviewer: ["readFile", "searchCode", "gitInfo", "runCommand"],
+  blender: [],
+  mcp: [],
+  general: ["readFile", "writeFile", "deleteFile", "searchCode", "gitInfo", "runCommand"],
+};
 
-  if (role === "mcp" || role === "general") Object.assign(tools, mcpTools);
-  else if (role === "blender") {
+export function toolsForRole(role: SubAgentRole, runtime: ToolRuntime, mcpTools: ToolSet = {}): ToolSet {
+  const all = createAgentTools("full", runtime);
+  const tools: ToolSet = {};
+  for (const name of ROLE_TOOL_NAMES[role]) {
+    if (all[name]) tools[name] = all[name];
+  }
+  if (role === "mcp" || role === "general") {
+    Object.assign(tools, mcpTools);
+  } else if (role === "blender") {
     // Blender-Rolle: bevorzugt die blender-Tools, sonst alle MCP-Tools.
     const blenderTools = Object.fromEntries(
       Object.entries(mcpTools).filter(([name]) => name.toLowerCase().startsWith("mcp_blender")),
     );
     Object.assign(tools, Object.keys(blenderTools).length > 0 ? blenderTools : mcpTools);
   }
+  delete tools.spawnSubAgent;
   return tools;
+}
+
+/** Ultra-kompakter System-Prompt (~300–500 Tokens statt voller Haupt-Prompt). */
+export function subAgentSystemPrompt(role: SubAgentRole, cwd: string, maxSteps: number): string {
+  const mcpOnly = role === "blender" || role === "mcp";
+  return [
+    `Du bist openKot Sub-Agent [${role}] im Ordner ${cwd}.`,
+    ROLE_INSTRUCTIONS[role],
+    "Regeln:",
+    "- Antworte auf Deutsch, per Du, ohne Emojis; keine langen Erklärungen oder Code-Dumps.",
+    "- Thinking ist AUS: plane höchstens einen Satz, dann handle direkt – keine Selbstprüfungs-Schleifen.",
+    mcpOnly
+      ? "- Wenn keine MCP-Tools verbunden sind, sage das kurz und verweise auf /mcp."
+      : "- Wenn die Aufgabe Dateien oder Code betrifft: erst suchen (searchCode) oder lesen (readFile) – Dateipfade nie raten.",
+    `- Maximal ${maxSteps} Tool-Steps; wiederhole fehlgeschlagene Aufrufe nicht blind.`,
+    "Ergebnis am Ende kompakt: was ist jetzt anders, geänderte Dateien, offene Punkte. Belege Pfade mit tatsächlich gelesenen Dateien.",
+  ].join("\n");
 }
 
 function errorText(error: unknown): string {
@@ -144,24 +175,15 @@ export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentRes
     },
   };
   const tools = toolsForRole(role, subRuntime, mcpTools);
-  // Keine Verschachtelung: ein Sub-Agent startet keine weiteren Sub-Agents.
-  delete tools.spawnSubAgent;
+  // Isoliert: genau EINE User-Nachricht – der Haupt-Chat-Verlauf wird nie übergeben.
   const messages: ModelMessage[] = [{ role: "user", content: task }];
-  const system = `${baseSystemPrompt(cwd)}
-
-<sub-agent rolle="${role}">
-Du läufst als isolierter Sub-Agent des Haupt-Agenten – ohne dessen Chat-Verlauf.
-${ROLE_INSTRUCTIONS[role]}
-Arbeite selbstständig mit max. ${maxSteps} Tool-Steps. Antworte am Ende kompakt mit:
-- Ergebnis/Zusammenfassung (was ist jetzt anders?)
-- geänderten Dateien
-- offenen Punkten
-Keine langen Code-Dumps – der Haupt-Agent bekommt nur dein Endergebnis.
-</sub-agent>`;
+  const system = subAgentSystemPrompt(role, cwd, maxSteps);
+  // num_ctx 8192 + Thinking aus: KV-Cache bleibt im VRAM statt im System-RAM.
+  const subModel = withOllamaSettings(model, { numCtx: 8192, think: false });
 
   try {
     const result = await runAgentTurn({
-      model,
+      model: subModel,
       system,
       messages,
       tools,

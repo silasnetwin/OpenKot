@@ -28,6 +28,8 @@ export const INSTANT_SLASH_COMMANDS = [
   "setup",
   "media",
   "attach",
+  "think",
+  "nothink",
 ] as const;
 
 /** Zerlegt "/mcp add foo" in Name und Rest. */

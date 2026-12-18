@@ -26,6 +26,7 @@ import {
   saveConfig,
   setOpenCodeSessionId,
   bestOpenCodeFreeModel,
+  thinkEnabled,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
@@ -541,6 +542,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     ensureContextFile(resolveContextLocation(folder));
     const record = createSession({ provider: config.provider, model: config.model });
     const tabStats = new SessionStats({ provider: config.provider, model: config.model });
+    tabStats.setThink(thinkEnabled(config));
     const tabJournal = new WriteJournal();
     const tab: ChatTab = {
       turns: [],
@@ -717,7 +719,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     };
     tab.session = new AgentSession({
       model: activeModel,
-      system: baseSystemPrompt(folder),
+      system: baseSystemPrompt(folder, { think: thinkEnabled(config) }),
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
@@ -980,6 +982,27 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       tab.session.setModel(model);
       tab.stats.setModel(info);
     }
+  };
+
+  /**
+   * /think: Thinking global umschalten (persistiert), Modell neu auflösen und
+   * die Sidebar aktualisieren. Sub-Agents bleiben unabhängig davon kurz.
+   */
+  const setThinkMode = (next: boolean): void => {
+    config = { ...config, think: next };
+    saveConfig(config);
+    for (const tab of tabs) tab.stats.setThink(next);
+    try {
+      const nextModel = resolveModel(config);
+      activeModel = nextModel;
+      applyModelToTabs(nextModel, { provider: config.provider, model: config.model });
+    } catch {
+      // Modell bleibt aktiv – der Modus greift beim nächsten Start.
+    }
+    recorder.line(
+      kot(`Think: ${next ? "AN (Tief)" : "AUS (Schnell)"}${next ? "" : " · Sub-Agents denken immer kurz"}`),
+    );
+    screen.scheduleRender();
   };
 
   const closeTab = (index: number): void => {
@@ -1246,7 +1269,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
 
     try {
       // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
-      turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd)}${mcpManager.promptBlock()}`);
+      turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config) })}${mcpManager.promptBlock()}`);
 
       // Multimodale Anhänge: nativ, per Media-Provider oder per Keyframes zerlegen.
       let userInput: string | UserContent = prompt;
@@ -1479,7 +1502,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const auto = collectAutoContext(task, cwd);
     const left = generateText({
       model: activeModel,
-      system: baseSystemPrompt(cwd),
+      system: baseSystemPrompt(cwd, { think: thinkEnabled(config) }),
       prompt: [task, auto.text].filter(Boolean).join("\n\n"),
       maxOutputTokens: 900,
       abortSignal: controller.signal,
@@ -1522,7 +1545,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       const result = await generateText({
         model: activeModel,
-        system: `${baseSystemPrompt(cwd)}
+        system: `${baseSystemPrompt(cwd, { think: thinkEnabled(config) })}
 
 BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 Ändere keine Dateien, starte keine Befehle und fasse dich kurz (max. ~120 Wörter).`,
@@ -3462,6 +3485,7 @@ Bei Konflikten gilt diese Datei.
       "  /copy     – letzten Codeblock in die Zwischenablage kopieren",
       "  /undo     – letzten Austausch inkl. Dateiänderungen zurücknehmen",
       "  /update   – auf eine neue openKot-Version aktualisieren (git pull, build, link)",
+      "  /think    – Thinking an/aus (schnell vs. tief) · /nothink erzwingt AUS",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
       "",
@@ -3880,6 +3904,18 @@ Bei Konflikten gilt diese Datei.
       case "update":
         await runUpdateFlow();
         return;
+      case "think":
+      case "nothink": {
+        const arg = rest.toLowerCase();
+        const next =
+          name === "nothink" || ["off", "aus", "false", "no"].includes(arg)
+            ? false
+            : ["on", "an", "true", "yes"].includes(arg)
+              ? true
+              : !thinkEnabled(config);
+        setThinkMode(next);
+        break;
+      }
       case "check":
         slashBusy = true;
         try {

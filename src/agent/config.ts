@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openKotVersionNumber } from "../lib/banner.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
+import { createOllamaChatModel } from "./ollamaProvider.js";
 import { withOpenCodeFallback } from "./opencodeRouter.js";
 
 export const PROVIDERS = ["ollama", "opencode", "openai", "anthropic", "google", "openrouter", "custom"] as const;
@@ -39,6 +40,15 @@ export interface CkConfig {
   providers: Partial<Record<ProviderName, ProviderSettings>>;
   /** Optionale Media-Backends für Bild/Audio/Video. */
   media?: MediaSettings;
+  /** Thinking-Modus für Reasoning-Modelle (qwen3.5 …): true = tief, false/undefined = schnell. */
+  think?: boolean;
+  /** Kontextfenster für Ollama im Haupt-Chat (Default 32768; Sub-Agents immer 8192). */
+  ollamaNumCtx?: number;
+}
+
+/** Thinking aktiv? Default ist bewusst AUS (schnelle Tool-Calls). */
+export function thinkEnabled(config: CkConfig): boolean {
+  return config.think === true;
 }
 
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
@@ -182,6 +192,8 @@ function readStoredConfig(): CkConfig | null {
       model: typeof parsed.model === "string" ? parsed.model : "",
       providers: parsed.providers ?? {},
       media: parsed.media && typeof parsed.media === "object" ? parsed.media : undefined,
+      think: parsed.think === true,
+      ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
     };
   } catch {
     return null;
@@ -242,6 +254,8 @@ export function loadConfig(): CkConfig {
     model: model || DEFAULT_MODELS[provider],
     providers: stored?.providers ?? {},
     media: stored?.media,
+    think: stored?.think,
+    ollamaNumCtx: stored?.ollamaNumCtx,
   };
 }
 
@@ -333,12 +347,12 @@ function resolveModelBase(config: CkConfig): LanguageModel {
       return createOpenAI({ apiKey, baseURL, name: "custom" }).chat(modelId);
     }
     case "ollama":
-      // Ollama über den OpenAI-kompatiblen Endpoint – kein Extra-Paket nötig.
-      return createOpenAI({
-        baseURL: `${ollamaBaseURL(config)}/v1`,
-        apiKey: "ollama",
-        name: "ok-ollama",
-      }).chat(modelId);
+      // Nativer /api/chat-Provider: num_ctx, think und keep_alive wirklich steuerbar.
+      return createOllamaChatModel(modelId, {
+        baseURL: ollamaBaseURL(config),
+        think: thinkEnabled(config),
+        numCtx: config.ollamaNumCtx ?? 32_768,
+      });
   }
 }
 

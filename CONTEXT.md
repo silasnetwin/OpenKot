@@ -44,6 +44,12 @@
 - Auto-Updater: Hintergrund-Check des Repo-Manifests, Hinweis auf dem Startscreen und /update
 - /update führt dieselben Schritte wie der Installer aus (git pull, npm install, build, link) – mit Bestätigung, Fortschritt und Fehler-Tail
 - Update-Check mit 30-Minuten-Cache (~/.config/openkot/update-check.json) und stiller Offline-Behandlung
+- Nativer Ollama-Provider (/api/chat) mit steuerbarem num_ctx, think und keep_alive statt OpenAI-kompatiblem Endpoint
+- Sub-Agents: isolierter Minimal-Prompt, strikte Rollen-Tool-Whitelist (blender/mcp nur MCP), num_ctx 8192 und think aus
+- /think und /nothink als Toggle (persistiert), Think-Zeile in der Sidebar unter SPEED, Anti-Overthinking-Direktive bei Think AUS
+- Prompt-Budget: CONTEXT.md max. 2500 Zeichen, MEMORY.md max. 2000 Zeichen im System-Prompt
+- Haupt-Chat nutzt Ollama-Kontextfenster 32768 (per ollamaNumCtx konfigurierbar)
+- Messung qwen3.5:9b: 8k-Kontext ~35 tok/s vs. 64k ~19 tok/s (kurzer Prompt; bei langen Prompts größerer Abstand)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
@@ -60,6 +66,9 @@
 - OpenCode-Fallback ist eine AI-SDK-Middleware um das Free-Modell – transparent, ohne UI-Eingriff
 - OpenCode-Credentials werden nur importiert und Free-Modelle nur bei frischer Installation oder aktiver OpenCode-Nutzung aktiviert – bewusste Provider-Wahl bleibt unangetastet
 - Updater bevorzugt ~/.openkot/app (Installer) und fällt auf den laufenden Git-Checkout zurück; Versions-Check ist ein einzelner HTTP-GET, nie blockierend
+- Ollama läuft über einen eigenen LanguageModelV4-Provider auf /api/chat; ein alter Server ohne think-Feld wird bei 400 automatisch ohne think retryt (Cache)
+- Sub-Agent-Tools werden per Whitelist gebaut statt nachträglich gelöscht; spawnSubAgent ist in keiner Rolle enthalten
+- Thinking ist global standardmäßig AUS; Sub-Agents denken unabhängig davon immer kurz (think false, num_ctx 8192)
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -78,3 +87,4 @@
 - src/tui/opencodeImport.ts, src/agent/opencodeRouter.ts, src/agent/config.ts, src/tui/connectModal.ts, src/tui/chat.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/tui/mcpView.ts, src/tui/chat.ts, test/features.test.ts
 - src/lib/updater.ts, src/tui/screen.ts, src/tui/chat.ts, src/tui/palette.ts, src/tui/completion.ts, test/features.test.ts
+- src/agent/ollamaProvider.ts, src/agent/config.ts, src/agent/subAgent.ts, src/agent/system.ts, src/tui/chat.ts, src/tui/sidebar.ts, src/tui/stats.ts, src/tui/slash.ts, test/features.test.ts

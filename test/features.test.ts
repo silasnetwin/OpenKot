@@ -36,7 +36,13 @@ import {
 } from "../src/media/generate.js";
 import { renderHalfBlocks } from "../src/media/preview.js";
 import { createMediaViewState, handleMediaKey, renderMediaBox } from "../src/tui/mediaView.js";
-import { formatSubAgentResult, isSubAgentRole, toolsForRole } from "../src/agent/subAgent.js";
+import { formatSubAgentResult, isSubAgentRole, subAgentSystemPrompt, toolsForRole } from "../src/agent/subAgent.js";
+import {
+  createOllamaChatModel,
+  OllamaChatModel,
+  toOllamaMessages,
+  withOllamaSettings,
+} from "../src/agent/ollamaProvider.js";
 import { moveQueueIndex, queueBarLines, removeQueueIndex } from "../src/tui/queueBar.js";
 import { renderQueueBox } from "../src/tui/queueView.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
@@ -87,6 +93,7 @@ import {
   bestOpenCodeFreeModel,
   OPENCODE_FREE_MODELS,
   openCodeRequestHeaders,
+  resolveModel,
   setOpenCodeSessionId,
 } from "../src/agent/config.js";
 import { isRetryableOpenCodeError, withOpenCodeFallback } from "../src/agent/opencodeRouter.js";
@@ -1267,6 +1274,108 @@ try {
     );
     updateScreen.setUpdateNotice(null);
     check(!updateScreen.compose().map(stripAnsi).join("\n").includes("Update verfügbar"), "Hinweis lässt sich ausblenden");
+  }
+
+  // ── Ollama nativ: Message-Mapping, Settings, Sub-Agent-Kompaktierung ──
+  {
+    const mapped = toOllamaMessages([
+      { role: "system", content: "System" },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Zeig das Bild" },
+          { type: "file", mediaType: "image/png", data: { type: "data", data: Buffer.from("img").toString("base64") } },
+        ],
+      },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "Ich lese." },
+          { type: "tool-call", toolCallId: "c1", toolName: "readFile", input: { path: "a.ts" } },
+        ],
+      },
+      {
+        role: "tool",
+        content: [{ type: "tool-result", toolCallId: "c1", toolName: "readFile", output: { type: "text", value: "inhalt" } }],
+      },
+    ] as never);
+    check(mapped[0].role === "system" && mapped[0].content === "System", "Ollama: System-Message bleibt System");
+    check(mapped[1].images?.length === 1 && mapped[1].content.includes("Zeig das Bild"), "Ollama: Bild wird zu images[]");
+    check(mapped[2].tool_calls?.[0]?.function.name === "readFile", "Ollama: Tool-Calls werden gemappt");
+    check(
+      mapped[3].role === "tool" && mapped[3].content === "inhalt" && mapped[3].tool_name === "readFile",
+      "Ollama: Tool-Ergebnis wird Tool-Message",
+    );
+
+    const plainModel = createOllamaChatModel("qwen3.5:9b", { baseURL: "http://localhost:11434" });
+    const fast = withOllamaSettings(plainModel, { numCtx: 8192, think: false }) as OllamaChatModel;
+    check(
+      fast instanceof OllamaChatModel && fast.settings.numCtx === 8192 && fast.settings.think === false,
+      "Ollama: Sub-Agent-Settings überschreiben num_ctx und think",
+    );
+    const foreign = { specificationVersion: "v4" } as never;
+    check(withOllamaSettings(foreign, { numCtx: 8192 }) === foreign, "Ollama-Settings lassen fremde Modelle unangetastet");
+
+    const resolved = resolveModel({ provider: "ollama", model: "qwen3.5:9b", providers: {} }) as OllamaChatModel;
+    check(
+      resolved instanceof OllamaChatModel &&
+        resolved.settings.think === false &&
+        resolved.settings.numCtx === 32_768,
+      "Ollama nutzt den nativen Provider (Think AUS, 32k Haupt-Kontext)",
+    );
+    const customCtx = resolveModel({
+      provider: "ollama",
+      model: "qwen3.5:9b",
+      providers: {},
+      ollamaNumCtx: 16_384,
+    }) as OllamaChatModel;
+    check(customCtx.settings.numCtx === 16_384, "ollamaNumCtx überschreibt das Haupt-Kontextfenster");
+    const deep = resolveModel({ provider: "ollama", model: "qwen3.5:9b", providers: {}, think: true }) as OllamaChatModel;
+    check(deep.settings.think === true, "/think AN wird an den Provider gereicht");
+
+    const thinkPrompt = baseSystemPrompt(standalone, { think: false });
+    check(thinkPrompt.includes("Thinking ist AUS"), "Anti-Overthinking-Direktive bei Think AUS");
+    check(!baseSystemPrompt(standalone, { think: true }).includes("Thinking ist AUS"), "Keine Direktive bei Think AN");
+
+    // CONTEXT.md wird im Prompt auf ~2500 Zeichen gekappt.
+    const bigContext = resolveContextLocation(standalone);
+    writeFileSync(bigContext.path, `# Kontext\n\n## Fokus\n${"- langer eintrag\n".repeat(500)}`, "utf8");
+    const cappedBlock = contextPromptBlock(standalone);
+    check(cappedBlock.includes("gekürzt") && cappedBlock.length < 4000, "CONTEXT.md wird im Prompt gekappt");
+
+    const compact = subAgentSystemPrompt("research", dir, 8);
+    check(compact.length < 2200, "Sub-Agent-Prompt bleibt kompakt");
+    check(
+      !compact.includes("<soul>") && !compact.includes("<handoff-context>") && !compact.includes("<operating-manual>"),
+      "Sub-Agent-Prompt lädt keine Haupt-Kontexte",
+    );
+    check(compact.includes("research") && compact.includes("Thinking ist AUS"), "Sub-Agent-Prompt nennt Rolle und Denk-Modus");
+
+    const subRuntime = { cwd: dir, confirm: async () => "no" as const, notify: () => {} };
+    const localMcp = { mcp_blender_get_scene: { description: "x" } } as never;
+    const blenderSet = toolsForRole("blender", subRuntime, localMcp);
+    check(
+      blenderSet.readFile === undefined && blenderSet.writeFile === undefined && blenderSet.spawnSubAgent === undefined,
+      "Blender-Sub-Agent bekommt nur MCP-Tools",
+    );
+    const mcpSet = toolsForRole("mcp", subRuntime, localMcp);
+    check(mcpSet.mcp_blender_get_scene !== undefined && mcpSet.searchCode === undefined, "MCP-Sub-Agent bekommt nur MCP-Tools");
+    const coderSet = toolsForRole("coder", subRuntime);
+    check(
+      Object.keys(coderSet).sort().join(",") === "deleteFile,gitInfo,readFile,runCommand,searchCode,writeFile",
+      "Coder bekommt genau die sechs Tools",
+    );
+    for (const role of ["research", "coder", "reviewer", "blender", "mcp", "general"] as const) {
+      check(toolsForRole(role, subRuntime, localMcp).spawnSubAgent === undefined, `Kein rekursives spawnSubAgent (${role})`);
+    }
+
+    // Think-Zeile in der Sidebar.
+    const thinkStats = new SessionStats({ provider: "ollama", model: "qwen3.5:9b" });
+    const offText = stripAnsi(renderSidebarPanel({ stats: thinkStats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n"));
+    check(/Think\s+AUS/.test(offText), "Sidebar zeigt Think AUS");
+    thinkStats.setThink(true);
+    const onText = stripAnsi(renderSidebarPanel({ stats: thinkStats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n"));
+    check(/Think\s+AN/.test(onText), "Sidebar zeigt Think AN");
   }
 
   // ── Git: non-blockende Varianten für die TUI ───────────────────────

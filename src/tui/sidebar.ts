@@ -138,6 +138,7 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
       width,
     ),
   );
+  lines.push(statRow("Think", stats.think ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width));
   lines.push(statRow("Verlauf", spark ? brand.sand(spark) : chalk.gray("–"), width));
   lines.push(statRow("TTFT", bold(brand.white(ttft === null ? "–" : formatDuration(ttft))), width));
   lines.push(

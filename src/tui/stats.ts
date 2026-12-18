@@ -109,6 +109,14 @@ export class SessionStats {
 
   status: AgentStatus = "Bereit";
 
+  /** Thinking-Modus der Sitzung (global aus der Config) – nur Anzeige. */
+  think = false;
+
+  /** /think: Modus umschalten (gilt für alle Tabs). */
+  setThink(enabled: boolean): void {
+    this.think = enabled;
+  }
+
   /** Sitzung gesamt. */
   turns = 0;
   toolCalls = 0;

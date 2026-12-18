@@ -1,7 +1,9 @@
 import { loadMemories, loadProjectRules, loadSouls } from "./context.js";
 import { displayContextPath, loadContextForPrompt } from "./contextFile.js";
 
-const MAX_PROMPT_CONTEXT_CHARS = 12_000;
+/** Prompt-Budget: lokale 9B-Modelle zahlen jedes Zeichen im Prefill mit. */
+const MAX_PROMPT_CONTEXT_CHARS = 2_500;
+const MAX_PROMPT_MEMORY_CHARS = 2_000;
 
 /**
  * Layer 4: aktueller Arbeitsstand aus CONTEXT.md plus die Pflege-Regel für
@@ -27,7 +29,7 @@ CONTEXT.md ist das Handoff für den nächsten Chat:
   return `${fileBlock}${ruleBlock}`;
 }
 
-export function baseSystemPrompt(cwd: string): string {
+export function baseSystemPrompt(cwd: string, options: { think?: boolean } = {}): string {
   // Dreistufig: SOUL.md = Identität, AGENTS.md = Betriebsanleitung, MEMORY.md = Gedächtnis.
   const souls = loadSouls(cwd);
   const soulBlock =
@@ -51,11 +53,22 @@ export function baseSystemPrompt(cwd: string): string {
   const memoryFacts = memories.flatMap((memory) =>
     memory.entries.map((fact) => `- [${memory.scope === "global" ? "global" : "projekt"}] ${fact}`),
   );
+  const memoryText = memoryFacts.join("\n");
+  const cappedMemory =
+    memoryText.length > MAX_PROMPT_MEMORY_CHARS
+      ? `${memoryText.slice(0, MAX_PROMPT_MEMORY_CHARS)}\n… (gekürzt – /memory zeigt alles)`
+      : memoryText;
   const memoryBlock =
     memories.length > 0
       ? `\n\n<long-term-memory>\nLangzeitgedächtnis aus MEMORY.md (global + projekt) – nutze es still, ohne es ungefragt zu wiederholen:\n${
-          memoryFacts.length > 0 ? memoryFacts.join("\n") : "- (noch leer)"
+          memoryFacts.length > 0 ? cappedMemory : "- (noch leer)"
         }\n</long-term-memory>`
+      : "";
+
+  // Thinking aus: klare Anti-Overthinking-Direktive statt minutenlanger Loops.
+  const thinkBlock =
+    options.think === false
+      ? `\n\n<denk-modus>\nThinking ist AUS: antworte direkt und knapp, plane höchstens einen Satz und starte dann das passende Tool. Keine langen Selbstprüfungs-Schleifen, keine mehrfachen Überlegungen zum selben Schritt.\n</denk-modus>`
       : "";
 
   return `Du bist openKot (ok) – ein lockerer, extrem präziser Coding-Agent im Terminal.
@@ -108,5 +121,5 @@ Regeln:
 - Suche erst (searchCode), statt blind zu raten, wo etwas liegt.
 - Erkläre kurz, was du vorhast, bevor du größere Änderungen machst.
 - Keine destruktiven Befehle (rm -rf, git reset --hard, push --force) ohne ausdrückliche Bitte.
-- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}`;
+- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}${thinkBlock}`;
 }
