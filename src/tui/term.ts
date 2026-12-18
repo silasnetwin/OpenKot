@@ -135,6 +135,11 @@ const RESTORE_SEQUENCE = `${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
 /** Ist die Vollbild-TUI gerade im Alternate Screen? */
 let altScreenActive = false;
 
+/** Für den Console-Guard: schreibt die TUI gerade im Vollbild? */
+export function isAltScreenActive(): boolean {
+  return altScreenActive;
+}
+
 /**
  * Setzt das Terminal zuverlässig in den Normalzustand zurück – idempotent und
  * auch aus Signal-/Crash-Handlern aufrufbar. Schreibt nur, wenn die TUI den

@@ -16,6 +16,7 @@ import {
   type NormalizedMcpServer,
 } from "./config.js";
 import type { McpPreset } from "./presets.js";
+import { sanitizeToolDefinition } from "./schema.js";
 
 /**
  * Verbindet mehrere MCP-Server parallel (stdio/http/sse), hält ihre Tools
@@ -312,7 +313,12 @@ export class MCPManager {
       const names: string[] = [];
       for (const [toolName, definition] of Object.entries(rawTools)) {
         names.push(toolName);
-        prefixed[prefixedToolName(name, toolName, Object.keys(prefixed))] = this.wrapTool(name, toolName, definition);
+        // Schema vor dem AI SDK bereinigen: propertyNames/$schema raus.
+        prefixed[prefixedToolName(name, toolName, Object.keys(prefixed))] = this.wrapTool(
+          name,
+          toolName,
+          sanitizeToolDefinition(definition),
+        );
       }
       this.connections.set(name, { client, transport: transport ?? ({} as MCPTransport), tools: prefixed });
       state.status = "connected";

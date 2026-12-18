@@ -99,106 +99,110 @@ export interface SidebarInfo {
 export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, height = Number.POSITIVE_INFINITY): string[] {
   const { stats } = info;
   const inner = Math.max(8, width - 2);
-  const lines: string[] = [];
+  const budget = Number.isFinite(height) ? Math.max(0, Math.floor(height)) : Number.POSITIVE_INFINITY;
+  /** Bei knapper Höhe fallen sekundäre Speed-Zeilen zuerst weg. */
+  const compact = budget < 30;
 
   // ── Kopf: Marke, Titel, Modell
-  lines.push(` ${brand.amber("◆")} ${bold(brand.white("openKot"))}`);
-  lines.push(` ${bold(brand.white(truncateAnsi(info.title, inner)))}`);
-  lines.push(` ${chalk.gray(truncateAnsi(`${stats.model.provider} · ${stats.model.model}`, inner))}`);
-  lines.push(rule(width));
+  const headBlock: string[] = [
+    ` ${brand.amber("◆")} ${bold(brand.white("openKot"))}`,
+    ` ${bold(brand.white(truncateAnsi(info.title, inner)))}`,
+    ` ${chalk.gray(truncateAnsi(`${stats.model.provider} · ${stats.model.model}`, inner))}`,
+    rule(width),
+  ];
 
   // ── Kontext
   const percent = stats.contextPercent;
-  lines.push(sectionLabel(" ▸ KONTEXT"));
-  lines.push(
+  const contextBlock: string[] = [
+    sectionLabel(" ▸ KONTEXT"),
     padAnsi(
       ` ${contextColor(percent)(contextBar(percent, Math.max(8, inner - 9)))} ${bold(brand.white(`${Math.round(percent)}%`))} ${chalk.gray("used")}`,
       width,
     ),
-  );
-  lines.push(
     statRow(
       "Tokens",
       `${bold(brand.white(formatTokens(stats.contextTokens)))} ${chalk.gray(`/ ${formatTokens(stats.contextMax)}`)}`,
       width,
     ),
-  );
-  lines.push(rule(width));
+    rule(width),
+  ];
 
-  // ── Live-Telemetrie
+  // ── Live-Telemetrie: Think immer sichtbar, Details nur mit Platz
   const ttft = stats.ttftMs();
   const eta = stats.etaMs();
   const spark = sparkline(stats.recentSpeeds, Math.max(6, inner - 10));
-  lines.push(sectionLabel(" ▸ SPEED"));
-  lines.push(statRow("Zeit", bold(brand.white(formatClock(stats.elapsedMs()))), width));
-  lines.push(
+  const speedBlock: string[] = [
+    sectionLabel(" ▸ SPEED"),
+    statRow("Zeit", bold(brand.white(formatClock(stats.elapsedMs()))), width),
     statRow(
       "Speed",
       `${bold(brand.amber(formatSpeed(stats.liveTokensPerSecond())))} ${chalk.gray(`Ø ${stats.averageTokensPerSecond()?.toFixed(1) ?? "–"}`)}`,
       width,
     ),
-  );
-  lines.push(statRow("Think", stats.think ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width));
-  lines.push(statRow("Verlauf", spark ? brand.sand(spark) : chalk.gray("–"), width));
-  lines.push(statRow("TTFT", bold(brand.white(ttft === null ? "–" : formatDuration(ttft))), width));
-  lines.push(
-    statRow(
-      "ETA",
-      bold(
-        brand.white(
-          !stats.isTurnActive ? "–" : eta === null ? "…" : eta <= 0 ? "gleich" : formatClock(eta),
+    statRow("Think", stats.think ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width),
+  ];
+  if (!compact) {
+    speedBlock.push(
+      statRow("Verlauf", spark ? brand.sand(spark) : chalk.gray("–"), width),
+      statRow("TTFT", bold(brand.white(ttft === null ? "–" : formatDuration(ttft))), width),
+      statRow(
+        "ETA",
+        bold(
+          brand.white(!stats.isTurnActive ? "–" : eta === null ? "…" : eta <= 0 ? "gleich" : formatClock(eta)),
         ),
+        width,
       ),
-      width,
-    ),
-  );
-  lines.push(statRow("Tools", bold(brand.white(String(stats.toolCalls))), width));
-  lines.push(rule(width));
+      statRow("Tools", bold(brand.white(String(stats.toolCalls))), width),
+    );
+  }
+  speedBlock.push(rule(width));
 
-  // ── Sub-Agents: laufende Worker mit Spinner und aktuellem Tool
+  // ── Sub-Agents: laufende Worker (flexibel – darf DIENSTE nie verdrängen)
   const subAgents = info.subAgents ?? [];
+  const subAgentBlock: string[] = [];
   if (subAgents.length > 0) {
     const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
     const spinner = frames[Math.floor(Date.now() / 100) % frames.length];
-    lines.push(sectionLabel(` ▸ SUB-AGENTS (${subAgents.length} aktiv)`));
-    for (const agent of subAgents.slice(0, 4)) {
+    subAgentBlock.push(sectionLabel(` ▸ SUB-AGENTS (${subAgents.length} aktiv)`));
+    const maxRows = compact ? 2 : 4;
+    for (const agent of subAgents.slice(0, maxRows)) {
       const seconds = Math.max(0, Math.round((Date.now() - agent.startedAt) / 1000));
       const label = agent.tool ? `${agent.tool} · ${agent.task}` : agent.task;
-      lines.push(
+      subAgentBlock.push(
         padAnsi(
           ` ${brand.amber(spinner)} ${brand.white(agent.role)} ${chalk.gray(truncateAnsi(label, Math.max(8, inner - 16)))} ${chalk.gray(`${seconds}s`)}`,
           width,
         ),
       );
     }
-    if (subAgents.length > 4) lines.push(` ${chalk.gray(`+${subAgents.length - 4} weitere`)}`);
-    lines.push(rule(width));
+    if (subAgents.length > maxRows) subAgentBlock.push(` ${chalk.gray(`+${subAgents.length - maxRows} weitere`)}`);
+    subAgentBlock.push(rule(width));
   }
 
-  // ── Änderungen: Branch → Basis mit ±Summe, dann die Dateien
+  // ── Änderungen: Branch → Basis mit ±Summe, dann die Dateien (flexibel)
   const changes = info.changes ?? [];
   const added = changes.reduce((sum, change) => sum + change.added, 0);
   const removed = changes.reduce((sum, change) => sum + change.removed, 0);
-  lines.push(sectionLabel(" ▸ ÄNDERUNGEN"));
+  const changesBlock: string[] = [sectionLabel(" ▸ ÄNDERUNGEN")];
   if (changes.length === 0) {
-    lines.push(` ${chalk.gray("sauber – keine offenen Änderungen")}`);
+    changesBlock.push(` ${chalk.gray("sauber – keine offenen Änderungen")}`);
   } else {
     const branch = info.branch ?? "repo";
     const base = info.baseBranch ?? "main";
-    lines.push(
+    changesBlock.push(
       padAnsi(
         ` ${brand.sand(truncateAnsi(branch, Math.max(8, inner - 16)))} ${chalk.gray("→")} ${chalk.gray(base)} ${chalk.green(`+${added}`)} ${brand.coral(`−${removed}`)}`,
         width,
       ),
     );
-    const shown = changes.slice(0, 5);
+    const shown = changes.slice(0, compact ? 3 : 5);
     for (const change of shown) {
       const status =
         change.status === "neu" || change.status.startsWith("?")
           ? brand.amber("neu")
           : brand.sand(change.status.padEnd(2).slice(0, 2));
       const pathWidth = Math.max(6, inner - 14);
-      lines.push(
+      changesBlock.push(
         padAnsi(
           ` ${status} ${brand.white(truncateAnsi(change.path, pathWidth))} ${chalk.green(`+${change.added}`)} ${brand.coral(`−${change.removed}`)}`,
           width,
@@ -206,15 +210,15 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
       );
     }
     if (changes.length > shown.length) {
-      lines.push(` ${chalk.gray(`+${changes.length - shown.length} weitere · /diff`)}`);
+      changesBlock.push(` ${chalk.gray(`+${changes.length - shown.length} weitere · /diff`)}`);
     }
   }
-  lines.push(rule(width));
+  changesBlock.push(rule(width));
 
-  // ── Dienste & MCP
-  lines.push(sectionLabel(" ▸ DIENSTE"));
+  // ── Dienste & MCP – immer zuletzt und mit reserviertem Platz
+  const servicesBlock: string[] = [sectionLabel(" ▸ DIENSTE")];
   if (info.services.length === 0) {
-    lines.push(` ${chalk.gray("… prüfe Dienste")}`);
+    servicesBlock.push(` ${chalk.gray("… prüfe Dienste")}`);
   } else {
     for (const service of info.services) {
       const dot =
@@ -226,12 +230,38 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
               ? chalk.green("●")
               : chalk.red("●");
       const detail = service.detail ? chalk.gray(` ${service.detail}`) : "";
-      lines.push(` ${dot} ${brand.white(service.name)}${detail}`);
+      servicesBlock.push(` ${dot} ${brand.white(service.name)}${detail}`);
     }
   }
 
-  const padded = lines.map((line) => padAnsi(line, width));
-  return height === Number.POSITIVE_INFINITY ? padded : padded.slice(0, Math.max(0, height));
+  // ── Zeilen-Layout: feste Blöcke oben, DIENSTE unten reserviert,
+  //    SUB-AGENTS/ÄNDERUNGEN teilen sich nur den Platz dazwischen.
+  const out: string[] = [];
+  let remaining = budget;
+  const take = (block: string[], reserve = 0): void => {
+    if (block.length === 0 || remaining <= reserve) return;
+    const room = Math.min(block.length, remaining - reserve);
+    if (room <= 0) return;
+    out.push(...block.slice(0, room));
+    remaining -= room;
+  };
+
+  take(headBlock);
+  take(contextBlock);
+  take(speedBlock);
+  const servicesReserve = Math.min(servicesBlock.length, remaining);
+  // Änderungen bekommen mindestens zwei Zeilen, wenn danach noch Platz für
+  // einen Sub-Agent-Eintrag bleibt – so verdrängt beides nie die Dienste.
+  const changesMinimum = Math.min(
+    changesBlock.length,
+    Math.max(0, remaining - servicesReserve - 2),
+  );
+  take(subAgentBlock, servicesReserve + changesMinimum);
+  take(changesBlock, servicesReserve);
+  out.push(...servicesBlock.slice(0, servicesReserve));
+
+  const clamped = Number.isFinite(budget) ? out.slice(0, budget) : out;
+  return clamped.map((line) => padAnsi(line, width));
 }
 
 export interface TopBarInfo {

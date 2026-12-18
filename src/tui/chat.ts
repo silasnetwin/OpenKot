@@ -131,6 +131,7 @@ import {
 } from "../session/store.js";
 import { padAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
+import { installConsoleGuard } from "./consoleGuard.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
@@ -4822,6 +4823,9 @@ Bei Konflikten gilt diese Datei.
 
   // ── Start ──────────────────────────────────────────────────────────
   term.enter();
+  // Fremde SDK-Ausgaben (console.warn/stderr, z. B. „AI SDK Warning“) landen
+  // im Debug-Log statt mitten im TUI-Grid – nur während der Alt-Screen aktiv ist.
+  const disposeConsoleGuard = installConsoleGuard();
   // Bei jeder Größenänderung sofort neu layouten und komplett neu zeichnen.
   const offResize = term.onResizeEvent(() => {
     screen.invalidate();
@@ -5097,6 +5101,7 @@ Bei Konflikten gilt diese Datei.
     screen.setConfirm(null);
     screen.dispose();
     term.dispose();
+    disposeConsoleGuard();
     resetTabTitle();
     setUiOutput(null);
     process.stdout.write(`${kot("Bis bald!")}\n`);

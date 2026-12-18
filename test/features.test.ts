@@ -75,6 +75,8 @@ import {
 import { isInstantSlashCommand, isSlashCommand, parseSlashInput } from "../src/tui/slash.js";
 import { MCP_PRESETS } from "../src/mcp/presets.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub } from "../src/tui/mcpView.js";
+import { sanitizeJsonSchema, sanitizeToolDefinition } from "../src/mcp/schema.js";
+import { installConsoleGuard } from "../src/tui/consoleGuard.js";
 import {
   changedFiles,
   changedFilesAsync,
@@ -1376,6 +1378,105 @@ try {
     thinkStats.setThink(true);
     const onText = stripAnsi(renderSidebarPanel({ stats: thinkStats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n"));
     check(/Think\s+AN/.test(onText), "Sidebar zeigt Think AN");
+  }
+
+  // ── TUI-Schutz: fremde Console-/stderr-Ausgaben landen im Debug-Log ──
+  {
+    const logFile = join(dir, "debug-guard.log");
+    const realWarn = console.warn;
+    let passthrough = "";
+    console.warn = (message?: unknown) => {
+      passthrough += String(message);
+    };
+    const dispose = installConsoleGuard({ logPath: logFile, isActive: () => true });
+    console.warn("AI SDK Warning: propertyNames im Kompatibilitätsmodus");
+    process.stderr.write("SDK stderr noise\n");
+    dispose();
+    const logged = readFileSync(logFile, "utf8");
+    check(
+      logged.includes("AI SDK Warning") && logged.includes("SDK stderr noise"),
+      "Console-Guard schreibt Warnungen und stderr ins Debug-Log",
+    );
+    check(passthrough === "", "Console-Guard unterdrückt die Ausgabe im TUI-Modus");
+    console.warn = realWarn;
+  }
+  {
+    const logFile = join(dir, "debug-guard-off.log");
+    const realWarn = console.warn;
+    let seen = "";
+    console.warn = (message?: unknown) => {
+      seen += String(message);
+    };
+    const dispose = installConsoleGuard({ logPath: logFile, isActive: () => false });
+    console.warn("durchgereicht");
+    dispose();
+    check(seen === "durchgereicht", "Außerhalb der TUI wird console.warn durchgereicht");
+    console.warn = realWarn;
+  }
+
+  // ── MCP-Schema-Bereinigung ─────────────────────────────────────────
+  {
+    const dirty = {
+      type: "object",
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      properties: {
+        name: { type: "string", propertyNames: { pattern: "^[a-z]+$" } },
+        tags: { type: "array", items: { type: "string", propertyNames: { pattern: "x" } } },
+      },
+      additionalProperties: false,
+      required: ["name"],
+    };
+    const clean = sanitizeJsonSchema(dirty) as typeof dirty;
+    check(
+      !("$schema" in clean) && !("additionalProperties" in clean),
+      "Schema: $schema und striktes additionalProperties entfernt",
+    );
+    check(!("propertyNames" in clean.properties.name), "Schema: propertyNames rekursiv entfernt");
+    check(!("propertyNames" in clean.properties.tags.items), "Schema: propertyNames auch in items entfernt");
+    check(clean.required[0] === "name" && clean.properties.name.type === "string", "Schema: Struktur bleibt erhalten");
+    check("propertyNames" in dirty.properties.name, "Schema: Original bleibt unangetastet");
+    const definition = sanitizeToolDefinition({ description: "x", inputSchema: dirty, execute: () => 1 });
+    check(
+      definition.inputSchema !== dirty && typeof definition.execute === "function",
+      "Tool-Definition: Schema geklont, execute bleibt",
+    );
+    const permissive = sanitizeJsonSchema({ type: "object", additionalProperties: true }) as Record<string, unknown>;
+    check(permissive.additionalProperties === true, "Schema: zusätzliche Felder bleiben erlaubt");
+  }
+
+  // ── Sidebar-Höhe: DIENSTE bleibt immer sichtbar ────────────────────
+  {
+    const tallStats = new SessionStats({ provider: "ollama", model: "qwen3.5:9b" });
+    const sidebarLines = renderSidebarPanel(
+      {
+        stats: tallStats,
+        title: "Chat",
+        services: Array.from({ length: 6 }, (_, index) => ({ name: `Dienst${index}`, ok: true })),
+        changes: Array.from({ length: 10 }, (_, index) => ({
+          path: `src/f${index}.ts`,
+          status: "M",
+          added: 3,
+          removed: 1,
+        })),
+        subAgents: Array.from({ length: 5 }, (_, index) => ({
+          role: "research",
+          task: `Aufgabe ${index}`,
+          startedAt: Date.now(),
+          tool: "readFile",
+        })),
+      },
+      SIDEBAR_WIDTH,
+      24,
+    );
+    check(sidebarLines.length === 24, "Sidebar wird auf die Terminalhöhe geclampt");
+    const sidebarText = stripAnsi(sidebarLines.join("\n"));
+    check(sidebarText.includes("DIENSTE") && sidebarText.includes("Dienst5"), "DIENSTE bleibt trotz Sub-Agents sichtbar");
+    const servicesRow = sidebarLines.findIndex((line) => stripAnsi(line).includes("DIENSTE"));
+    const subAgentRow = sidebarLines.findIndex((line) => stripAnsi(line).includes("SUB-AGENTS"));
+    check(subAgentRow === -1 || subAgentRow < servicesRow, "Sub-Agents stehen nie unter DIENSTE");
+    check(sidebarLines.every((line) => visibleWidth(line) === SIDEBAR_WIDTH), "Geclampte Sidebar bleibt exakt 38 breit");
+    const tiny = renderSidebarPanel({ stats: tallStats, title: "Chat", services: [] }, SIDEBAR_WIDTH, 10);
+    check(tiny.length <= 10, "Sehr kleine Höhen bleiben hart begrenzt");
   }
 
   // ── Git: non-blockende Varianten für die TUI ───────────────────────

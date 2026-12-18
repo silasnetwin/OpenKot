@@ -50,6 +50,9 @@
 - Prompt-Budget: CONTEXT.md max. 2500 Zeichen, MEMORY.md max. 2000 Zeichen im System-Prompt
 - Haupt-Chat nutzt Ollama-Kontextfenster 32768 (per ollamaNumCtx konfigurierbar)
 - Messung qwen3.5:9b: 8k-Kontext ~35 tok/s vs. 64k ~19 tok/s (kurzer Prompt; bei langen Prompts größerer Abstand)
+- TUI-Console-Guard: console.warn/error und stderr landen während der Alt-Screen-Sitzung in ~/.config/openkot/debug.log statt im Grid
+- MCP-Tool-Schemas werden beim Laden bereinigt (propertyNames, $schema, additionalProperties:false) – keine SDK-Warnung, weniger Schema-Tokens
+- Sidebar-Layout in Blöcken: DIENSTE ist immer reserviert und bleibt sichtbar, SUB-AGENTS/ÄNDERUNGEN teilen nur den Rest; kompakte Speed-Zeilen bei knapper Höhe
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
@@ -69,6 +72,8 @@
 - Ollama läuft über einen eigenen LanguageModelV4-Provider auf /api/chat; ein alter Server ohne think-Feld wird bei 400 automatisch ohne think retryt (Cache)
 - Sub-Agent-Tools werden per Whitelist gebaut statt nachträglich gelöscht; spawnSubAgent ist in keiner Rolle enthalten
 - Thinking ist global standardmäßig AUS; Sub-Agents denken unabhängig davon immer kurz (think false, num_ctx 8192)
+- Console-Guard greift nur bei aktivem Alt-Screen – Prompts, Editor und Crash-Handler behalten echtes stderr
+- MCP-Schemas werden beim Tool-Laden rekursiv bereinigt; Validierung bleibt beim MCP-Server, nicht im SDK
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -88,3 +93,4 @@
 - src/mcp/config.ts, src/mcp/manager.ts, src/tui/mcpView.ts, src/tui/chat.ts, test/features.test.ts
 - src/lib/updater.ts, src/tui/screen.ts, src/tui/chat.ts, src/tui/palette.ts, src/tui/completion.ts, test/features.test.ts
 - src/agent/ollamaProvider.ts, src/agent/config.ts, src/agent/subAgent.ts, src/agent/system.ts, src/tui/chat.ts, src/tui/sidebar.ts, src/tui/stats.ts, src/tui/slash.ts, test/features.test.ts
+- src/tui/consoleGuard.ts, src/tui/term.ts, src/mcp/schema.ts, src/mcp/manager.ts, src/tui/sidebar.ts, test/features.test.ts
