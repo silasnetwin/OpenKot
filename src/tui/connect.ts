@@ -4,7 +4,6 @@ import {
   DEFAULT_MODELS,
   DEFAULT_OLLAMA_URL,
   OPENCODE_BASE_URL,
-  OPENROUTER_BASE_URL,
   PROVIDERS,
   describeModel,
   maskKey,
@@ -14,6 +13,7 @@ import {
 } from "../agent/config.js";
 import { describeAgentError } from "../agent/errors.js";
 import { ensureOllamaRunning } from "../agent/ollama.js";
+import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import { startSpinner } from "../lib/ui.js";
 
 const PROVIDER_LABELS: Record<ProviderName, string> = {
@@ -21,7 +21,8 @@ const PROVIDER_LABELS: Record<ProviderName, string> = {
   opencode: "OpenCode Free / Zen",
   openai: "OpenAI",
   anthropic: "Anthropic (Claude)",
-  google: "Google Gemini",
+  google: "Google AI Studio (Gemini Free)",
+  groq: "Groq (Free Tier)",
   openrouter: "OpenRouter",
   custom: "Custom OpenAI-Endpoint",
 };
@@ -31,8 +32,9 @@ const PROVIDER_HINTS: Record<ProviderName, string> = {
   opencode: "Free-Modelle & Zen",
   openai: "GPT-Modelle",
   anthropic: "Claude",
-  google: "Gemini",
-  openrouter: "viele Modelle, ein Key",
+  google: "AIza…-Key · Vision/Audio/Video",
+  groq: "gsk_…-Key · sehr schnell",
+  openrouter: "sk-or-…-Key · viele Modelle",
   custom: "eigene Base-URL",
 };
 
@@ -67,6 +69,7 @@ export async function connectProvider(current: CkConfig, initialProvider?: Provi
   }
 
   const settings = { ...(current.providers[provider] ?? {}) };
+  const preset = providerPreset(provider);
 
   if (provider === "ollama") {
     const urlAnswer = await text({
@@ -76,16 +79,34 @@ export async function connectProvider(current: CkConfig, initialProvider?: Provi
     });
     if (isCancel(urlAnswer)) return null;
     settings.baseURL = String(urlAnswer).trim() || DEFAULT_OLLAMA_URL;
+  } else if (preset) {
+    // Free-Tier-Preset: nur der Key wird gefragt – URL und Modelle kommen automatisch.
+    const stored = settings.apiKey ? ` – gespeichert: ${maskKey(settings.apiKey)}, leer = behalten` : "";
+    const keyAnswer = await password({ message: `${preset.label}-Key${stored}`, mask: "•" });
+    if (isCancel(keyAnswer)) return null;
+    const typedKey = String(keyAnswer).trim();
+    if (typedKey) settings.apiKey = typedKey;
+    if (preset.baseURL) settings.baseURL = preset.baseURL;
+
+    if (provider === "google") {
+      settings.models = [...GOOGLE_FREE_MODELS];
+    } else if (preset.modelsURL) {
+      const spinner = startSpinner(`Lade ${preset.label}-Modelle …`);
+      try {
+        const catalog = await fetchCloudModels(provider, settings.apiKey);
+        if (catalog.length > 0) settings.models = catalog.map((entry) => entry.model);
+        spinner.stop();
+      } catch {
+        // Katalog offline: Key bleibt gespeichert, Modell kann manuell getippt werden.
+        spinner.stop();
+      }
+    }
   } else {
-    if (provider === "openrouter" || provider === "custom" || provider === "opencode") {
-      const fallback = provider === "openrouter" ? OPENROUTER_BASE_URL : provider === "opencode" ? OPENCODE_BASE_URL : "";
+    if (provider === "custom" || provider === "opencode") {
+      const fallback = provider === "opencode" ? OPENCODE_BASE_URL : "";
       const urlAnswer = await text({
         message:
-          provider === "openrouter"
-            ? "Base-URL (leer = OpenRouter-Default)"
-            : provider === "opencode"
-              ? "Base-URL (leer = OpenCode Zen-Default)"
-              : "Base-URL des Endpoints",
+          provider === "opencode" ? "Base-URL (leer = OpenCode Zen-Default)" : "Base-URL des Endpoints",
         placeholder: fallback || "https://api.example.com/v1",
         defaultValue: settings.baseURL ?? fallback,
       });
@@ -108,10 +129,12 @@ export async function connectProvider(current: CkConfig, initialProvider?: Provi
     if (typedKey) settings.apiKey = typedKey;
   }
 
-  const suggested = current.provider === provider && current.model ? current.model : DEFAULT_MODELS[provider];
+  const presetDefault = settings.models?.[0];
+  const suggested =
+    current.provider === provider && current.model ? current.model : (presetDefault ?? DEFAULT_MODELS[provider]);
   const modelAnswer = await text({
     message: "Modellname",
-    placeholder: DEFAULT_MODELS[provider],
+    placeholder: presetDefault ?? DEFAULT_MODELS[provider],
     defaultValue: suggested,
   });
   if (isCancel(modelAnswer)) return null;

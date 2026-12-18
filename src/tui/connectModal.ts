@@ -8,6 +8,7 @@ import {
   type CkConfig,
   type ProviderName,
 } from "../agent/config.js";
+import { providerPreset } from "../agent/providerPresets.js";
 import { bold, brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
@@ -24,7 +25,8 @@ export const PROVIDER_LABELS: Record<ProviderName, string> = {
   opencode: "OpenCode Free / Zen",
   openai: "OpenAI",
   anthropic: "Anthropic (Claude)",
-  google: "Google Gemini",
+  google: "Google AI Studio (Gemini Free)",
+  groq: "Groq (Free Tier)",
   openrouter: "OpenRouter",
   custom: "Custom OpenAI-Endpoint",
 };
@@ -34,8 +36,9 @@ export const PROVIDER_HINTS: Record<ProviderName, string> = {
   opencode: "Free-Modelle & Zen",
   openai: "GPT-Modelle",
   anthropic: "Claude",
-  google: "Gemini",
-  openrouter: "viele Modelle, ein Key",
+  google: "AIza…-Key · Vision/Audio/Video",
+  groq: "gsk_…-Key · sehr schnell",
+  openrouter: "sk-or-…-Key · viele Modelle",
   custom: "eigene Base-URL",
 };
 
@@ -67,11 +70,15 @@ export interface ConnectState {
 /** Felder je Provider – nur was wirklich gebraucht wird. */
 export function connectFields(provider: ProviderName, config: CkConfig): ConnectField[] {
   const settings = config.providers[provider] ?? {};
+  const preset = providerPreset(provider);
   const model = config.provider === provider && config.model ? config.model : DEFAULT_MODELS[provider];
   const key: ConnectField = {
     id: "apiKey",
     label: "API-Key ",
-    placeholder: provider === "opencode" ? "leer = Free-Modelle ohne Key" : "sk-…",
+    placeholder:
+      provider === "opencode"
+        ? "leer = Free-Modelle ohne Key"
+        : (preset?.keyPlaceholder ?? "sk-…"),
     value: settings.apiKey ?? "",
     secret: true,
     optional: provider === "opencode",
@@ -92,7 +99,7 @@ export function connectFields(provider: ProviderName, config: CkConfig): Connect
   const modelField: ConnectField = {
     id: "model",
     label: "Modell  ",
-    placeholder: DEFAULT_MODELS[provider],
+    placeholder: preset?.freeModels[0] ?? DEFAULT_MODELS[provider],
     value: model,
   };
 
@@ -101,10 +108,11 @@ export function connectFields(provider: ProviderName, config: CkConfig): Connect
       return [base, modelField];
     case "opencode":
       return [key, base, modelField];
-    case "openrouter":
     case "custom":
       return [key, base, modelField];
     default:
+      // Presets (Groq, OpenRouter, Google AI Studio) brauchen nur den Key –
+      // Base-URL und Modelle kommen automatisch aus dem Katalog.
       return [key, modelField];
   }
 }

@@ -62,7 +62,7 @@ export async function pickModel(config: CkConfig): Promise<CkConfig | null> {
  */
 export async function needsFirstRunSetup(config: CkConfig): Promise<boolean> {
   if (config.provider === "opencode" && isFreeOpenCodeModel(config.model)) return false;
-  const cloudProviders: ProviderName[] = ["openai", "anthropic", "google", "openrouter", "opencode", "custom"];
+  const cloudProviders: ProviderName[] = ["openai", "anthropic", "google", "groq", "openrouter", "opencode", "custom"];
   if (cloudProviders.some((provider) => Boolean(apiKeyFor(config, provider)))) return false;
   const probe = await probeOllama(ollamaBaseURL(config), 700);
   return !probe.running || probe.models.length === 0;

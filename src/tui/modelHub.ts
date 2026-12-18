@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { apiKeyFor, OPENCODE_BASE_URL, type CkConfig, type ProviderName } from "../agent/config.js";
+import { providerPreset, type CloudModel } from "../agent/providerPresets.js";
 import { bold, brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
@@ -35,6 +36,12 @@ export interface HubOpenCode {
   baseURL: string;
 }
 
+/** Live-Katalog eines Cloud-Presets (Groq, OpenRouter, Google AI Studio). */
+export interface HubCloud {
+  status: "loading" | "ready" | "offline" | "nokey";
+  models: CloudModel[];
+}
+
 export interface HubState {
   tab: HubTab;
   index: number;
@@ -44,6 +51,8 @@ export interface HubState {
   status: string | null;
   active: { provider: ProviderName; model: string };
   opencode: HubOpenCode;
+  /** Dynamische Free-Tier-Kataloge der Preset-Provider. */
+  cloud: Partial<Record<ProviderName, HubCloud>>;
   /** Erkannte Harness-CLIs (opencode, claude, codex, muse) für die Anzeige. */
   harnesses?: Array<{ name: string; installed: boolean; description: string }>;
   /** Terminalhöhe für das Scroll-Fenster (fehlt in Tests → alles rendern). */
@@ -60,6 +69,7 @@ export function createHubState(tab: HubTab, active: { provider: ProviderName; mo
     status: null,
     active,
     opencode: { status: "loading", models: [], tokenAvailable: false, baseURL: OPENCODE_BASE_URL },
+    cloud: {},
   };
 }
 
@@ -93,21 +103,80 @@ export const CLOUD_OFFERS: readonly CloudOffer[] = [
   { provider: "opencode", model: "big-pickle", label: "Big Pickle", badge: "FREE · über OpenCode", detail: "regulär ~5–15 $/Mio. Tokens" },
   { provider: "opencode", model: "subq-savant-1.4-free", label: "SubQ Savant 1.4", badge: "FREE · über OpenCode", detail: "regulär ~5–15 $/Mio. Tokens" },
   { provider: "opencode", model: "deepseek-v4.1-flash-free", label: "DeepSeek V4.1 Flash", badge: "FREE · über OpenCode", detail: "regulär ~5–15 $/Mio. Tokens" },
+  { provider: "groq", model: "openai/gpt-oss-120b", label: "GPT-OSS 120B", badge: "FREE · Groq", detail: "Free Tier · OpenAI-kompatibel" },
+  { provider: "groq", model: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", badge: "FREE · Groq", detail: "Free Tier · OpenAI-kompatibel" },
+  { provider: "groq", model: "llama-3.3-70b-versatile", label: "Llama 3.3 70B", badge: "FREE · Groq", detail: "Free Tier · OpenAI-kompatibel" },
+  { provider: "openrouter", model: "openrouter/free", label: "OpenRouter Free", badge: "FREE", detail: "routet auf kostenlose Modelle" },
+  { provider: "google", model: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash Lite", badge: "FREE · AI Studio", detail: "Bild · Audio · Video nativ" },
   { provider: "openai", model: "gpt-4o-mini", label: "GPT-4o mini", badge: "$0.15 / $0.60", detail: "pro 1M Tokens (in/out)" },
   { provider: "openai", model: "gpt-4.1", label: "GPT-4.1", badge: "$2.00 / $8.00", detail: "pro 1M Tokens (in/out)" },
   { provider: "anthropic", model: "claude-sonnet-4-5", label: "Claude Sonnet 4.5", badge: "$3.00 / $15.00", detail: "pro 1M Tokens (in/out)" },
-  { provider: "google", model: "gemini-2.5-flash", label: "Gemini 2.5 Flash", badge: "$0.30 / $2.50", detail: "pro 1M Tokens (in/out)" },
   { provider: "google", model: "gemini-2.5-pro", label: "Gemini 2.5 Pro", badge: "$1.25 / $10.00", detail: "pro 1M Tokens (in/out)" },
   { provider: "openrouter", model: "openai/gpt-4o-mini", label: "GPT-4o mini via OpenRouter", badge: "$0.15 / $0.60", detail: "pro 1M Tokens (in/out)" },
 ];
 
 // OpenCode steht als dynamischer 1-Klick-Import ganz oben – hier nur der Rest.
+// Free-Tier-Presets zuerst, danach klassische Key-Provider.
 const SECTIONS: Array<{ provider: ProviderName; title: string }> = [
+  { provider: "groq", title: "GROQ · FREE TIER" },
+  { provider: "openrouter", title: "OPENROUTER · FREE" },
+  { provider: "google", title: "GOOGLE AI STUDIO · GEMINI FREE" },
   { provider: "openai", title: "OPENAI" },
   { provider: "anthropic", title: "ANTHROPIC" },
-  { provider: "google", title: "GOOGLE GEMINI" },
-  { provider: "openrouter", title: "OPENROUTER" },
 ];
+
+/** Kurzbeschreibung eines Free-Tier-Modells für die zweite Zeile im Hub. */
+function presetDetail(provider: ProviderName): string {
+  if (provider === "google") return "Bild · Audio · Video nativ";
+  if (provider === "groq") return "Free Tier · OpenAI-kompatibel";
+  if (provider === "openrouter") return "kostenlos über OpenRouter";
+  return "Free Tier";
+}
+
+function presetBadge(provider: ProviderName): string {
+  if (provider === "google") return "FREE · AI Studio";
+  if (provider === "groq") return "FREE · Groq";
+  return "FREE";
+}
+
+export interface HubCloudRow {
+  model: string;
+  label: string;
+  badge?: string;
+  detail?: string;
+}
+
+/**
+ * Anzeige-Modelle einer Cloud-Sektion: Live-Katalog zuerst, dann gespeicherte
+ * Modelle aus /connect, dann kuratierte Presets und zuletzt bezahlte Angebote.
+ * Google zeigt die Free-Modelle immer – auch offline.
+ */
+export function cloudRowsFor(provider: ProviderName, config: CkConfig, cloud?: HubCloud): HubCloudRow[] {
+  const rows: HubCloudRow[] = [];
+  const seen = new Set<string>();
+  const add = (row: HubCloudRow): void => {
+    if (!row.model || seen.has(row.model)) return;
+    seen.add(row.model);
+    rows.push(row);
+  };
+
+  for (const entry of cloud?.models ?? []) {
+    add({ model: entry.model, label: entry.label, badge: presetBadge(provider), detail: presetDetail(provider) });
+  }
+  for (const model of config.providers[provider]?.models ?? []) {
+    add({ model, label: model, badge: presetBadge(provider), detail: presetDetail(provider) });
+  }
+  const preset = providerPreset(provider);
+  if (preset && (rows.length === 0 || provider === "google")) {
+    for (const model of preset.freeModels) {
+      add({ model, label: model, badge: presetBadge(provider), detail: presetDetail(provider) });
+    }
+  }
+  for (const offer of CLOUD_OFFERS.filter((entry) => entry.provider === provider)) {
+    add({ model: offer.model, label: offer.label, badge: offer.badge, detail: offer.detail });
+  }
+  return rows;
+}
 
 // ── Formatierung ──────────────────────────────────────────────────────
 
@@ -244,19 +313,30 @@ export function hubRows(state: HubState, config: CkConfig): HubRow[] {
 
   for (const section of SECTIONS) {
     const keyed = apiKeyFor(config, section.provider) !== undefined;
-    rows.push({ header: section.title, right: keyed ? "✓ Key" : "– Key fehlt" });
-    for (const offer of CLOUD_OFFERS.filter((entry) => entry.provider === section.provider)) {
+    const cloud = state.cloud[section.provider];
+    const preset = providerPreset(section.provider);
+    const right = !keyed
+      ? "– Key fehlt"
+      : cloud?.status === "loading"
+        ? "lädt …"
+        : cloud?.status === "offline"
+          ? "Katalog offline"
+          : preset
+            ? "✓ Free-Tier"
+            : "✓ Key";
+    rows.push({ header: section.title, right });
+    for (const entry of cloudRowsFor(section.provider, config, cloud)) {
       rows.push({
         entry: {
           kind: "cloud",
-          provider: offer.provider,
-          model: offer.model,
-          label: offer.label,
-          meta: offer.model,
-          badge: offer.badge,
-          detail: offer.detail,
+          provider: section.provider,
+          model: entry.model,
+          label: entry.label,
+          meta: entry.model,
+          badge: entry.badge,
+          detail: entry.detail,
           keyed,
-          active: state.active.provider === offer.provider && state.active.model === offer.model,
+          active: state.active.provider === section.provider && state.active.model === entry.model,
         },
       });
     }

@@ -13,6 +13,7 @@ import { existsSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
+  apiKeyFor,
   configDir,
   ConfigError,
   DEFAULT_MODELS,
@@ -31,6 +32,7 @@ import {
   type CkConfig,
   type ProviderName,
 } from "../agent/config.js";
+import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import {
   addMemory,
   buildSpecialContext,
@@ -1702,6 +1704,45 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         if (field) field.value = model;
       }
     }
+    // Free-Tier-Presets (Groq, OpenRouter, Google AI Studio): Ein Key genügt –
+    // Base-URL, Modellliste und Startmodell kommen automatisch aus dem Katalog.
+    const preset = providerPreset(provider);
+    if (preset) {
+      if (preset.baseURL) settings.baseURL = base || preset.baseURL;
+      if (provider === "google") {
+        // AI Studio Free Tier: Flash und Flash Lite können Bild, Audio und Video
+        // nativ lesen – beide Modelle stehen nach der Key-Eingabe sofort bereit.
+        settings.models = [...GOOGLE_FREE_MODELS];
+        if (!connectFieldValue(modal, "model") || model === DEFAULT_MODELS.google) {
+          model = GOOGLE_FREE_MODELS[0];
+          const field = modal.fields.find((entry) => entry.id === "model");
+          if (field) field.value = model;
+        }
+      } else if (preset.modelsURL) {
+        modal.status = `Lade ${preset.label}-Modelle …`;
+        screen.renderNow();
+        try {
+          const catalog = await fetchCloudModels(provider, settings.apiKey);
+          settings.models = catalog.map((entry) => entry.model);
+          if (!connectFieldValue(modal, "model") || model === DEFAULT_MODELS[provider]) {
+            model = catalog[0].model;
+            const field = modal.fields.find((entry) => entry.id === "model");
+            if (field) field.value = model;
+          }
+        } catch {
+          // Katalog offline: Der Key bleibt nutzbar, das Modell bleibt editierbar.
+        }
+      }
+      if (key || settings.models) {
+        // Key und erkannte Modelle sofort sichern – ein fehlgeschlagener Test verliert sie nicht.
+        config = { ...config, providers: { ...config.providers, [provider]: settings } };
+        try {
+          saveConfig(config);
+        } catch {
+          // Speichern darf das Modal nie blockieren.
+        }
+      }
+    }
     const next: CkConfig = {
       ...config,
       provider,
@@ -3058,6 +3099,48 @@ Bei Konflikten gilt diese Datei.
     screen.scheduleRender();
   };
 
+  /**
+   * Free-Tier-Kataloge von Groq/OpenRouter/Google parallel laden – mit Fallback
+   * auf gespeicherte Modelle aus /connect. Google braucht keinen Netzaufruf.
+   */
+  const refreshHubCloud = async (): Promise<void> => {
+    if (!hub) return;
+    const target = hub;
+    const providers: ProviderName[] = ["groq", "openrouter", "google"];
+    await Promise.all(
+      providers.map(async (provider) => {
+        if (!providerPreset(provider)) return;
+        const key = apiKeyFor(config, provider);
+        if (provider === "google") {
+          target.cloud[provider] = {
+            status: key ? "ready" : "nokey",
+            models: GOOGLE_FREE_MODELS.map((model) => ({ model, label: model, free: true })),
+          };
+          return;
+        }
+        if (!key) {
+          target.cloud[provider] = { status: "nokey", models: [] };
+          return;
+        }
+        target.cloud[provider] = { status: "loading", models: [] };
+        screen.scheduleRender();
+        try {
+          const models = await fetchCloudModels(provider, key);
+          if (hub !== target) return;
+          target.cloud[provider] = { status: "ready", models };
+        } catch {
+          if (hub !== target) return;
+          const stored = config.providers[provider]?.models ?? [];
+          target.cloud[provider] = {
+            status: "offline",
+            models: stored.map((model) => ({ model, label: model, free: true })),
+          };
+        }
+      }),
+    );
+    if (hub === target) screen.scheduleRender();
+  };
+
   const openHub = (tab: HubTab = "local"): void => {
     hub = createHubState(tab, { provider: config.provider, model: config.model });
     hub.harnesses = detectedHarnesses().map((harness) => ({
@@ -3072,6 +3155,7 @@ Bei Konflikten gilt diese Datei.
     screen.renderNow();
     void refreshHubModels();
     void refreshHubOpenCode();
+    void refreshHubCloud();
   };
 
   /**
@@ -3349,6 +3433,7 @@ Bei Konflikten gilt diese Datei.
           state.installedStatus = "loading";
           void refreshHubModels();
           void refreshHubOpenCode(true);
+          void refreshHubCloud();
         }
         if (text === "m") {
           closeHub();
@@ -3455,7 +3540,7 @@ Bei Konflikten gilt diese Datei.
       "  /sessions – gespeicherte Chats laden",
       "  /rename <titel> – Tab/Session umbenennen",
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
-      "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, OpenRouter, Custom)",
+      "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom)",
       "  /setup    – Hardware-Scan & Auto-Setup (Ollama installieren, Modell laden)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
       "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",

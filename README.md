@@ -42,12 +42,12 @@
 - **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
 - **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
 - **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
-- **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
+- **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
 - **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`, auch `Ctrl+P`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
 - **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
-- **Sieben Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
+- **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
 - **Projektkontext** – `AGENTS.md` oder `.kotrules` (Legacy: `.kumpelrules`) werden automatisch in den System-Prompt geladen.
 - **Schnell-Modus** – `ok check`, `ok commit`, `ok clean`, `ok was-macht` nutzen dieselbe Engine als Einmal-Befehle.
 - **Brand-Identity** – Braun→Gold/Amber (`#A47148 → #F4A261 → #FFD166`) auf `#0D0D0D`, dazu `ok install-icon` für Windows Terminal.
@@ -113,7 +113,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/rename <titel>` | Session umbenennen |
 | `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
-| `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
+| `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
 | `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` oder `Ctrl+P` |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
@@ -214,7 +214,13 @@ Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach in `ok c
 
 Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config/opencode/opencode.json`, fragt die verfügbaren Modelle asynchron und gecacht über `opencode models` ab und listet sie ganz oben unter **OPENCODE** (Free-Modelle mit Badge `FREE · über OpenCode (0,00 € · regulär ~5–15 $/Mio. Tokens)`). **Enter** auf einem Free-Modell übernimmt Endpoint und startet sofort ohne Key-Abfrage; braucht ein Modell wirklich einen Zen-Key, öffnet sich direkt ein maskiertes In-App-Eingabefeld mit Hinweis auf `https://opencode.ai`. Danach wird die Verbindung getestet und das Modell ohne Neustart aktiviert – Secrets werden nie im Klartext angezeigt.
 
-**OpenRouter und eigene Endpoints** verbindest du mit `/connect` (in der TUI) oder `ok config`: OpenRouter nutzt `https://openrouter.ai/api/v1`, „Custom“ jede beliebige OpenAI-kompatible Base-URL. Die Verbindung wird beim Speichern mit einem echten Mini-Request geprüft, bevor sie aktiv wird.
+**Free-Tier-Presets** verbindest du mit `/connect` (in der TUI) oder `ok config` – ein Key genügt, URL und Modellliste kommen automatisch:
+
+- **Groq** (`gsk_…`): `https://api.groq.com/openai/v1`; nach der Key-Eingabe wird `GET /models` abgefragt und die Free-Tier-Modelle landen direkt im `/models`-Hub.
+- **OpenRouter** (`sk-or-…`): `https://openrouter.ai/api/v1`; `openrouter/free` plus alle `:free`-Modelle aus `GET /models`.
+- **Google AI Studio** (`AIza…`): `gemini-2.5-flash` und `gemini-2.5-flash-lite` stehen sofort bereit – inklusive nativer Bild-, Audio- und Video-Eingabe.
+
+Die Keys lassen sich auch per `GROQ_API_KEY`, `OPENROUTER_API_KEY` oder `GEMINI_API_KEY` setzen; beim Start werden sie automatisch in die Config übernommen. „Custom“ deckt weiterhin jede beliebige OpenAI-kompatible Base-URL ab. Die Verbindung wird beim Speichern mit einem echten Mini-Request geprüft, bevor sie aktiv wird.
 
 **Env-Variablen überschreiben die Config:**
 
@@ -222,6 +228,7 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 | --- | --- |
 | `CK_PROVIDER` / `CK_MODEL` | aktiver Provider / Modell |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `OPENCODE_API_KEY` | API-Keys |
+| `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `GEMINI_API_KEY` | Free-Tier-Keys (Auto-Import beim Start) |
 | `CK_API_KEY`, `CK_BASE_URL` | OpenAI-kompatibler Key / Endpoint |
 | `OLLAMA_BASE_URL` oder `OLLAMA_HOST` | Ollama-URL |
 

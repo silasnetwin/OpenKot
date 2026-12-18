@@ -10,12 +10,23 @@ import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { createOllamaChatModel } from "./ollamaProvider.js";
 import { withOpenCodeFallback } from "./opencodeRouter.js";
 
-export const PROVIDERS = ["ollama", "opencode", "openai", "anthropic", "google", "openrouter", "custom"] as const;
+export const PROVIDERS = [
+  "ollama",
+  "opencode",
+  "openai",
+  "anthropic",
+  "google",
+  "groq",
+  "openrouter",
+  "custom",
+] as const;
 export type ProviderName = (typeof PROVIDERS)[number];
 
 export interface ProviderSettings {
   apiKey?: string;
   baseURL?: string;
+  /** Zuletzt geladene Modell-IDs des Providers (Free-Tier-Katalog aus /connect). */
+  models?: string[];
 }
 
 /** Optionale Media-Backends – z. B. lokal mit Ollama coden, aber Gemini für /image nutzen. */
@@ -56,13 +67,18 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   opencode: "big-pickle",
   openai: "gpt-4o-mini",
   anthropic: "claude-sonnet-4-5",
-  google: "gemini-2.5-pro",
-  openrouter: "openai/gpt-4o-mini",
+  // AI Studio Free Tier: Flash kann Bild, Audio und Video nativ lesen.
+  google: "gemini-2.5-flash",
+  groq: "openai/gpt-oss-120b",
+  openrouter: "openrouter/free",
   custom: "gpt-4o-mini",
 };
 
 /** OpenRouter ist OpenAI-kompatibel – nur mit anderer Base-URL. */
 export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
+/** Groq ist OpenAI-kompatibel und bietet ein großzügiges Free Tier. */
+export const GROQ_BASE_URL = "https://api.groq.com/openai/v1";
 
 /** OpenCode Zen/Console: OpenAI-kompatibles Gateway (Free-Tier + bezahlte Modelle). */
 export const OPENCODE_BASE_URL = "https://opencode.ai/zen/v1";
@@ -204,8 +220,12 @@ function readStoredConfig(): CkConfig | null {
 function detectProvider(): ProviderName {
   if (process.env.OPENAI_API_KEY) return "openai";
   if (process.env.ANTHROPIC_API_KEY) return "anthropic";
-  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GOOGLE_API_KEY) return "google";
+  if (process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY) {
+    return "google";
+  }
   if (process.env.OPENCODE_API_KEY) return "opencode";
+  if (process.env.GROQ_API_KEY) return "groq";
+  if (process.env.OPENROUTER_API_KEY) return "openrouter";
   return "ollama";
 }
 
@@ -216,7 +236,9 @@ export function envApiKey(provider: ProviderName): string | undefined {
     case "anthropic":
       return process.env.ANTHROPIC_API_KEY;
     case "google":
-      return process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GOOGLE_API_KEY;
+      return process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? process.env.GOOGLE_API_KEY ?? process.env.GEMINI_API_KEY;
+    case "groq":
+      return process.env.GROQ_API_KEY ?? process.env.CK_API_KEY;
     case "openrouter":
       return process.env.OPENROUTER_API_KEY ?? process.env.CK_API_KEY;
     case "opencode":
@@ -239,7 +261,8 @@ export function ollamaBaseURL(config: CkConfig): string {
 /**
  * Datei-Config plus Env-Overrides:
  * CK_PROVIDER, CK_MODEL, CK_API_KEY, CK_BASE_URL, OPENAI_API_KEY,
- * ANTHROPIC_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, OLLAMA_BASE_URL.
+ * ANTHROPIC_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, GEMINI_API_KEY,
+ * GROQ_API_KEY, OPENROUTER_API_KEY, OLLAMA_BASE_URL.
  */
 export function loadConfig(): CkConfig {
   const stored = readStoredConfig();
@@ -308,8 +331,13 @@ function resolveModelBase(config: CkConfig): LanguageModel {
       return createAnthropic({ apiKey })(modelId);
     }
     case "google": {
-      const apiKey = requireApiKey(config, provider, "GOOGLE_GENERATIVE_AI_API_KEY");
+      const apiKey = requireApiKey(config, provider, "GEMINI_API_KEY");
       return createGoogle({ apiKey })(modelId);
+    }
+    case "groq": {
+      const apiKey = requireApiKey(config, provider, "GROQ_API_KEY");
+      const baseURL = process.env.CK_BASE_URL ?? config.providers.groq?.baseURL ?? GROQ_BASE_URL;
+      return createOpenAI({ apiKey, baseURL, name: "groq" }).chat(modelId);
     }
     case "openrouter": {
       const apiKey = requireApiKey(config, provider, "OPENROUTER_API_KEY");

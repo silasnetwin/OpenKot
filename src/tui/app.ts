@@ -10,6 +10,7 @@ import {
 } from "../agent/config.js";
 import { ensureGlobalMemory, ensureGlobalSoul } from "../agent/context.js";
 import { AgentSession, runAgentTurn } from "../agent/engine.js";
+import { ensureProviderEnvSetup } from "../agent/providerPresets.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { baseSystemPrompt } from "../agent/system.js";
@@ -45,6 +46,9 @@ export async function startTui(options: StartTuiOptions = {}): Promise<void> {
   ensureGlobalMemory();
   // Leere Standard-mcp.json, damit Server direkt eingetragen werden können.
   ensureDefaultMcpConfig();
+  // Zero-Setup: GROQ_API_KEY, OPENROUTER_API_KEY und GEMINI_API_KEY aus der
+  // Umgebung in die Config übernehmen (bewusste Auswahl bleibt unangetastet).
+  ensureProviderEnvSetup();
   // Zero-Setup: vorhandene OpenCode-Credentials übernehmen, Free-Modell aktivieren.
   ensureOpenCodeAutoSetup();
   if (process.stdin.isTTY && process.stdout.isTTY) {

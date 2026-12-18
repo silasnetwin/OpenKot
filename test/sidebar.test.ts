@@ -45,6 +45,7 @@ import {
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "../src/tui/editor.js";
 import {
   CLOUD_OFFERS,
+  cloudRowsFor,
   createHubState,
   CURATED_OLLAMA_MODELS,
   formatBytes,
@@ -52,6 +53,16 @@ import {
   progressBar,
   renderModelHub,
 } from "../src/tui/modelHub.js";
+import {
+  GOOGLE_FREE_MODELS,
+  googleFreeModels,
+  groqFreeModels,
+  openRouterFreeModels,
+  parseModelEntries,
+  parseModelIds,
+  providerEnvKeys,
+  providerPreset,
+} from "../src/agent/providerPresets.js";
 import {
   isFreeOpenCodeModel,
   normalizeOpenCodeBaseURL,
@@ -642,6 +653,121 @@ function check(condition: boolean, label: string): void {
   check(handleConnectKey(state, { name: "ctrl-c" }, config) === "cancel", "Ctrl+C schließt das Modal");
 }
 
+// 7i2) Free-Tier-Presets: Groq, OpenRouter und Google AI Studio.
+{
+  const config = { provider: "ollama", model: "qwen2.5-coder", providers: {} } as CkConfig;
+
+  check(providerPreset("groq")?.baseURL === "https://api.groq.com/openai/v1", "Groq-Preset nutzt die OpenAI-kompatible URL");
+  check(providerPreset("openrouter")?.baseURL === "https://openrouter.ai/api/v1", "OpenRouter-Preset nutzt seine Base-URL");
+  check(providerPreset("google")?.keyPrefix === "AIza", "Google-Preset erwartet AIza-Keys");
+  check(providerPreset("ollama") === undefined, "Ollama bleibt ohne Cloud-Preset");
+
+  const groqEntries = groqFreeModels({
+    data: [
+      { id: "whisper-large-v3" },
+      { id: "llama-3.3-70b-versatile" },
+      { id: "openai/gpt-oss-120b" },
+      { id: "qwen/qwen3.8-27b" },
+    ],
+  });
+  check(groqEntries[0].model === "openai/gpt-oss-120b", "Kuratierte Groq-Favoriten stehen vorn");
+  check(groqEntries.every((entry) => !entry.model.includes("whisper")), "Whisper fliegt aus dem Chat-Hub");
+  check(groqEntries.every((entry) => entry.free), "Groq-Modelle sind Free-Tier");
+
+  const openRouterEntries = openRouterFreeModels({
+    data: [
+      { id: "openai/gpt-4o", name: "GPT-4o" },
+      { id: "meta-llama/llama-3.3-70b:free", name: "Llama 3.3 Free" },
+      { id: "openrouter/free", name: "Free Router" },
+      { id: "deepseek/deepseek-r1:free" },
+    ],
+  });
+  check(openRouterEntries[0].model === "openrouter/free", "openrouter/free steht oben");
+  check(
+    openRouterEntries.some((entry) => entry.model === "meta-llama/llama-3.3-70b:free" && entry.label === "Llama 3.3 Free"),
+    "Nur :free-Modelle mit API-Namen",
+  );
+  check(!openRouterEntries.some((entry) => entry.model === "openai/gpt-4o"), "Bezahlte OpenRouter-Modelle werden ausgeblendet");
+
+  check(parseModelIds({ models: ["a", { id: "b" }] }).join(",") === "a,b", "Katalog parst Strings und Objekte");
+  check(parseModelEntries({ data: [{ id: "x", name: "X" }] })[0].name === "X", "Katalog behält Anzeigenamen");
+  check(parseModelIds(null).length === 0, "Leerer Katalog bleibt leer");
+
+  const google = googleFreeModels();
+  check(
+    GOOGLE_FREE_MODELS.includes("gemini-2.5-flash") && GOOGLE_FREE_MODELS.includes("gemini-2.5-flash-lite"),
+    "AI Studio Free-Modelle sind Flash und Flash Lite",
+  );
+  check(google.some((entry) => entry.label === "Gemini 2.5 Flash Lite"), "Google-Modelle werden lesbar benannt");
+
+  const env = providerEnvKeys({ GROQ_API_KEY: "gsk_x", OPENROUTER_API_KEY: "sk-or-x", GEMINI_API_KEY: "AIza-x" });
+  check(env.length === 3, "Alle drei Free-Tier-Keys werden aus der Umgebung erkannt");
+  check(env.find((entry) => entry.provider === "groq")?.baseURL === "https://api.groq.com/openai/v1", "Env-Import kennt die Groq-URL");
+  check(env.find((entry) => entry.provider === "google")?.models?.includes("gemini-2.5-flash"), "Env-Import aktiviert Gemini Flash");
+  check(providerEnvKeys({}).length === 0, "Ohne Env-Keys wird nichts importiert");
+
+  // /connect-Modal: Presets fragen nur Key und Modell ab.
+  const groqState = createConnectState(config, "groq");
+  check(groqState.fields.map((field) => field.id).join(",") === "apiKey,model", "Groq-Preset fragt nur Key und Modell");
+  check(groqState.fields[0].placeholder === "gsk_…", "Groq-Key-Platzhalter beginnt mit gsk_");
+  const googleState = createConnectState(config, "google");
+  check(googleState.fields.map((field) => field.id).join(",") === "apiKey,model", "Google-Preset fragt nur Key und Modell");
+  const openRouterState = createConnectState(config, "openrouter");
+  check(!openRouterState.fields.some((field) => field.id === "baseURL"), "OpenRouter braucht keine manuelle Base-URL");
+
+  // Hub: Live-Katalog und gespeicherte Modelle landen in den Cloud-Sektionen.
+  const keyed = {
+    provider: "groq",
+    model: "openai/gpt-oss-120b",
+    providers: { groq: { apiKey: "gsk_test", models: ["llama-3.3-70b-versatile"] } },
+  } as CkConfig;
+  const hubState = createHubState("cloud", { provider: "groq", model: "openai/gpt-oss-120b" });
+  hubState.opencode = { status: "ready", models: [], tokenAvailable: false, baseURL: "https://opencode.ai/zen/v1" };
+  hubState.cloud = {
+    groq: { status: "ready", models: [{ model: "openai/gpt-oss-120b", label: "GPT-OSS 120B", free: true }] },
+    google: { status: "ready", models: googleFreeModels() },
+  };
+  const hubText = stripAnsi(renderModelHub(hubState, 120, keyed).join("\n"));
+  check(hubText.includes("GROQ · FREE TIER") && hubText.includes("GPT-OSS 120B"), "Groq-Katalog erscheint im Hub");
+  check(hubText.includes("llama-3.3-70b-versatile"), "Gespeicherte Modelle aus /connect bleiben sichtbar");
+  check(hubText.includes("GOOGLE AI STUDIO") && hubText.includes("gemini-2.5-flash-lite"), "AI-Studio-Free-Modelle erscheinen im Hub");
+  check(hubText.includes("Bild · Audio · Video nativ"), "Gemini zeigt die multimodalen Fähigkeiten");
+  check(
+    hubEntries(hubState, keyed).some((entry) => entry.kind === "cloud" && entry.provider === "groq" && entry.keyed),
+    "Groq-Einträge sind mit Key aktivierbar",
+  );
+  check(cloudRowsFor("openrouter", config).some((row) => row.model === "openrouter/free"), "OpenRouter-Free-Router ist immer da");
+
+  // Env-Key löst Groq und Gemini ohne gespeicherte Config auf.
+  const savedGroq = process.env.GROQ_API_KEY;
+  const savedGemini = process.env.GEMINI_API_KEY;
+  const savedGoogle = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  const savedGoogleApi = process.env.GOOGLE_API_KEY;
+  process.env.GROQ_API_KEY = "gsk_test";
+  process.env.GEMINI_API_KEY = "AIza-test";
+  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+  delete process.env.GOOGLE_API_KEY;
+  try {
+    check(
+      resolveModel({ provider: "groq", model: "openai/gpt-oss-120b", providers: {} } as CkConfig) !== undefined,
+      "Groq wird über GROQ_API_KEY aufgelöst",
+    );
+    check(
+      resolveModel({ provider: "google", model: "gemini-2.5-flash", providers: {} } as CkConfig) !== undefined,
+      "Gemini wird über GEMINI_API_KEY aufgelöst",
+    );
+  } finally {
+    if (savedGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = savedGroq;
+    if (savedGemini === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = savedGemini;
+    if (savedGoogle === undefined) delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    else process.env.GOOGLE_GENERATIVE_AI_API_KEY = savedGoogle;
+    if (savedGoogleApi === undefined) delete process.env.GOOGLE_API_KEY;
+    else process.env.GOOGLE_API_KEY = savedGoogleApi;
+  }
+}
+
 // 7j) System-Prompt: konkretes Du-Beispiel statt „Wie kann ich Ihnen helfen?“.
 {
   const prompt = baseSystemPrompt(process.cwd());
@@ -1019,7 +1145,10 @@ function check(condition: boolean, label: string): void {
 
 // 15. Provider-Invarianten (inkl. OpenRouter & Custom).
 {
-  check(PROVIDERS.includes("openrouter") && PROVIDERS.includes("custom"), "OpenRouter und Custom sind Provider");
+  check(
+    PROVIDERS.includes("groq") && PROVIDERS.includes("openrouter") && PROVIDERS.includes("custom"),
+    "Groq, OpenRouter und Custom sind Provider",
+  );
   check(PROVIDERS.every((provider) => (DEFAULT_MODELS[provider] ?? "").length > 0), "Jeder Provider hat ein Default-Modell");
 }
 
