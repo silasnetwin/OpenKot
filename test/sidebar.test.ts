@@ -670,7 +670,7 @@ function check(condition: boolean, label: string): void {
       { id: "qwen/qwen3.8-27b" },
     ],
   });
-  check(groqEntries[0].model === "openai/gpt-oss-120b", "Kuratierte Groq-Favoriten stehen vorn");
+  check(groqEntries[0].model === "llama-3.3-70b-versatile", "Kuratierte Groq-Favoriten stehen vorn (hohes TPM-Limit)");
   check(groqEntries.every((entry) => !entry.model.includes("whisper")), "Whisper fliegt aus dem Chat-Hub");
   check(groqEntries.every((entry) => entry.free), "Groq-Modelle sind Free-Tier");
 

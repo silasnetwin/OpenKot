@@ -519,7 +519,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     },
     onChange: () => {
       const tools = mcpManager.getTools();
-      for (const tab of tabs) tab.session.setExtraTools(tools);
+      // Viele MCP-Tools nur nach Relevanz mitschicken – callMcpTool bleibt immer da.
+      for (const tab of tabs) tab.session.setExtraTools(tools, { lazy: true });
       refreshMcpUi();
     },
   });
@@ -728,7 +729,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     });
     tab.runtime = runtime;
     // MCP-Tools sind global (ein Manager) – hier das aktuelle Set einhängen.
-    tab.session.setExtraTools(mcpManager.getTools());
+    tab.session.setExtraTools(mcpManager.getTools(), { lazy: true });
     return tab;
   };
 

@@ -13,7 +13,16 @@ import {
 } from "../lib/git.js";
 
 const RULE_FILES = ["AGENTS.md", ".kotrules", ".kumpelrules"];
-const MAX_RULES_CHARS = 20_000;
+/** AGENTS.md landet in jedem Request – kompakt halten, Details liest der Agent bei Bedarf. */
+const MAX_RULES_CHARS = 4_000;
+
+/** Anfang (Struktur) und Ende (Build/Version/Regeln) bleiben erhalten, die Mitte fällt weg. */
+function capRules(content: string): string {
+  if (content.length <= MAX_RULES_CHARS) return content;
+  const head = Math.floor(MAX_RULES_CHARS * 0.65);
+  const tail = MAX_RULES_CHARS - head;
+  return `${content.slice(0, head)}\n… (gekürzt – AGENTS.md bei Bedarf direkt lesen)\n${content.slice(-tail)}`;
+}
 
 // ── SOUL.md: Identität, Tonalität, Grenzen ─────────────────────────────
 
@@ -262,10 +271,9 @@ export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   for (const dir of dirs) {
     for (const name of RULE_FILES) {
       const file = join(dir, name);
-      let content = readTextCached(file);
+      const content = readTextCached(file);
       if (content === null) continue;
-      if (content.length > MAX_RULES_CHARS) content = `${content.slice(0, MAX_RULES_CHARS)}\n… (gekürzt)`;
-      found.push({ source: file, content: content.trim() });
+      found.push({ source: file, content: capRules(content).trim() });
     }
   }
   return found;

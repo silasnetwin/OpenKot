@@ -1,5 +1,6 @@
 import {
   GROQ_BASE_URL,
+  GROQ_FALLBACK_MODELS,
   loadConfig,
   OPENROUTER_BASE_URL,
   saveConfig,
@@ -38,8 +39,11 @@ export interface ProviderPreset {
   freeModels: readonly string[];
 }
 
-/** Kuratierte Free-Tier-Modelle – nur Fallback, der Katalog gewinnt. */
-export const GROQ_FREE_MODELS = ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "llama-3.3-70b-versatile"] as const;
+/**
+ * Kuratierte Free-Tier-Modelle – nur Fallback, der Katalog gewinnt. Zuerst die
+ * TPM-Fallback-Kette, gpt-oss-120b (kleines TPM-Limit) bewusst zuletzt.
+ */
+export const GROQ_FREE_MODELS = [...GROQ_FALLBACK_MODELS, "openai/gpt-oss-120b", "qwen/qwen3.8-27b"] as const;
 export const OPENROUTER_FREE_MODELS = ["openrouter/free"] as const;
 /** AI Studio Free Tier mit multimodaler Eingabe (Bild, Audio, Video). */
 export const GOOGLE_FREE_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"] as const;

@@ -4,12 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import chalk from "chalk";
-import { asSchema, dynamicTool, generateText, jsonSchema, streamText } from "ai";
+import { asSchema, dynamicTool, generateText, jsonSchema, streamText, type ToolSet } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
-import { buildSpecialContext, addMemory, SPECIAL_CONTEXTS } from "../src/agent/context.js";
+import { buildSpecialContext, addMemory, loadProjectRules, SPECIAL_CONTEXTS } from "../src/agent/context.js";
 import {
   contextEntryCount,
   contextHasContent,
+  contextPromptExcerpt,
   contextTemplate,
   displayContextPath,
   mergeContextUpdate,
@@ -98,7 +99,17 @@ import {
   resolveModel,
   setOpenCodeSessionId,
 } from "../src/agent/config.js";
-import { isRetryableOpenCodeError, withOpenCodeFallback } from "../src/agent/opencodeRouter.js";
+import {
+  isRetryableGroqError,
+  isRetryableOpenCodeError,
+  withModelFallback,
+  withOpenCodeFallback,
+} from "../src/agent/opencodeRouter.js";
+import {
+  LAZY_MCP_THRESHOLD,
+  mcpServerFromToolName,
+  selectMcpToolsForPrompt,
+} from "../src/agent/toolBudget.js";
 import { discoverOpenCodeCredentials, parseModelCatalog } from "../src/tui/opencodeImport.js";
 import {
   formatGB,
@@ -1225,6 +1236,95 @@ try {
     check(threw, "Nicht retrybare Fehler werden durchgereicht");
   }
 
+  // ── Groq-Fallback: 413 (TPM) wechselt aufs nächste Modell ──────────
+  {
+    check(
+      isRetryableGroqError(new Error("413 Request too large: tokens per minute (TPM) limit 8000")),
+      "413/TPM ist bei Groq retrybar",
+    );
+    check(isRetryableGroqError(new Error("429 Too Many Requests")), "429 ist bei Groq retrybar");
+    check(!isRetryableGroqError(new Error("401 Unauthorized")), "401 ist bei Groq nicht retrybar");
+    check(!isRetryableOpenCodeError(new Error("413 Request too large")), "OpenCode-Router bleibt bei 413 unverändert");
+
+    const tooLarge = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new Error("413 Request too large: tokens per minute");
+      },
+      doStream: async () => {
+        throw new Error("413 Request too large: tokens per minute");
+      },
+    });
+    const nextModel = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: "text" as const, text: "vom nächsten Groq-Modell" }],
+        finishReason: { unified: "stop" as const, raw: undefined },
+        usage,
+        warnings: [],
+      }),
+      doStream: async () => textStream("vom nächsten Groq-Modell"),
+    });
+    const created: string[] = [];
+    const routed = withModelFallback(tooLarge, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+      create: (model) => {
+        created.push(model);
+        return nextModel;
+      },
+      isRetryable: isRetryableGroqError,
+    });
+    const routedResult = await generateText({ model: routed, prompt: "hi" });
+    check(routedResult.text === "vom nächsten Groq-Modell", "413 fällt transparent aufs nächste Groq-Modell zurück");
+    check(created[0] === "llama-3.3-70b-versatile", "Fallback nimmt das nächste Modell der TPM-Kette");
+  }
+
+  // ── MCP-Token-Budget: Blender-Schemas nur bei passendem Prompt ────
+  {
+    const fakeTool = (name: string) =>
+      dynamicTool({
+        description: name,
+        inputSchema: jsonSchema({ type: "object", properties: { x: { type: "string" } } }),
+        execute: async () => "ok",
+      });
+    const many: ToolSet = {};
+    for (let index = 0; index < 13; index++) many[`mcp_blender_tool_${index}`] = fakeTool(`blender ${index}`);
+    many.mcp_filesystem_read = fakeTool("filesystem read");
+
+    check(Object.keys(many).length > LAZY_MCP_THRESHOLD, "Viele MCP-Tools aktivieren das Lazy-Budget");
+    check(mcpServerFromToolName("mcp_blender_execute_code") === "blender", "Server wird aus dem Toolnamen erkannt");
+    check(
+      Object.keys(selectMcpToolsForPrompt(many, "Hallo, kotest du gerne?")).length === 0,
+      "Unpassender Prompt lädt keine MCP-Schemas",
+    );
+    const scene = selectMcpToolsForPrompt(many, "Schau dir bitte meine 3D-Szene an");
+    check(
+      Object.keys(scene).length === 13 && Object.keys(scene).every((name) => name.startsWith("mcp_blender_")),
+      "3D-Szene lädt die Blender-Tools",
+    );
+    check(
+      Object.keys(selectMcpToolsForPrompt(many, "Lies die Datei config.json")).includes("mcp_filesystem_read"),
+      "Datei-Prompt lädt den Filesystem-Server",
+    );
+    check(Object.keys(selectMcpToolsForPrompt(many, "nutze mcp")).length === 14, "Explizites mcp lädt alles");
+    const few: ToolSet = { mcp_blender_a: fakeTool("a"), mcp_blender_b: fakeTool("b") };
+    check(Object.keys(selectMcpToolsForPrompt(few, "Hallo")).length === 2, "Wenige MCP-Tools bleiben immer geladen");
+
+    // AgentSession verdrahtet das Budget pro Turn.
+    const budgetModel = new MockLanguageModelV4({ doStream: [textStream("ok"), textStream("ok")] });
+    const budgetSession = new AgentSession({ model: budgetModel, system: "test", tools: {} });
+    budgetSession.setExtraTools(many, { lazy: true });
+    await budgetSession.runTurn("Hallo, kotest du gerne?");
+    check(
+      (budgetModel.doStreamCalls[0]?.tools ?? []).length === 0,
+      "AgentSession schickt bei unpassendem Prompt keine MCP-Schemas",
+    );
+    await budgetSession.runTurn("Zeig mir die Blender-Szene");
+    check(
+      (budgetModel.doStreamCalls[1]?.tools ?? []).length === 13,
+      "AgentSession lädt Blender-Schemas bei passendem Prompt",
+    );
+  }
+
   // ── MCP: Windows-Command-Resolution ────────────────────────────────
   {
     resetSpawnCommandCache();
@@ -1339,11 +1439,35 @@ try {
     check(thinkPrompt.includes("Thinking ist AUS"), "Anti-Overthinking-Direktive bei Think AUS");
     check(!baseSystemPrompt(standalone, { think: true }).includes("Thinking ist AUS"), "Keine Direktive bei Think AN");
 
-    // CONTEXT.md wird im Prompt auf ~2500 Zeichen gekappt.
+    // CONTEXT.md wird im Prompt auf ~1200 Zeichen gekappt – Wichtiges zuerst.
     const bigContext = resolveContextLocation(standalone);
-    writeFileSync(bigContext.path, `# Kontext\n\n## Fokus\n${"- langer eintrag\n".repeat(500)}`, "utf8");
+    const longContext = [
+      "# Kontext",
+      "## Aktueller Fokus & Ziel",
+      "- Fokus: Provider-Hub ausbauen",
+      "## Erledigte Schritte & Änderungen",
+      ...Array.from({ length: 200 }, (_, index) => `- erledigt ${index}`),
+      "## Offene Punkte / Nächste Schritte",
+      "- Als Nächstes: Groq-Fallback testen",
+    ].join("\n");
+    writeFileSync(bigContext.path, longContext, "utf8");
     const cappedBlock = contextPromptBlock(standalone);
     check(cappedBlock.includes("gekürzt") && cappedBlock.length < 4000, "CONTEXT.md wird im Prompt gekappt");
+    check(
+      cappedBlock.includes("Provider-Hub ausbauen") && cappedBlock.includes("Groq-Fallback testen"),
+      "Fokus und nächste Schritte bleiben erhalten",
+    );
+    check(cappedBlock.includes("erledigt 199"), "Von den erledigten Schritten bleiben die neuesten");
+    check(cappedBlock.indexOf("Provider-Hub") < cappedBlock.indexOf("Groq-Fallback"), "Priorität: Fokus vor nächsten Schritten");
+    check(contextPromptExcerpt("kurz", 1200) === "kurz", "Kurzer Kontext bleibt unverändert");
+
+    // AGENTS.md landet nur gekappt im Prompt (Anfang + Ende).
+    const rulesProject = join(standalone, "rules-project");
+    mkdirSync(rulesProject, { recursive: true });
+    writeFileSync(join(rulesProject, "AGENTS.md"), `# Regeln\n${"x".repeat(6000)}\n## Ende\n- letzter Hinweis`, "utf8");
+    const rules = loadProjectRules(rulesProject);
+    check(rules[0].content.length < 4500 && rules[0].content.includes("gekürzt"), "AGENTS.md wird im Prompt gekappt");
+    check(rules[0].content.includes("letzter Hinweis"), "Das Ende von AGENTS.md bleibt erhalten");
 
     const compact = subAgentSystemPrompt("research", dir, 8);
     check(compact.length < 2200, "Sub-Agent-Prompt bleibt kompakt");

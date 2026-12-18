@@ -12,6 +12,7 @@ import { compressMessages, estimateMessageTokens, type CompressionResult } from 
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import { repairJsonToolCall } from "./toolRepair.js";
+import { selectMcpToolsForPrompt } from "./toolBudget.js";
 
 export interface TurnOptions {
   model: LanguageModel;
@@ -42,6 +43,17 @@ export class AgentRequestError extends Error {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Nur den Text einer User-Nachricht – für die Tool-Auswahl (Medien-Parts zählen nicht). */
+function contentText(input: string | UserContent): string {
+  if (typeof input === "string") return input;
+  return input
+    .map((part) => {
+      const record = part as { text?: unknown };
+      return typeof record.text === "string" ? record.text : "";
+    })
+    .join(" ");
 }
 
 /**
@@ -171,6 +183,8 @@ export class AgentSession {
   private undoStack: ModelMessage[][] = [];
   /** Zusätzliche Tools (z. B. MCP), die pro Turn dazugemischt werden. */
   private extraTools: ToolSet = {};
+  /** Bei vielen MCP-Tools nur die zur Nachricht passenden Server mitschicken. */
+  private extraToolsLazy = false;
 
   constructor(private readonly options: AgentSessionOptions) {}
 
@@ -186,7 +200,7 @@ export class AgentSession {
       const result = await runAgentTurn({
         model: this.options.model,
         system: this.options.system,
-        tools: { ...this.options.tools, ...this.extraTools },
+        tools: this.toolsForTurn(input),
         maxSteps: this.options.maxSteps,
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
         abortSignal: turnOptions.abortSignal,
@@ -309,7 +323,16 @@ export class AgentSession {
   }
 
   /** Hängt zusätzliche Tools (MCP) an – ersetzt das vorherige Extra-Set. */
-  setExtraTools(tools: ToolSet): void {
+  setExtraTools(tools: ToolSet, options: { lazy?: boolean } = {}): void {
     this.extraTools = tools;
+    this.extraToolsLazy = options.lazy ?? false;
+  }
+
+  /** Basis-Tools plus MCP – im Lazy-Modus nur die Server, die zum Prompt passen. */
+  private toolsForTurn(input: string | UserContent): ToolSet {
+    const extra = this.extraToolsLazy
+      ? selectMcpToolsForPrompt(this.extraTools, contentText(input))
+      : this.extraTools;
+    return { ...this.options.tools, ...extra };
   }
 }

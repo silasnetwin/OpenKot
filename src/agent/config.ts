@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { openKotVersionNumber } from "../lib/banner.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { createOllamaChatModel } from "./ollamaProvider.js";
-import { withOpenCodeFallback } from "./opencodeRouter.js";
+import { isRetryableGroqError, withModelFallback, withOpenCodeFallback } from "./opencodeRouter.js";
 
 export const PROVIDERS = [
   "ollama",
@@ -62,6 +62,12 @@ export function thinkEnabled(config: CkConfig): boolean {
   return config.think === true;
 }
 
+/**
+ * Groq-Fallback-Kette bei 413/429: vom starken Modell zu den schnellen mit
+ * höherem TPM-Limit. gpt-oss-120b hat im Free Tier nur ein kleines TPM-Limit.
+ */
+export const GROQ_FALLBACK_MODELS = ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "llama-3.1-8b-instant"] as const;
+
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
   ollama: "qwen2.5-coder",
   opencode: "big-pickle",
@@ -69,7 +75,7 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   anthropic: "claude-sonnet-4-5",
   // AI Studio Free Tier: Flash kann Bild, Audio und Video nativ lesen.
   google: "gemini-2.5-flash",
-  groq: "openai/gpt-oss-120b",
+  groq: GROQ_FALLBACK_MODELS[0],
   openrouter: "openrouter/free",
   custom: "gpt-4o-mini",
 };
@@ -308,17 +314,33 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
   const base = resolveModelBase(config);
   const modelId = process.env.CK_MODEL ?? config.model;
   // Free-Modelle fallen bei 429/„unavailable“ transparent aufs nächste Free-Modell zurück.
-  if (config.provider !== "opencode" || !isFreeOpenCodeModel(modelId)) return base;
-  return withOpenCodeFallback(base, {
-    current: modelId,
-    candidates: OPENCODE_FREE_MODELS,
-    create: (model) => resolveModelBase({ ...config, provider: "opencode", model }),
-  });
+  if (config.provider === "opencode" && isFreeOpenCodeModel(modelId)) {
+    return withOpenCodeFallback(base, {
+      current: modelId,
+      candidates: OPENCODE_FREE_MODELS,
+      create: (model) => resolveModelBase({ ...config, provider: "opencode", model }, model),
+    });
+  }
+  // Groq: 413 („Request too large“ / TPM) und 429 wechseln automatisch aufs
+  // nächste Modell mit höherem TPM-Limit.
+  if (config.provider === "groq") {
+    const index = (GROQ_FALLBACK_MODELS as readonly string[]).indexOf(modelId);
+    const candidates = index >= 0 ? GROQ_FALLBACK_MODELS.slice(index + 1) : GROQ_FALLBACK_MODELS;
+    if (candidates.length > 0) {
+      return withModelFallback(base, {
+        current: modelId,
+        candidates,
+        create: (model) => resolveModelBase({ ...config, provider: "groq", model }, model),
+        isRetryable: isRetryableGroqError,
+      });
+    }
+  }
+  return base;
 }
 
-function resolveModelBase(config: CkConfig): LanguageModel {
+function resolveModelBase(config: CkConfig, overrideModel?: string): LanguageModel {
   const provider = config.provider;
-  const modelId = process.env.CK_MODEL ?? config.model;
+  const modelId = overrideModel ?? process.env.CK_MODEL ?? config.model;
 
   switch (provider) {
     case "openai": {

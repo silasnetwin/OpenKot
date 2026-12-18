@@ -345,6 +345,41 @@ export function loadContextForPrompt(cwd = process.cwd(), home = homedir()): Con
   return info.hasContent ? info : null;
 }
 
+/**
+ * Token-Diät für den System-Prompt: Statt der kompletten Datei kommen nur die
+ * wichtigsten ~1.200 Zeichen mit – Fokus und nächste Schritte zuerst, von den
+ * erledigten Schritten die neuesten. /context zeigt weiterhin alles.
+ */
+export function contextPromptExcerpt(content: string, maxChars = 1_200): string {
+  const trimmed = content.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+
+  const doc = splitDocument(trimmed);
+  const priority: ContextSectionId[] = ["focus", "next", "decisions", "files", "done"];
+  const chunks: string[] = [];
+  let used = 0;
+  for (const id of priority) {
+    const section = doc.sections.find((entry) => sectionIdFromTitle(entry.title) === id);
+    if (!section) continue;
+    const entries = sectionEntries(section.body);
+    if (entries.length === 0) continue;
+    // "done" wächst nach unten: die letzten Einträge sind die neuesten.
+    const ordered = id === "done" ? [...entries].reverse() : entries;
+    const lines: string[] = [];
+    for (const entry of ordered) {
+      const line = `- ${entry}`;
+      if (used + line.length + 1 > maxChars) break;
+      lines.push(line);
+      used += line.length + 1;
+    }
+    if (lines.length === 0) continue;
+    chunks.push(`## ${section.title}\n${(id === "done" ? lines.reverse() : lines).join("\n")}`);
+  }
+
+  const excerpt = chunks.join("\n\n") || trimmed.slice(-maxChars);
+  return `${excerpt}\n… (gekürzt auf ~${maxChars} Zeichen – /context zeigt alles)`;
+}
+
 /** "vor 5 Min." für UI-Zeilen. */
 export function relativeTime(timestamp: number, now = Date.now()): string {
   const seconds = Math.max(0, Math.round((now - timestamp) / 1000));

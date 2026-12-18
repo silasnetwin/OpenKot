@@ -125,11 +125,11 @@ export function formatMcpPromptBlock(
   const connected = servers.filter((server) => server.status === "connected");
   if (connected.length === 0) return "";
   const lines = connected.map((server) => {
-    const tools = server.tools.slice(0, 40).join(", ") || "keine Tools";
-    const more = server.tools.length > 40 ? ` +${server.tools.length - 40}` : "";
+    const tools = server.tools.slice(0, 8).join(", ") || "keine Tools";
+    const more = server.tools.length > 8 ? ` +${server.tools.length - 8}` : "";
     return `- ${server.name} (${server.config.transport}): ${tools}${more}`;
   });
-  return `\n\n<mcp-server>\nVerbundene MCP-Server (externe Tools, Namen mit mcp_<server>_<tool>; Aufrufe brauchen ggf. Bestätigung):\n${lines.join("\n")}\n</mcp-server>`;
+  return `\n\n<mcp-server>\nMCP-Server (Tools: mcp_<server>_<tool>):\n${lines.join("\n")}\n</mcp-server>`;
 }
 
 /**
@@ -144,17 +144,15 @@ export function mcpCapabilitiesPrompt(
   const lines =
     connected.length > 0
       ? connected.map((server) => {
-          const tools = server.tools.slice(0, 30).join(", ") || "keine Tools";
-          const more = server.tools.length > 30 ? ` +${server.tools.length - 30}` : "";
+          const tools = server.tools.slice(0, 8).join(", ") || "keine Tools";
+          const more = server.tools.length > 8 ? ` +${server.tools.length - 8}` : "";
           return `- ${server.name} (${server.config.transport}): ${tools}${more}`;
         })
       : ["- Aktuell keine verbundenen MCP-Server."];
   return `\n\n<mcp-tools>
-MCP & externe Tools:
-- Du besitzt ein echtes MCP-Subsystem (Model Context Protocol). Globale Config: ~/.config/openkot/mcp.json; projektlokal: ./.openkot/mcp.json oder ./mcp.json.
-- Bei „verbinde Blender“, „richte MCP ein“, „nutze den Filesystem-Server“ o. Ä. rufst du SOFORT configureMcpServer auf, z. B. {name:"blender", command:"uvx", args:["blender-mcp"]}. Rate keine Befehle: wenn unklar, frag kurz nach.
-- Nach configureMcpServer sind die neuen Tools in diesem Turn über callMcpTool({name, input}) aufrufbar (Namen stehen im Tool-Ergebnis); ab dem nächsten Turn auch direkt als mcp_<server>_<tool>.
-- Externe MCP-Aufrufe können bestätigungspflichtig sein; destruktive Aktionen nie ohne Rückfrage.
+MCP-Subsystem (Config: ~/.config/openkot/mcp.json, projektlokal: ./.openkot/mcp.json oder ./mcp.json):
+- Server einrichten: configureMcpServer({name, command, args}); Tools aufrufen: callMcpTool({name, input}) – auch frisch verbundene.
+- Rate keine Befehle: wenn unklar, frag kurz nach. Destruktive Aktionen nie ohne Rückfrage.
 Verbundene Server:
 ${lines.join("\n")}
 </mcp-tools>`;
