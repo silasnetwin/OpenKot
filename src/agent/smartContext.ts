@@ -1,55 +1,158 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
-import { buildSpecialContext, loadProjectRules, type SpecialContextKind } from "./context.js";
+import { gitOutput, isInsideGitRepo, listRepoFiles, listRepoFilesAsync } from "../lib/git.js";
+import { buildSpecialContext, loadProjectRules, type BuildSpecialContextOptions, type SpecialContextKind } from "./context.js";
 
-/** Grobe Schätzung für Token-Vorschauen (4 Zeichen ≈ 1 Token). */
+/** Grobe Schätzung für Token-Vorschauen (4 Zeichen ~ 1 Token). */
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
 }
 
-// ── @-Mentions ────────────────────────────────────────────────────────────
+// ── Datei-Index (async gecacht) ─────────────────────────────────────────
 
 interface FileCache {
   files: string[];
   at: number;
   cwd: string;
+  refreshing: boolean;
 }
 
 const FILE_CACHE_TTL_MS = 4000;
+const IGNORED_PATH_PARTS = ["/node_modules/", "/.git/", "/dist/", "/.next/", "/build/"];
 let fileCache: FileCache | null = null;
 
-/** git ls-files, kurz gecacht – beim Tippen von @ darf nichts hängen. */
+function isIgnoredRepoPath(path: string): boolean {
+  const normalized = `/${path.replace(/\\/g, "/").replace(/^\/+/, "")}/`;
+  return IGNORED_PATH_PARTS.some((part) => normalized.includes(part));
+}
+
+function filterRepoFiles(files: readonly string[]): string[] {
+  return files.filter((file) => file.length > 0 && !isIgnoredRepoPath(file));
+}
+
+function scheduleRepoFilesRefresh(cwd: string): void {
+  if (fileCache?.refreshing && fileCache.cwd === cwd) return;
+  const current = fileCache && fileCache.cwd === cwd ? fileCache : { files: [], at: 0, cwd, refreshing: false };
+  fileCache = { ...current, refreshing: true, cwd };
+  void listRepoFilesAsync(cwd)
+    .then((files) => {
+      fileCache = { files: filterRepoFiles(files), at: Date.now(), cwd, refreshing: false };
+    })
+    .catch(() => {
+      if (fileCache?.cwd === cwd) fileCache = { ...current, refreshing: false };
+    });
+}
+
+/** git ls-files, kurz gecacht - beim Tippen von @ darf nichts hängen. */
 export function repoFiles(cwd: string): string[] {
   const now = Date.now();
-  if (fileCache && fileCache.cwd === cwd && now - fileCache.at < FILE_CACHE_TTL_MS) return fileCache.files;
-  const files = listRepoFiles(cwd);
-  fileCache = { files, at: now, cwd };
+  if (fileCache && fileCache.cwd === cwd) {
+    if (now - fileCache.at >= FILE_CACHE_TTL_MS) scheduleRepoFilesRefresh(cwd);
+    return fileCache.files;
+  }
+  const files = filterRepoFiles(listRepoFiles(cwd));
+  fileCache = { files, at: now, cwd, refreshing: false };
+  // Direkt async nachziehen, damit der Index frisch bleibt ohne den Input zu blockieren.
+  scheduleRepoFilesRefresh(cwd);
   return files;
+}
+
+/** Fuzzy-Score: positives Match liefert Score (kleiner = besser), sonst null. */
+export function fuzzyMatchScore(query: string, candidate: string): number | null {
+  const needle = query.toLowerCase();
+  const hay = candidate.toLowerCase();
+  if (!needle) return 0;
+
+  let score = 0;
+  let hayIndex = 0;
+  let lastMatch = -2;
+  let firstMatch = -1;
+
+  for (const char of needle) {
+    const found = hay.indexOf(char, hayIndex);
+    if (found === -1) return null;
+    if (firstMatch === -1) firstMatch = found;
+    // Lücken bestrafen, direkte Folgen leicht belohnen.
+    score += found === lastMatch + 1 ? 0 : (found - hayIndex) * 2;
+    // Wortanfänge / Pfadtrenner belohnen.
+    const prev = found === 0 ? "/" : hay[found - 1];
+    if (prev === "/" || prev === "-" || prev === "_" || prev === "." || prev === " ") score -= 2;
+    lastMatch = found;
+    hayIndex = found + 1;
+  }
+
+  // Kürzere und früher matchende Pfade bevorzugen.
+  score += firstMatch * 0.2;
+  score += hay.length * 0.01;
+  // Bonus, wenn der Query als zusammenhängender Teilstring vorkommt.
+  const compact = hay.indexOf(needle);
+  if (compact !== -1) score -= 8 + Math.max(0, 6 - compact * 0.1);
+  // Bonus für Basename-Treffer.
+  const base = hay.split("/").pop() ?? hay;
+  if (base.startsWith(needle)) score -= 10;
+  else if (base.includes(needle)) score -= 4;
+  return score;
+}
+
+/** Fuzzy-Dateisuche über den gecachten Index (schnell, ohne IO). */
+export function fuzzyMatchFiles(files: readonly string[], query: string, limit = 8): string[] {
+  const normalized = query.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+  if (!normalized) return files.slice(0, limit);
+  if (normalized.endsWith("/")) {
+    const prefix = normalized.toLowerCase();
+    return files.filter((file) => file.replace(/\\/g, "/").toLowerCase().startsWith(prefix)).slice(0, limit);
+  }
+  // Erst exakte/prefix Kandidaten für gute UX, dann fuzzy.
+  const exact = matchMention(files, normalized, limit);
+  if (exact.length >= limit) return exact.slice(0, limit);
+
+  const scored: Array<{ file: string; score: number }> = [];
+  for (const file of files) {
+    const score = fuzzyMatchScore(normalized, file.replace(/\\/g, "/"));
+    if (score !== null) scored.push({ file, score });
+  }
+  scored.sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of exact) {
+    if (seen.has(item)) continue;
+    seen.add(item);
+    out.push(item);
+    if (out.length >= limit) return out;
+  }
+  for (const item of scored) {
+    if (seen.has(item.file)) continue;
+    seen.add(item.file);
+    out.push(item.file);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 /** Findet Kandidaten für ein @-Token: exakter Suffix zuerst, sonst Teilstring. */
 export function matchMention(files: readonly string[], token: string, limit = 6): string[] {
   const normalized = token.replace(/\\/g, "/").replace(/^\.\//, "");
   if (!normalized) return [];
+  const needle = normalized.toLowerCase();
   if (normalized.endsWith("/")) {
-    return files.filter((file) => file.replace(/\\/g, "/").startsWith(normalized)).slice(0, limit);
+    return files.filter((file) => file.replace(/\\/g, "/").toLowerCase().startsWith(needle)).slice(0, limit);
   }
   const exact = files.filter((file) => {
-    const f = file.replace(/\\/g, "/");
-    return f === normalized || f.endsWith(`/${normalized}`);
+    const f = file.replace(/\\/g, "/").toLowerCase();
+    return f === needle || f.endsWith(`/${needle}`);
   });
   if (exact.length > 0) return exact.slice(0, limit);
-  const needle = normalized.toLowerCase();
   return files.filter((file) => file.toLowerCase().includes(needle)).slice(0, limit);
 }
 
 /** Das @-Wort direkt vor dem Cursor (oder null, wenn gerade keins getippt wird). */
 export function currentMention(value: string, cursor: number): { token: string; start: number; end: number } | null {
   const before = value.slice(0, cursor);
-  const match = /@([^\s@]*)$/.exec(before);
+  const match = /(^|[\s(])@([^\s@]*)$/.exec(before);
   if (!match) return null;
-  return { token: match[1], start: cursor - match[1].length - 1, end: cursor };
+  const token = match[2] ?? "";
+  const start = cursor - token.length - 1;
+  return { token, start, end: cursor };
 }
 
 export interface SmartAttachment {
@@ -76,22 +179,46 @@ function readTextFile(path: string): string | null {
   }
 }
 
+function formatWithLineNumbers(content: string, maxChars: number): { text: string; truncated: boolean } {
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let used = 0;
+  let truncated = false;
+  for (let index = 0; index < lines.length; index++) {
+    const line = `${String(index + 1).padStart(4, " ")} | ${lines[index]}`;
+    const extra = line.length + (out.length > 0 ? 1 : 0);
+    if (used + extra > maxChars) {
+      truncated = true;
+      break;
+    }
+    out.push(line);
+    used += extra;
+  }
+  if (!truncated && content.length > maxChars) truncated = true;
+  const text = out.join("\n");
+  if (truncated) {
+    const hint = "[gekürzt, restliche Zeilen per readFile lesbar]";
+    return { text: text ? `${text}\n${hint}` : hint, truncated: true };
+  }
+  return { text, truncated: false };
+}
+
 function fileBlock(cwd: string, relativePath: string, budget: number): { block: string; tokens: number } {
   const absolute = isAbsolute(relativePath) ? relativePath : resolve(cwd, relativePath);
   const content = readTextFile(absolute);
   if (content === null) {
     return { block: `<smart-context datei="${relativePath}">\n(nicht lesbar oder binär)\n</smart-context>`, tokens: 0 };
   }
-  const capped = content.length > Math.min(MAX_FILE_CHARS, budget) ? `${content.slice(0, Math.min(MAX_FILE_CHARS, budget))}\n… (gekürzt)` : content;
+  const capped = formatWithLineNumbers(content, Math.min(MAX_FILE_CHARS, budget));
   return {
-    block: `<smart-context datei="${relativePath}">\n${capped}\n</smart-context>`,
-    tokens: estimateTokens(capped),
+    block: `<smart-context datei="${relativePath}">\n${capped.text}\n</smart-context>`,
+    tokens: estimateTokens(capped.text),
   };
 }
 
 /**
  * Löst @mentions im Text auf: Dateien werden gelesen, Verzeichnisse als
- * Dateiliste angehängt – als <smart-context>-Block hinter dem Prompt.
+ * Dateiliste angehängt - als <smart-context>-Block hinter dem Prompt.
  */
 export function expandMentions(text: string, cwd = process.cwd()): ExpandedPrompt {
   const files = repoFiles(cwd);
@@ -103,6 +230,7 @@ export function expandMentions(text: string, cwd = process.cwd()): ExpandedPromp
     const start = match.index ?? 0;
     if (start > 0 && !/[\s(]/.test(text[start - 1])) continue; // E-Mails & Co. nicht als Mention
     const token = match[1];
+    if (["diff", "staged", "log", "tree", "context", "memory", "mcp"].includes(token.toLowerCase())) continue;
     const candidates = matchMention(files, token, 3);
     if (candidates.length === 0) continue;
 
@@ -128,7 +256,7 @@ export function expandMentions(text: string, cwd = process.cwd()): ExpandedPromp
   return { prompt: `${text}\n\n${blocks.join("\n\n")}`, attachments };
 }
 
-// ── Angehängte Context-Pills ──────────────────────────────────────────────
+// ── Angehängte Context-Pills ────────────────────────────────────────────
 
 /** Ein über das @-Dropdown angehängter Kontext (Datei, Ordner oder Spezial-Pill). */
 export interface ContextAttachment {
@@ -141,6 +269,8 @@ export interface ContextAttachment {
   tokens: number;
 }
 
+export interface ExpandAttachmentsOptions extends BuildSpecialContextOptions {}
+
 /**
  * Löst angehängte Pills beim Senden auf: Dateien werden gelesen, Ordner als
  * Dateiliste und Spezial-Pills (@diff, @log …) frisch aus dem Repo gebaut.
@@ -148,6 +278,7 @@ export interface ContextAttachment {
 export function expandAttachments(
   attachments: readonly ContextAttachment[],
   cwd = process.cwd(),
+  options: ExpandAttachmentsOptions = {},
 ): ExpandedPrompt {
   const resolved: SmartAttachment[] = [];
   const blocks: string[] = [];
@@ -156,7 +287,7 @@ export function expandAttachments(
   for (const attachment of attachments) {
     if (budget <= 0) break;
     if (attachment.kind === "special") {
-      const content = buildSpecialContext(attachment.value as SpecialContextKind, cwd);
+      const content = buildSpecialContext(attachment.value as SpecialContextKind, cwd, options);
       const block = `<smart-context kontext="${attachment.value}">\n${content.text}\n</smart-context>`;
       blocks.push(block);
       resolved.push({ path: attachment.label, tokens: content.tokens });
@@ -168,10 +299,13 @@ export function expandAttachments(
       const listing = repoFiles(cwd)
         .filter((file) => file.replace(/\\/g, "/").startsWith(prefix))
         .join("\n");
-      const block = `<smart-context verzeichnis="${prefix}">\n${listing || "(leer)"}\n</smart-context>`;
+      const capped = listing.length > Math.min(MAX_FILE_CHARS, budget)
+        ? `${listing.slice(0, Math.min(MAX_FILE_CHARS, budget))}\n[gekürzt, restliche Zeilen per readFile lesbar]`
+        : listing || "(leer)";
+      const block = `<smart-context verzeichnis="${prefix}">\n${capped}\n</smart-context>`;
       blocks.push(block);
-      resolved.push({ path: attachment.label, tokens: estimateTokens(listing) });
-      budget -= block.length;
+      resolved.push({ path: attachment.label, tokens: estimateTokens(capped) });
+      budget -= capped.length;
       continue;
     }
     const { block, tokens } = fileBlock(cwd, attachment.value, budget);
@@ -183,7 +317,7 @@ export function expandAttachments(
   return { prompt: blocks.join("\n\n"), attachments: resolved };
 }
 
-// ── Auto-Kontext ─────────────────────────────────────────────────────────
+// ── Auto-Kontext ────────────────────────────────────────────────────────
 
 export interface AutoContext {
   text: string;
@@ -197,7 +331,7 @@ const PROJECT_HINT =
 
 /**
  * Sammelt bei projektbezogenen Fragen automatisch git status, Diffs und
- * Hinweise auf Projektregeln – kompakt gekappt, damit das Kontextfenster lebt.
+ * Hinweise auf Projektregeln - kompakt gekappt, damit das Kontextfenster lebt.
  */
 export function collectAutoContext(input: string, cwd = process.cwd()): AutoContext {
   const empty: AutoContext = { text: "", tokens: 0, parts: [] };
@@ -218,7 +352,7 @@ export function collectAutoContext(input: string, cwd = process.cwd()): AutoCont
       parts.push("Git-Status");
     }
   } catch {
-    // Kein Status – weiter ohne.
+    // Kein Status - weiter ohne.
   }
 
   const wantsDiff = /(diff|änder|geänder|review|prüf|fehler|bug|commit)/i.test(input);
@@ -231,17 +365,17 @@ export function collectAutoContext(input: string, cwd = process.cwd()): AutoCont
         parts.push("Diff");
       } else {
         const stat = `${gitOutput(["diff", "--stat"], cwd)}${gitOutput(["diff", "--staged", "--stat"], cwd)}`.trim();
-        sections.push(`Diff-Statistik:\n${stat || "(großer Diff – volle Änderung nur auf Nachfrage)"}`);
+        sections.push(`Diff-Statistik:\n${stat || "(großer Diff - volle Änderung nur auf Nachfrage)"}`);
         parts.push("Diffstat");
       }
     }
   } catch {
-    // Kein Diff – weiter ohne.
+    // Kein Diff - weiter ohne.
   }
 
   const rules = loadProjectRules(cwd);
   if (rules.length > 0) {
-    // Inhalt steckt schon im System-Prompt – hier nur der Hinweis darauf.
+    // Inhalt steckt schon im System-Prompt - hier nur der Hinweis darauf.
     sections.push(`Projektregeln geladen: ${rules.map((rule) => rule.source).join(", ")}`);
     parts.push("Regeln");
   }

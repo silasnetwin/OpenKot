@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { configDir } from "./config.js";
+import { readContextFile, resolveContextLocation } from "./contextFile.js";
 import {
   gitOutput,
   isInsideGitRepoFast,
@@ -279,9 +280,9 @@ export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   return found;
 }
 
-// ── Spezielle @-Kontexte: @diff, @staged, @log, @tree, @memory ─────────
+// ── Spezielle @-Kontexte: @diff, @staged, @log, @tree, @context, @memory, @mcp ──
 
-export type SpecialContextKind = "diff" | "staged" | "log" | "tree" | "memory";
+export type SpecialContextKind = "diff" | "staged" | "log" | "tree" | "context" | "memory" | "mcp";
 
 export interface SpecialContextInfo {
   kind: SpecialContextKind;
@@ -291,11 +292,13 @@ export interface SpecialContextInfo {
 
 /** Die Context-Pills, die das @-Dropdown zusätzlich zu Dateien anbietet. */
 export const SPECIAL_CONTEXTS: readonly SpecialContextInfo[] = [
-  { kind: "diff", label: "@diff", description: "aktueller git diff der Arbeitskopie" },
-  { kind: "staged", label: "@staged", description: "gestagete Änderungen" },
-  { kind: "log", label: "@log", description: "letzte 10 Commits" },
-  { kind: "tree", label: "@tree", description: "Projektstruktur" },
-  { kind: "memory", label: "@memory", description: "aktives Langzeitgedächtnis" },
+  { kind: "diff", label: "@diff", description: "aktuelle ungestagete Git-Änderungen" },
+  { kind: "staged", label: "@staged", description: "gestagete Git-Änderungen" },
+  { kind: "log", label: "@log", description: "letzte 10 Git-Commits" },
+  { kind: "tree", label: "@tree", description: "kompakte Projektstruktur" },
+  { kind: "context", label: "@context", description: "vollständige CONTEXT.md" },
+  { kind: "memory", label: "@memory", description: "Inhalt der MEMORY.md" },
+  { kind: "mcp", label: "@mcp", description: "MCP-Status und verfügbare Tools" },
 ];
 
 export function isSpecialContextKind(value: string): value is SpecialContextKind {
@@ -308,11 +311,20 @@ export interface SpecialContextContent {
   tokens: number;
 }
 
+export interface BuildSpecialContextOptions {
+  /** Vorformatierter MCP-Status-Block für @mcp. */
+  mcpText?: string;
+}
+
 /**
- * Baut den Inhalt einer speziellen Context-Pill frisch aus dem Repo –
- * Diff, Staging-Bereich, Commit-Log, Projektbaum oder Langzeitgedächtnis.
+ * Baut den Inhalt einer speziellen Context-Pill frisch aus dem Repo -
+ * Diff, Staging-Bereich, Commit-Log, Projektbaum, CONTEXT.md, Memory oder MCP.
  */
-export function buildSpecialContext(kind: SpecialContextKind, cwd = process.cwd()): SpecialContextContent {
+export function buildSpecialContext(
+  kind: SpecialContextKind,
+  cwd = process.cwd(),
+  options: BuildSpecialContextOptions = {},
+): SpecialContextContent {
   let body = "";
   try {
     switch (kind) {
@@ -328,6 +340,11 @@ export function buildSpecialContext(kind: SpecialContextKind, cwd = process.cwd(
       case "tree":
         body = projectTree(cwd);
         break;
+      case "context": {
+        const info = readContextFile(resolveContextLocation(cwd));
+        body = info.exists ? info.content.trim() : "(keine CONTEXT.md gefunden)";
+        break;
+      }
       case "memory": {
         const entries = memoryEntries(cwd);
         body =
@@ -338,6 +355,9 @@ export function buildSpecialContext(kind: SpecialContextKind, cwd = process.cwd(
             : "(noch leer)";
         break;
       }
+      case "mcp":
+        body = options.mcpText?.trim() || "(kein MCP-Status verfügbar)";
+        break;
     }
   } catch {
     body = "";

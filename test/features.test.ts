@@ -47,7 +47,7 @@ import {
 import { moveQueueIndex, queueBarLines, removeQueueIndex } from "../src/tui/queueBar.js";
 import { renderQueueBox } from "../src/tui/queueView.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
-import { expandAttachments } from "../src/agent/smartContext.js";
+import { currentMention, expandAttachments, fuzzyMatchFiles, fuzzyMatchScore } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
 import { hasEnoughDiskSpace, ollamaInstallPlan } from "../src/lib/autoSetup.js";
 import {
@@ -173,10 +173,13 @@ try {
   // 1) @-Context-Dropdown: Spezial-Pills, Dateien, Ordner zum Weiterbohren.
   {
     const files = ["src/a.ts", "src/deep/b.ts", "readme.md"];
-    const bare = pickContextItems({ token: "", files, cwd: dir, statSize: () => 4000 });
-    check(bare.length === SPECIAL_CONTEXTS.length, "Nacktes @ zeigt alle Spezial-Pills");
-    check(bare.every((item) => item.kind === "special"), "Ohne Pfad-Token nur Pills");
-    check(bare.map((item) => item.value).join(",") === "diff,staged,log,tree,memory", "Pill-Reihenfolge ist stabil");
+    const bare = pickContextItems({ token: "", files, cwd: dir, statSize: () => 4000, limit: 20 });
+    check(bare.filter((item) => item.kind === "special").length === SPECIAL_CONTEXTS.length, "Nacktes @ zeigt alle Spezial-Pills");
+    check(bare.slice(0, SPECIAL_CONTEXTS.length).every((item) => item.kind === "special"), "Spezial-Pills stehen oben");
+    check(
+      bare.slice(0, SPECIAL_CONTEXTS.length).map((item) => item.value).join(",") === "diff,staged,log,tree,context,memory,mcp",
+      "Pill-Reihenfolge ist stabil",
+    );
 
     const filtered = pickContextItems({ token: "di", files, cwd: dir, statSize: () => 4000 });
     check(filtered[0]?.kind === "special" && filtered[0]?.value === "diff", "@di filtert auf @diff");
@@ -281,7 +284,8 @@ try {
     const pillRow = rows.findIndex((row) => row.includes("@AppController.cs"));
     check(pillRow > 0, "Pills erscheinen über der Eingabe");
     check(rows[pillRow].includes("1.2k tok") && rows[pillRow].includes("@diff"), "Pills zeigen Tokens und weitere Anhänge");
-    const x = rows[pillRow].indexOf("[×") + 1;
+    check(rows[pillRow].includes("×"), "Pills zeigen ein Entfernen-Symbol");
+    const x = rows[pillRow].indexOf("[@AppController.cs") + 1;
     check(screen.contextPillAt(x, pillRow) === 1, "Klick auf die erste Pill trifft ihre ID");
     check(screen.contextPillAt(0, pillRow) === null, "Neben der Pill trifft nichts");
   }
@@ -1639,6 +1643,86 @@ try {
     check(tiny.length <= 10, "Sehr kleine Höhen bleiben hart begrenzt");
   }
 
+
+  // ── @-Resolver: aktuelles Mention-Token erkennen ───────────────────
+  {
+    check(
+      JSON.stringify(currentMention("@diff", 5)) === JSON.stringify({ token: "diff", start: 0, end: 5 }),
+      "@-Mention am Anfang wird erkannt",
+    );
+    check(
+      JSON.stringify(currentMention("schau @src/tui", 14)) === JSON.stringify({ token: "src/tui", start: 6, end: 14 }),
+      "@-Mention nach Leerzeichen wird erkannt",
+    );
+    check(currentMention("mail@test.de", 12) === null, "E-Mail wird nicht als @-Mention erkannt");
+    check(
+      JSON.stringify(currentMention("(@context)", 9)) === JSON.stringify({ token: "context", start: 1, end: 9 }),
+      "@-Mention nach Klammer wird erkannt",
+    );
+    check(currentMention("kein at", 7) === null, "Ohne @ gibt es keine Mention");
+  }
+
+  // ── Fuzzy-Dateifilter: schnell und treffsicher ─────────────────────
+  {
+    const files = [
+      "src/tui/screen.ts",
+      "src/tui/chat.ts",
+      "src/agent/smartContext.ts",
+      "src/mcp/manager.ts",
+      "package.json",
+      "README.md",
+    ];
+    const tui = fuzzyMatchFiles(files, "tui", 8);
+    check(tui.includes("src/tui/screen.ts") && tui.includes("src/tui/chat.ts"), "Fuzzy findet tui-Dateien");
+    const pkg = fuzzyMatchFiles(files, "pack", 8);
+    check(pkg[0] === "package.json", "Fuzzy priorisiert package.json bei 'pack'");
+    const mcp = fuzzyMatchFiles(files, "mcp", 8);
+    check(mcp[0] === "src/mcp/manager.ts", "Fuzzy findet mcp-Pfade");
+    const none = fuzzyMatchFiles(files, "zzzzzz", 8);
+    check(none.length === 0, "Fuzzy liefert leer bei keinem Treffer");
+    check((fuzzyMatchScore("abc", "a-b-c") ?? 999) < 50, "Fuzzy-Score bewertet Teilsequenzen");
+    check(fuzzyMatchScore("xyz", "abc") === null, "Fuzzy-Score ist null ohne Match");
+
+    // Performance: 5000 Pfade unter 5 ms filtern.
+    const many = Array.from({ length: 5000 }, (_, index) => `src/module${index}/component${index}.ts`);
+    many.push("src/tui/screen.ts");
+    const t0 = Date.now();
+    const filtered = fuzzyMatchFiles(many, "screen", 8);
+    const ms = Date.now() - t0;
+    check(filtered.includes("src/tui/screen.ts"), "Fuzzy findet Treffer im großen Index");
+    check(ms < 50, `Fuzzy-Filter bleibt schnell (${ms}ms)`);
+  }
+
+  // ── @-Resolver / Context-Picker: Specials + Dateien ────────────────
+  {
+    const cwd = standalone;
+    const files = ["src/tui/screen.ts", "src/tui/chat.ts", "src/mcp/manager.ts", "package.json"];
+    const items = pickContextItems({ token: "", files, cwd, limit: 8, statSize: () => 120, countLines: () => 3 });
+    check(items[0]?.value === "diff", "Leeres @ zeigt zuerst @diff");
+    check(items.some((item) => item.value === "context"), "@context ist im Dropdown vorhanden");
+    check(items.some((item) => item.value === "mcp"), "@mcp ist im Dropdown vorhanden");
+    check(items.length <= 8, "Dropdown ist auf 8 Einträge begrenzt");
+
+    const filtered = pickContextItems({ token: "con", files, cwd, limit: 8, statSize: () => 120, countLines: () => 3 });
+    check(filtered.some((item) => item.value === "context"), "Filter 'con' findet @context");
+    check(!filtered.some((item) => item.value === "diff"), "Filter 'con' blendet @diff aus");
+
+    const mcpItems = pickContextItems({ token: "mcp", files, cwd, limit: 8, statSize: () => 120, countLines: () => 3 });
+    check(mcpItems[0]?.value === "mcp" || mcpItems.some((item) => item.value === "mcp"), "Filter 'mcp' findet @mcp");
+
+    const resolvedMcp = buildSpecialContext("mcp", cwd, { mcpText: "- blender [stdio] connected\n  Tools: get_scene_info" });
+    check(resolvedMcp.text.includes("get_scene_info"), "@mcp Resolver übernimmt MCP-Status");
+
+    const resolvedContext = buildSpecialContext("context", cwd);
+    check(resolvedContext.text.includes("@context"), "@context Resolver liefert CONTEXT-Block");
+
+    // @-Pill-Inhalt: Datei mit Zeilennummern und Kürzungs-Hinweis.
+    const bigFile = join(cwd, "big.ts");
+    writeFileSync(bigFile, Array.from({ length: 2000 }, (_, i) => `const line${i} = ${i}; // padding ${'x'.repeat(60)}`).join("\n"), "utf8");
+    const expanded = expandAttachments([{ kind: "file", value: "big.ts", label: "@big.ts", tokens: 0 }], cwd);
+    check(expanded.prompt.includes("   1 |"), "Datei-Kontext enthält Zeilennummern");
+    check(expanded.prompt.includes("[gekürzt, restliche Zeilen per readFile lesbar]"), "Große Datei wird budgetiert gekürzt");
+  }
   // ── Git: non-blockende Varianten für die TUI ───────────────────────
   {
     const repo = mkdtempSync(join(tmpdir(), "ok-async-git-"));

@@ -699,11 +699,11 @@ export class Screen {
     };
     for (const pill of this.contextPills) {
       const suffix = pill.meta !== undefined ? (pill.meta ? ` ${pill.meta}` : "") : ` · ${formatTokens(pill.tokens)} tok`;
-      const plain = `[× ${pill.label}${suffix}]`;
+      const plain = `[${pill.label} ×${suffix}]`;
       const pillWidth = visibleWidth(plain);
       if (line && visibleWidth(line) + 1 + pillWidth > width) flush();
       const start = line ? visibleWidth(line) + 1 : 0;
-      const styled = `[${brand.amber("×")} ${brand.white(pill.label)}${chalk.gray(suffix)}]`;
+      const styled = `[${brand.white(pill.label)} ${brand.amber("×")}${chalk.gray(suffix)}]`;
       line += `${line ? " " : ""}${styled}`;
       hits.push({ start, end: start + pillWidth, id: pill.id });
     }

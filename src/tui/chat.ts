@@ -1151,6 +1151,21 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   };
 
   // ── Angehängte Kontext-Pills ────────────────────────────────────────
+  const mcpStatusText = (): string => {
+    const states = mcpManager.getStates();
+    if (states.length === 0) return "Keine MCP-Server konfiguriert.";
+    return states
+      .map((state) => {
+        const target = state.config.transport === "stdio"
+          ? [state.config.command, ...(state.config.args ?? [])].join(" ")
+          : state.config.url ?? "";
+        const toolNames = state.tools.length > 0 ? `\n  Tools: ${state.tools.join(", ")}` : "";
+        const error = state.error ? `\n  Fehler: ${state.error}` : "";
+        return `- ${state.name} [${state.config.transport}] ${state.status}${target ? `\n  Ziel: ${target}` : ""}${toolNames}${error}`;
+      })
+      .join("\n");
+  };
+
   const attachContext = (attachment: Omit<ContextAttachment, "id">): void => {
     if (attachments.some((existing) => existing.kind === attachment.kind && existing.value === attachment.value)) {
       flash(`@${attachment.value} hängt schon an`);
@@ -1180,7 +1195,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       return;
     }
     if (item.kind === "special") {
-      const content = buildSpecialContext(item.value as SpecialContextKind, cwd);
+      const content = buildSpecialContext(item.value as SpecialContextKind, cwd, {
+        mcpText: item.value === "mcp" ? mcpStatusText() : undefined,
+      });
       attachContext({ kind: "special", value: item.value, label: `@${item.value}`, tokens: content.tokens });
     } else if (mediaKindForPath(item.value)) {
       // Medien werden als Message-Parts angehängt, nicht als Text-Kontext.
@@ -4288,7 +4305,7 @@ Bei Konflikten gilt diese Datei.
 
     // Smart Context aus @mentions + angehängten Pills + automatischem Projekt-Kontext.
     const mentioned = expandMentions(line, cwd);
-    const pinned = expandAttachments(textAttachments, cwd);
+    const pinned = expandAttachments(textAttachments, cwd, { mcpText: mcpStatusText() });
     const auto = collectAutoContext(line, cwd);
     const attachedLabels = [
       ...mentioned.attachments.map((a) => `${a.path} (~${formatTokens(a.tokens)} tok)`),
@@ -4745,10 +4762,19 @@ Bei Konflikten gilt diese Datei.
         // Windows-Clipboard: Bild (z. B. Win+Shift+S) als PNG anhängen, sonst Text.
         pasteFromClipboard();
         break;
-      case "alt":
+      case "alt": {
+        const altText = key.text ?? "";
         // Alt+V ist der zuverlässige Weg für Clipboard-Bilder, wenn Ctrl+V als Paste kommt.
-        if ((key.text ?? "").toLowerCase() === "v") pasteFromClipboard();
+        if (altText.toLowerCase() === "v") {
+          pasteFromClipboard();
+          break;
+        }
+        // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
+        if ((altText === "\x7f" || altText === "\b" || altText === "\x08") && cursor === 0 && attachments.length > 0) {
+          detachContext(attachments[attachments.length - 1].id);
+        }
         break;
+      }
       case "enter":
         submit();
         return;

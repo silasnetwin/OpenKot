@@ -147,12 +147,22 @@ export function gitStatusShort(): string {
   }
 }
 
-/** Alle Dateien im Repo (getrackt + untracked, ohne ignorierte) – die automatische Dateifindung. */
+/** Alle Dateien im Repo (getrackt + untracked, ohne ignorierte) - die automatische Dateifindung. */
 export function listRepoFiles(cwd = process.cwd()): string[] {
   try {
     return git(["ls-files", "--cached", "--others", "--exclude-standard"], cwd)
       .split(/\r?\n/)
       .filter((line) => line.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+/** Wie listRepoFiles, aber non-blockend für die TUI (async Index-Refresh). */
+export async function listRepoFilesAsync(cwd = process.cwd()): Promise<string[]> {
+  try {
+    const out = await gitAsync(["ls-files", "--cached", "--others", "--exclude-standard"], cwd);
+    return out.split(/\r?\n/).filter((line) => line.length > 0);
   } catch {
     return [];
   }
