@@ -65,7 +65,7 @@ import {
   type SubAgentRole,
   type SubAgentRun,
 } from "../agent/subAgent.js";
-import { AgentSession, stripBinaryContent } from "../agent/engine.js";
+import { AgentSession, stripBinaryContent, runAgentTurn } from "../agent/engine.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
@@ -81,7 +81,7 @@ import {
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
-import { runCommit } from "../commands/commit.js";
+import { extractCommitMessage, runCommit } from "../commands/commit.js";
 import { executeShip, generateShipPlan } from "../commands/ship.js";
 import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
@@ -117,7 +117,18 @@ import {
   createOrSwitchBranch,
   currentBranch,
   defaultBranchAsync,
+  diffForFile,
+  discardFile,
+  fileStageStatuses,
+  gitOutput,
+  gitStatusShort,
   isInsideGitRepo,
+  pushCurrentBranch,
+  recentCommits,
+  runGh,
+  runGit,
+  stageFile,
+  unstageFile,
   workingDiff,
   type FileChange,
 } from "../lib/git.js";
@@ -131,14 +142,14 @@ import {
   titleFromMessage,
   type SessionRecord,
 } from "../session/store.js";
-import { padAnsi } from "./ansi.js";
+import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { installConsoleGuard } from "./consoleGuard.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
-import { diffVisibleRows, createDiffView, renderDiffView, scrollDiffView, type DiffViewState } from "./diffView.js";
+import { createDiffView, diffFileAtRow, diffVisibleRows, renderDiffView, scrollDiffView, setDiffContent, type DiffFileEntry, type DiffViewState } from "./diffView.js";
 import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
 import { testConnection } from "./connect.js";
 import {
@@ -435,6 +446,15 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let harnessView: HarnessViewState | null = null;
   /** Offener Diff-Viewer (/diff). */
   let diffView: DiffViewState | null = null;
+  let commitView: {
+    message: string;
+    files: FileChange[];
+    status: string | null;
+    editing: boolean;
+    draft: string;
+    busy: boolean;
+    pushAfter: boolean;
+  } | null = null;
   /** Offene Ship-Vorschau (/pr). */
   let shipView: ShipViewState | null = null;
   let shipController: AbortController | null = null;
@@ -2860,8 +2880,147 @@ Bei Konflikten gilt diese Datei.
   };
 
   // ── /diff: schwebender Unified-Diff der Arbeitskopie ───────────────
+
+  const renderCommitBox = (view: NonNullable<typeof commitView>, width: number): string[] => {
+    const boxWidth = Math.min(Math.max(60, width - 8), 100);
+    const inner = boxWidth - 2;
+    const rows = [];
+    rows.push(padAnsi(chalk.gray(" Commit-Message (Conventional Commit):"), inner));
+    const msgLine = view.editing ? view.draft + "▌" : view.message;
+    rows.push(padAnsi(" " + brand.white(truncateAnsi(msgLine, inner - 2)), inner));
+    rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+    rows.push(padAnsi(chalk.gray(" Betroffene Dateien:"), inner));
+    const maxFiles = 8;
+    const files = view.files.slice(0, maxFiles);
+    for (const file of files) {
+      const line = "  " + brand.sand(file.status.padEnd(2)) + " " + brand.white(truncateAnsi(file.path, inner - 10)) + " " + chalk.green("+" + file.added) + " " + brand.coral("-" + file.removed);
+      rows.push(padAnsi(truncateAnsi(line, inner), inner));
+    }
+    if (view.files.length === 0) rows.push(padAnsi(chalk.gray("  (keine Änderungen gefunden)"), inner));
+    if (view.files.length > maxFiles) rows.push(padAnsi(chalk.gray("  +" + (view.files.length - maxFiles) + " weitere"), inner));
+    rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+    if (view.busy) rows.push(padAnsi(brand.amber("  Arbeite..."), inner));
+    else if (view.editing) rows.push(padAnsi(chalk.gray(" Enter: übernehmen  Esc: abbrechen"), inner));
+    else rows.push(padAnsi(chalk.gray(" [Enter] Commit  [P] Commit+Push  [E] Bearbeiten  [Esc] Abbrechen"), inner));
+    if (view.status) rows.push(padAnsi(brand.sand(" " + truncateAnsi(view.status, inner - 2)), inner));
+    return renderBox(" COMMIT ", rows, boxWidth);
+  };
+
+  const closeCommitView = (): void => {
+    commitView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const generateCommitMessage = async (files: FileChange[]): Promise<string> => {
+    const diff = (() => { try { return gitOutput(["diff", "--staged"], cwd); } catch { return ""; } })() || workingDiff(cwd);
+    const prompt = [
+      "Erzeuge genau EINE prägnante Conventional-Commit-Message (feat/fix/refactor/docs/chore/test/build/ci).",
+      "Nur die Message in einer Zeile, keine Erklärungen, keine Backticks.",
+      "Dateien:",
+      files.map((f) => f.status + " " + f.path + " (+" + f.added + "/-" + f.removed + ")").join("\n"),
+      "Diff:",
+      diff.slice(0, 12000),
+    ].join("\n\n");
+    try {
+      const result = await runAgentTurn({
+        model: activeModel,
+        system: baseSystemPrompt(cwd),
+        messages: [{ role: "user", content: prompt }],
+        tools: {},
+        maxSteps: 1,
+      });
+      return extractCommitMessage(result.text) ?? "chore: update";
+    } catch {
+      return "chore: update";
+    }
+  };
+
+  const openCommitView = async (): Promise<void> => {
+    if (!isInsideGitRepo(cwd)) {
+      recorder.line(hint("Kein Git-Repo - /commit braucht eins."));
+      screen.renderNow();
+      return;
+    }
+    const files = changedFiles(cwd);
+    if (files.length === 0) {
+      recorder.line(hint("Keine Änderungen - nichts zu committen."));
+      screen.renderNow();
+      return;
+    }
+    commitView = { message: "chore: update", files, status: "Erzeuge Commit-Message...", editing: false, draft: "", busy: true, pushAfter: false };
+    screen.setOverlay((width) => (commitView ? renderCommitBox(commitView, width) : []));
+    screen.renderNow();
+    const message = await generateCommitMessage(files);
+    if (!commitView) return;
+    commitView.message = message;
+    commitView.busy = false;
+    commitView.status = null;
+    screen.renderNow();
+  };
+
+  const executeCommit = async (pushAfter: boolean): Promise<void> => {
+    if (!commitView || commitView.busy) return;
+    commitView.busy = true;
+    commitView.status = pushAfter ? "Committe und pushe..." : "Committe...";
+    screen.renderNow();
+    const message = commitView.message.trim();
+    if (!message) { commitView.busy = false; commitView.status = "Leere Commit-Message."; screen.renderNow(); return; }
+    // Stage all tracked/untracked changes if nothing staged? Keep simple: stage all.
+    const staged = (() => { try { return gitOutput(["diff", "--staged", "--name-only"], cwd).trim(); } catch { return ""; } })();
+    if (!staged) {
+      const add = runGit(["add", "-A"], cwd);
+      if (!add.ok) { commitView.busy = false; commitView.status = "git add fehlgeschlagen: " + add.output; screen.renderNow(); return; }
+    }
+    const commitRes = runGit(["commit", "-m", message], cwd);
+    if (!commitRes.ok) { commitView.busy = false; commitView.status = "Commit fehlgeschlagen: " + commitRes.output; screen.renderNow(); return; }
+    if (pushAfter) {
+      const pushRes = pushCurrentBranch(cwd);
+      if (!pushRes.ok) { commitView.busy = false; commitView.status = "Commit ok, Push fehlgeschlagen: " + pushRes.output; refreshChanges(); screen.renderNow(); return; }
+      commitView.status = "Commit + Push erledigt.";
+    } else {
+      commitView.status = "Commit erledigt.";
+    }
+    refreshChanges();
+    // kurz anzeigen, dann schließen
+    screen.renderNow();
+    setTimeout(() => {
+      if (commitView && commitView.status && /erledigt/.test(commitView.status)) closeCommitView();
+    }, 700);
+  };
+
+  const handleCommitKey = async (key: Key): Promise<void> => {
+    if (!commitView) return;
+    if (commitView.busy) {
+      if (key.name === "escape" || key.name === "ctrl-c") closeCommitView();
+      return;
+    }
+    if (commitView.editing) {
+      if (key.name === "escape") { commitView.editing = false; commitView.draft = ""; screen.renderNow(); return; }
+      if (key.name === "enter") { commitView.message = commitView.draft.trim() || commitView.message; commitView.editing = false; commitView.draft = ""; screen.renderNow(); return; }
+      if (key.name === "backspace") { commitView.draft = commitView.draft.slice(0, -1); screen.renderNow(); return; }
+      if (key.name === "char" && key.text) { commitView.draft += key.text; screen.renderNow(); return; }
+      if (key.name === "char" && key.text === " ") { commitView.draft += " "; screen.renderNow(); return; }
+      return;
+    }
+    const text = (key.text ?? "").toLowerCase();
+    if (key.name === "escape" || key.name === "ctrl-c") { closeCommitView(); return; }
+    if (key.name === "enter") { await executeCommit(false); return; }
+    if (text === "p") { await executeCommit(true); return; }
+    if (text === "e") { commitView.editing = true; commitView.draft = commitView.message; screen.renderNow(); return; }
+  };
+
   const openDiffView = (): void => {
-    diffView = createDiffView(workingDiff(cwd), activeTab.branch ?? "Arbeitskopie");
+    if (!isInsideGitRepo(cwd)) {
+      recorder.line(hint("Kein Git-Repo - /diff braucht eins."));
+      screen.renderNow();
+      return;
+    }
+    const files = buildDiffEntries();
+    const selected = files[0];
+    const diff = selected ? diffForFile(selected.path, cwd, selected.unstaged ? false : selected.staged) : workingDiff(cwd);
+    diffView = createDiffView(files, diff, activeTab.branch ?? "Arbeitskopie", 0);
     screen.setOverlay((width) => (diffView ? renderDiffView(diffView, width, term.size().rows) : []));
     screen.renderNow();
   };
@@ -2873,20 +3032,86 @@ Bei Konflikten gilt diese Datei.
     showNextConfirm();
   };
 
+  const buildDiffEntries = (): DiffFileEntry[] => {
+    const statuses = fileStageStatuses(cwd);
+    const changes = changedFiles(cwd);
+    const byPath = new Map(changes.map((change) => [change.path, change]));
+    return statuses.map((status) => {
+      const change = byPath.get(status.path);
+      return {
+        path: status.path,
+        status: status.status,
+        added: change?.added ?? 0,
+        removed: change?.removed ?? 0,
+        staged: status.staged,
+        unstaged: status.unstaged,
+        untracked: status.untracked,
+      };
+    });
+  };
+
+  const refreshDiffView = (keepPath?: string): void => {
+    if (!diffView) return;
+    const previousPath = keepPath ?? diffView.files[diffView.index]?.path;
+    const files = buildDiffEntries();
+    diffView.files = files;
+    if (files.length === 0) {
+      diffView.index = 0;
+      setDiffContent(diffView, "(keine Änderungen)");
+      diffView.status = "Keine offenen Änderungen.";
+      return;
+    }
+    const nextIndex = previousPath ? Math.max(0, files.findIndex((file) => file.path === previousPath)) : diffView.index;
+    diffView.index = Math.min(nextIndex === -1 ? 0 : nextIndex, files.length - 1);
+    const file = diffView.files[diffView.index];
+    const stagedOnly = file.staged && !file.unstaged;
+    setDiffContent(diffView, diffForFile(file.path, cwd, stagedOnly), activeTab.branch ?? "Arbeitskopie");
+  };
+
   const handleDiffKey = (key: Key): void => {
     if (!diffView) return;
     const height = term.size().rows;
+
+    if (diffView.confirmDiscard) {
+      const text = (key.text ?? "").toLowerCase();
+      if (text === "j" || text === "y") {
+        const file = diffView.files[diffView.index];
+        if (file) {
+          const result = discardFile(file.path, cwd, file.untracked);
+          diffView.status = result.ok ? "Änderungen verworfen: " + file.path : "Verwerfen fehlgeschlagen: " + result.output;
+          refreshChanges();
+          refreshDiffView(file.path);
+        }
+        diffView.confirmDiscard = false;
+        screen.renderNow();
+        return;
+      }
+      if (text === "n" || key.name === "escape" || key.name === "ctrl-c") {
+        diffView.confirmDiscard = false;
+        diffView.status = "Verwerfen abgebrochen.";
+        screen.renderNow();
+        return;
+      }
+      return;
+    }
+
     switch (key.name) {
       case "escape":
       case "ctrl-c":
         closeDiffView();
         return;
-      case "up":
-        scrollDiffView(diffView, -1, height);
+      case "up": {
+        if (diffView.files.length === 0) return;
+        diffView.index = Math.max(0, diffView.index - 1);
+        refreshDiffView();
         break;
-      case "down":
-        scrollDiffView(diffView, 1, height);
+      }
+      case "down": {
+        if (diffView.files.length === 0) return;
+        diffView.index = Math.min(diffView.files.length - 1, diffView.index + 1);
+        refreshDiffView();
         break;
+      }
       case "page-up":
         scrollDiffView(diffView, -diffVisibleRows(diffView, height).budget, height);
         break;
@@ -2894,11 +3119,34 @@ Bei Konflikten gilt diese Datei.
         scrollDiffView(diffView, diffVisibleRows(diffView, height).budget, height);
         break;
       case "char": {
-        if ((key.text ?? "").toLowerCase() !== "r") return;
-        const previous = diffView.scroll;
-        diffView = createDiffView(workingDiff(cwd), activeTab.branch ?? "Arbeitskopie");
-        diffView.scroll = Math.min(previous, Math.max(0, diffView.lines.length - 1));
-        break;
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "s") {
+          const file = diffView.files[diffView.index];
+          if (!file) return;
+          const result = file.staged && !file.unstaged ? unstageFile(file.path, cwd) : stageFile(file.path, cwd);
+          diffView.status = result.ok ? (file.staged && !file.unstaged ? "Unstaged: " : "Staged: ") + file.path : result.output;
+          refreshChanges();
+          refreshDiffView(file.path);
+          break;
+        }
+        if (text === "x") {
+          if (diffView.files[diffView.index]) {
+            diffView.confirmDiscard = true;
+            diffView.status = null;
+          }
+          break;
+        }
+        if (text === "c") {
+          closeDiffView();
+          void openCommitView();
+          return;
+        }
+        if (text === "r") {
+          refreshDiffView();
+          diffView.status = "Diff aktualisiert.";
+          break;
+        }
+        return;
       }
       default:
         return;
@@ -4031,17 +4279,15 @@ Bei Konflikten gilt diese Datei.
           slashBusy = false;
         }
         return;
-      case "commit":
-        slashBusy = true;
-        try {
-          await screen.withSuspended(async () => {
-            const code = await runCommit({ model: activeModel });
-            if (code !== 0) recorder.line(hint(`commit ist mit Code ${code} rausgegangen.`));
-          });
-        } finally {
-          slashBusy = false;
+      case "commit": {
+        const arg = rest.trim().toLowerCase();
+        await openCommitView();
+        if (arg === "push" && commitView) {
+          // Push wird nach Generierung/Bestätigung über [P] angeboten; Hinweis setzen.
+          commitView.status = "Tipp: [P] für Commit + Push.";
         }
         return;
+      }
       case "compact": {
         maybeSyncContext(activeTab, "/compact");
         slashBusy = true;
@@ -5019,10 +5265,12 @@ Bei Konflikten gilt diese Datei.
     // Rad scrollt den Chat und pausiert das Auto-Scrollen nach oben automatisch
     // (scrollOffset > 0); PageDown bzw. eine neue Nachricht aktiviert es wieder.
     if (mouse.button === 64) {
+      if (diffView) { scrollDiffView(diffView, 3, term.size().rows); screen.renderNow(); return; }
       if (!screen.isEmptyState) screen.scrollBy(1);
       return;
     }
     if (mouse.button === 65) {
+      if (diffView) { scrollDiffView(diffView, -3, term.size().rows); screen.renderNow(); return; }
       if (!screen.isEmptyState) screen.scrollBy(-1);
       return;
     }
@@ -5058,6 +5306,12 @@ Bei Konflikten gilt diese Datei.
         setInput(`${inputValue}@`, cursor + 1);
         screen.renderNow();
       }
+      return;
+    }
+
+    // Sidebar: Klick auf ÄNDERUNGEN öffnet den Diff-Viewer.
+    if (screen.changesAt(mouse.x - 1, mouse.y - 1)) {
+      openDiffView();
       return;
     }
 

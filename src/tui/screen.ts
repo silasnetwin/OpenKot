@@ -3,7 +3,7 @@ import stringWidth from "string-width";
 import { openKotBanner, openKotVersion } from "../lib/banner.js";
 import type { FileChange } from "../lib/git.js";
 import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
-import { padAnsi, sliceAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
+import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
 import {
@@ -167,6 +167,8 @@ export class Screen {
   private contextPills: InputPill[] = [];
   /** Klick-Regionen der Pills im zuletzt gezeichneten Frame. */
   private contextHits: Array<{ row: number; start: number; end: number; id: number }> = [];
+  /** Klick-Region für den Änderungen-Block in der Sidebar. */
+  private changesHit: { rowStart: number; rowEnd: number; colStart: number; colEnd: number } | null = null;
   /** Offene Änderungen für die Sidebar (▸ ÄNDERUNGEN). */
   private changes: FileChange[] = [];
   private changesBase: string | null = null;
@@ -269,6 +271,11 @@ export class Screen {
     this.contextPills = pills;
   }
 
+  /** Klick im Sidebar-Änderungen-Block. */
+  changesAt(x: number, y: number): boolean {
+    const hit = this.changesHit;
+    return !!hit && y >= hit.rowStart && y < hit.rowEnd && x >= hit.colStart && x < hit.colEnd;
+  }
   /** Klick-Treffer auf einer Kontext-Pill (x/y 0-basiert) – liefert die Pill-ID. */
   contextPillAt(x: number, y: number): number | null {
     for (const hit of this.contextHits) {
@@ -927,6 +934,7 @@ export class Screen {
     this.emptyHits = [];
     this.logHits = [];
     this.contextHits = [];
+    this.changesHit = null;
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -1137,6 +1145,19 @@ export class Screen {
           bodyHeight,
         )
       : [];
+
+    this.changesHit = null;
+    if (sidebarOn) {
+      const colStart = leftWidth + separatorWidth;
+      const start = right.findIndex((line) => stripAnsi(line).includes("ÄNDERUNGEN"));
+      if (start >= 0) {
+        let endRow = right.length;
+        for (let i = start + 1; i < right.length; i++) {
+          if (stripAnsi(right[i]).includes("DIENSTE")) { endRow = i; break; }
+        }
+        this.changesHit = { rowStart: tabHeight + start, rowEnd: tabHeight + endRow, colStart, colEnd: colStart + sidebarWidth };
+      }
+    }
 
     const frame: string[] = [];
     if (this.tabBar) {

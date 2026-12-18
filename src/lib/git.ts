@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fail } from "./ui.js";
@@ -469,4 +469,98 @@ export function runGh(args: string[], cwd = process.cwd()): CommandOutcome {
   } catch (error) {
     return outcomeFromError(error);
   }
+}
+
+
+/** Staged/Unstaged-Flags pro Datei (für den Diff-Viewer). */
+
+/** Staged/Unstaged-Flags pro Datei (für den Diff-Viewer). */
+export interface FileStageStatus {
+  path: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  status: string;
+}
+
+export function fileStageStatuses(cwd = process.cwd()): FileStageStatus[] {
+  let out = "";
+  try {
+    out = git(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+  } catch {
+    return [];
+  }
+  const entries: FileStageStatus[] = [];
+  for (const raw of out.split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const x = raw[0] ?? " ";
+    const y = raw[1] ?? " ";
+    let path = raw.slice(3).trim();
+    if (path.includes(" -> ")) path = path.split(" -> ").pop()!.trim();
+    if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+    const untracked = x === "?" && y === "?";
+    entries.push({
+      path,
+      staged: !untracked && x !== " ",
+      unstaged: y !== " " || untracked,
+      untracked,
+      status: untracked ? "?" : (x !== " " ? x : y).trim() || "M",
+    });
+  }
+  return entries.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export function diffForFile(path: string, cwd = process.cwd(), staged = false): string {
+  const args = ["-c", "core.quotepath=false", "diff", ...(staged ? ["--staged"] : []), "--", path];
+  try {
+    const diff = git(args, cwd);
+    if (diff.trim()) return diff;
+  } catch {
+    // unten Fallback
+  }
+  // Untracked Datei als New-File-Diff anzeigen.
+  try {
+    const abs = resolve(cwd, path);
+    const st = statSync(abs);
+    if (!st.isFile() || st.size > MAX_DIFF_FILE_BYTES) return "";
+    const content = readFileSync(abs, "utf8");
+    if (content.slice(0, 4096).includes("\0")) return "(Binärdatei)";
+    const lines = content.split(/\r?\n/);
+    if (lines.at(-1) === "") lines.pop();
+    const header = "diff --git a/" + path + " b/" + path + "\nnew file mode 100644\n--- /dev/null\n+++ b/" + path + "\n@@ -0,0 +1," + lines.length + " @@";
+    return header + "\n" + lines.map((line) => "+" + line).join("\n");
+  } catch {
+    return "";
+  }
+}
+
+export function stageFile(path: string, cwd = process.cwd()): CommandOutcome {
+  return runGit(["add", "--", path], cwd);
+}
+
+export function unstageFile(path: string, cwd = process.cwd()): CommandOutcome {
+  // Bei frischen Dateien ohne HEAD funktioniert reset nicht; dann aus dem Index entfernen.
+  const res = runGit(["restore", "--staged", "--", path], cwd);
+  if (res.ok) return res;
+  return runGit(["reset", "-q", "--", path], cwd);
+}
+
+export function discardFile(path: string, cwd = process.cwd(), untracked = false): CommandOutcome {
+  if (untracked) {
+    try {
+      unlinkSync(resolve(cwd, path));
+      return { ok: true, output: "Gelöscht: " + path };
+    } catch (error) {
+      return outcomeFromError(error);
+    }
+  }
+  return runGit(["restore", "--worktree", "--", path], cwd);
+}
+
+export function pushCurrentBranch(cwd = process.cwd()): CommandOutcome {
+  const branch = currentBranch(cwd);
+  if (!branch) return { ok: false, output: "Kein Branch aktiv (detached HEAD)." };
+  const up = runGit(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], cwd);
+  if (up.ok) return runGit(["push"], cwd);
+  return runGit(["push", "-u", "origin", branch], cwd);
 }

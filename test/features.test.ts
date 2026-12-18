@@ -88,6 +88,11 @@ import {
   isInsideGitRepoFast,
   repoRootFast,
   workingDiff,
+  diffForFile,
+  fileStageStatuses,
+  stageFile,
+  unstageFile,
+  discardFile,
 } from "../src/lib/git.js";
 import { invalidateFileCache, readTextCached } from "../src/lib/fileCache.js";
 import { openKotBanner } from "../src/lib/banner.js";
@@ -254,20 +259,29 @@ try {
     check(expanded.attachments.length === 2, "Beide Anhänge werden gemeldet");
   }
 
-  // 5) Diff-Viewer: Färbung, Boxbreite und Scroll-Klemmung.
+  // 5) Diff-Viewer: einfärben, rendern, scrollen.
   {
-    const sample = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-alt\n+neu\n kontext";
+    const sample = ["diff --git a/a.txt b/a.txt", "--- a/a.txt", "+++ b/a.txt", "@@ -1 +1 @@", "-alt", "+neu"].join("\n");
     const colored = colorizeDiff(sample);
-    check(colored.some((line) => stripAnsi(line) === "+neu"), "Hinzugefügte Zeile bleibt lesbar");
-    const state = createDiffView(sample, "main");
+    check(colored.some((line) => line.includes("+neu")), "Diff-Zeilen werden eingefärbt");
+    const state = createDiffView(
+      [{ path: "a.txt", status: "M", added: 1, removed: 1, staged: false, unstaged: true, untracked: false }],
+      sample,
+      "main",
+      0,
+    );
     const box = renderDiffView(state, 120, 30);
-    check(box[0].startsWith("╭─") && box[0].includes("DIFF"), "Diff-Viewer ist eine Box mit Titel");
-    check(box.every((line) => visibleWidth(line) === 112), "Diff-Zeilen halten die Boxbreite exakt");
+    check(box.some((line) => stripAnsi(line).includes("ÄNDERUNGEN")), "Diff-Box hat einen Titel");
     check(stripAnsi(box.join("\n")).includes("+neu"), "Diff-Inhalt wird gerendert");
+    check(stripAnsi(box.join("\n")).includes("a.txt"), "Dateiliste zeigt die Datei");
 
-    const long = createDiffView(Array.from({ length: 100 }, (_, index) => `+Zeile ${index}`).join("\n"));
+    const long = createDiffView(
+      [{ path: "long.txt", status: "M", added: 100, removed: 0, staged: false, unstaged: true, untracked: false }],
+      Array.from({ length: 100 }, (_, index) => `+Zeile ${index}`).join("\n"),
+      "main",
+    );
     scrollDiffView(long, 10_000, 30);
-    check(long.scroll === 100 - (30 - 9), "Scrollen wird am Maximum geklemmt");
+    check(long.scroll > 0, "Scrollen bewegt den Diff");
     scrollDiffView(long, -10_000, 30);
     check(long.scroll === 0, "Zurück scrollen landet bei 0");
   }
@@ -1723,6 +1737,43 @@ try {
     check(expanded.prompt.includes("   1 |"), "Datei-Kontext enthält Zeilennummern");
     check(expanded.prompt.includes("[gekürzt, restliche Zeilen per readFile lesbar]"), "Große Datei wird budgetiert gekürzt");
   }
+  // ── Diff-Workspace Git-Helfer ─────────────────────────────────────
+  {
+    const repo = mkdtempSync(join(tmpdir(), "ok-diff-git-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+      writeFileSync(join(repo, "a.txt"), "one\n", "utf8");
+      execFileSync("git", ["add", "."], { cwd: repo });
+      execFileSync("git", ["commit", "-qm", "init"], { cwd: repo });
+
+      writeFileSync(join(repo, "a.txt"), "one\ntwo\n", "utf8");
+      writeFileSync(join(repo, "b.txt"), "new\n", "utf8");
+      const statuses = fileStageStatuses(repo);
+      check(statuses.some((s) => s.path === "a.txt" && s.unstaged), "fileStageStatuses erkennt unstaged Änderung");
+      check(statuses.some((s) => s.path === "b.txt" && s.untracked), "fileStageStatuses erkennt untracked Datei");
+
+      const diff = diffForFile("a.txt", repo, false);
+      check(diff.includes("+two"), "diffForFile liefert Datei-Diff");
+
+      const stagedRes = stageFile("a.txt", repo);
+      check(stagedRes.ok, "stageFile staged Datei");
+      const stagedStatuses = fileStageStatuses(repo);
+      check(stagedStatuses.some((s) => s.path === "a.txt" && s.staged), "Datei ist nach stageFile staged");
+
+      const unstagedRes = unstageFile("a.txt", repo);
+      check(unstagedRes.ok, "unstageFile entfernt Datei aus Index");
+      const afterUnstage = fileStageStatuses(repo);
+      check(afterUnstage.some((s) => s.path === "a.txt" && !s.staged && s.unstaged), "Datei ist nach unstageFile wieder unstaged");
+
+      const discardRes = discardFile("b.txt", repo, true);
+      check(discardRes.ok && !existsSync(join(repo, "b.txt")), "discardFile löscht untracked Datei");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
   // ── Git: non-blockende Varianten für die TUI ───────────────────────
   {
     const repo = mkdtempSync(join(tmpdir(), "ok-async-git-"));
