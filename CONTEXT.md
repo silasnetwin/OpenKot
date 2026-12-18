@@ -41,6 +41,9 @@
 - MCP: Windows-Command-Resolution (npx.cmd/uvx.exe), stderr-Ringpuffer im /mcp-Hub, MCPManager.init() beim TUI-Start
 - Blender-MCP End-to-End unter Windows verifiziert (uvx blender-mcp, 8 Tools)
 - generateImage/generateAudio/generateVideo fangen Fehler ab und zeigen klare Hinweise statt Absturz
+- Auto-Updater: Hintergrund-Check des Repo-Manifests, Hinweis auf dem Startscreen und /update
+- /update führt dieselben Schritte wie der Installer aus (git pull, npm install, build, link) – mit Bestätigung, Fortschritt und Fehler-Tail
+- Update-Check mit 30-Minuten-Cache (~/.config/openkot/update-check.json) und stiller Offline-Behandlung
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
@@ -56,6 +59,7 @@
 - Render-Pfade nutzen repoRootFast (FS-Walk, gecacht) statt git-Spawns; Git-Status läuft asynchron über execFile
 - OpenCode-Fallback ist eine AI-SDK-Middleware um das Free-Modell – transparent, ohne UI-Eingriff
 - OpenCode-Credentials werden nur importiert und Free-Modelle nur bei frischer Installation oder aktiver OpenCode-Nutzung aktiviert – bewusste Provider-Wahl bleibt unangetastet
+- Updater bevorzugt ~/.openkot/app (Installer) und fällt auf den laufenden Git-Checkout zurück; Versions-Check ist ein einzelner HTTP-GET, nie blockierend
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -73,3 +77,4 @@
 - src/lib/fileCache.ts, src/lib/banner.ts, src/lib/git.ts, src/tui/screen.ts, src/tui/services.ts, src/tui/chat.ts, test/features.test.ts
 - src/tui/opencodeImport.ts, src/agent/opencodeRouter.ts, src/agent/config.ts, src/tui/connectModal.ts, src/tui/chat.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/tui/mcpView.ts, src/tui/chat.ts, test/features.test.ts
+- src/lib/updater.ts, src/tui/screen.ts, src/tui/chat.ts, src/tui/palette.ts, src/tui/completion.ts, test/features.test.ts

@@ -32,6 +32,7 @@ export const SLASH_COMMANDS = [
   "clear",
   "copy",
   "undo",
+  "update",
   "help",
   "exit",
   // Neuere Features – hinten angehängt, damit /co weiterhin /commands vervollständigt.

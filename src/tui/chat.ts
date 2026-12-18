@@ -119,6 +119,7 @@ import {
   type FileChange,
 } from "../lib/git.js";
 import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
+import { checkForUpdate, resolveUpdateDir, runUpdate } from "../lib/updater.js";
 import {
   createSession,
   listSessions,
@@ -881,6 +882,25 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       changesTimer = null;
       refreshChanges();
     }, 350);
+  };
+
+  /** Prüft im Hintergrund auf Updates – der Startscreen zeigt den Hinweis. */
+  let updateCheckRunning = false;
+  const refreshUpdateInfo = (force = false): void => {
+    if (updateCheckRunning || exiting) return;
+    updateCheckRunning = true;
+    void checkForUpdate({ useCache: !force })
+      .then((info) => {
+        if (exiting) return;
+        screen.setUpdateNotice(info.available ? `Update verfügbar: v${info.latest} – /update installiert es` : null);
+        screen.scheduleRender();
+      })
+      .catch(() => {
+        // Offline ist kein Fehler – einfach keinen Hinweis zeigen.
+      })
+      .finally(() => {
+        updateCheckRunning = false;
+      });
   };
 
   /** Dezenter Startscreen-Hinweis: geladener CONTEXT.md-Stand samt Alter. */
@@ -3341,6 +3361,69 @@ Bei Konflikten gilt diese Datei.
     }
   };
 
+  /** /update: Version prüfen, bestätigen lassen und die Installation aktualisieren. */
+  const runUpdateFlow = async (): Promise<void> => {
+    if (busy) {
+      recorder.line(hint("Update geht erst, wenn der laufende Turn fertig ist."));
+      screen.renderNow();
+      return;
+    }
+    recorder.line(hint("  ▸ Prüfe auf Updates …"));
+    screen.renderNow();
+    const info = await checkForUpdate({ useCache: false });
+    if (!info.available) {
+      screen.setUpdateNotice(null);
+      screen.scheduleRender();
+      recorder.line(kot(`openKot ist aktuell: v${info.current}.`));
+      if (info.error) recorder.line(hint(`  (Versionscheck: ${info.error})`));
+      screen.renderNow();
+      return;
+    }
+    const dir = resolveUpdateDir();
+    if (!dir) {
+      recorder.line(hint(`Update auf v${info.latest}: Keine Git-Installation gefunden (weder ~/.openkot/app noch der laufende Checkout).`));
+      recorder.line(
+        hint(
+          process.platform === "win32"
+            ? "Installieren/Aktualisieren: irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex"
+            : "Installieren/Aktualisieren: curl -fsSL https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.sh | bash",
+        ),
+      );
+      screen.renderNow();
+      return;
+    }
+    const choice = await askConfirm(
+      activeTab,
+      `Update v${info.current} → v${info.latest} installieren? (git pull, npm install, build, link)`,
+    );
+    if (choice === "no") {
+      recorder.line(hint("Update übersprungen – /update fragt beim nächsten Mal wieder."));
+      screen.renderNow();
+      return;
+    }
+    recorder.line(hint(`  ▸ Update auf v${info.latest} – das kann ein bis zwei Minuten dauern …`));
+    screen.renderNow();
+    const result = await runUpdate({
+      dir,
+      onStep: (step, phase) => {
+        if (phase === "start") recorder.line(hint(`  ▸ ${step.label} …`));
+        else if (phase === "done") recorder.line(`  ${brand.amber("✓")} ${step.label}`);
+        else recorder.line(fail(`  ✗ ${step.label}`));
+        screen.scheduleRender();
+      },
+    });
+    if (result.ok) {
+      screen.setUpdateNotice(null);
+      screen.scheduleRender();
+      recorder.line(kot(`Update auf v${info.latest} installiert – bitte ok einmal neu starten.`));
+    } else {
+      const failed = result.steps.at(-1);
+      recorder.line(fail(`Update fehlgeschlagen: ${failed?.label ?? "unbekannt"} (Exit ${failed?.code ?? "?"})`));
+      for (const line of (failed?.output ?? "").trim().split(/\r?\n/).slice(-8)) recorder.line(chalk.gray(`  ${line}`));
+    }
+    screen.renderNow();
+  };
+
   const printHelp = (): void => {
     recorder.line(bold("Befehle"));
     recorder.lines([
@@ -3378,6 +3461,7 @@ Bei Konflikten gilt diese Datei.
       "  /clear    – aktuellen Chat-Verlauf zurücksetzen",
       "  /copy     – letzten Codeblock in die Zwischenablage kopieren",
       "  /undo     – letzten Austausch inkl. Dateiänderungen zurücknehmen",
+      "  /update   – auf eine neue openKot-Version aktualisieren (git pull, build, link)",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
       "",
@@ -3792,6 +3876,9 @@ Bei Konflikten gilt diese Datei.
         return;
       case "undo":
         await undoLast();
+        return;
+      case "update":
+        await runUpdateFlow();
         return;
       case "check":
         slashBusy = true;
@@ -4727,6 +4814,8 @@ Bei Konflikten gilt diese Datei.
   }, 10_000);
   updateCompletions();
   screen.renderNow();
+  // Update-Check im Hintergrund – der Startscreen zeigt den Hinweis, wenn es etwas Neues gibt.
+  refreshUpdateInfo();
 
   // First-Run: ohne lokales Modell und ohne Cloud-Key direkt ins Onboarding.
   if (setupAfterStart || (await needsFirstRunSetup(config))) openSetupWizard();

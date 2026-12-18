@@ -32,6 +32,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "compact", label: "Kontext komprimieren", hint: "/compact" },
   { value: "model", label: "Modell wechseln", hint: "/model" },
   { value: "stats", label: "Stats anzeigen", hint: "/stats" },
+  { value: "update", label: "Update installieren", hint: "/update" },
   { value: "sidebar", label: "Sidebar an/aus", hint: "/sidebar" },
   { value: "exit", label: "Beenden", hint: "/exit" },
 ];

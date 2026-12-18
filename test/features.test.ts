@@ -82,6 +82,7 @@ import {
 } from "../src/lib/git.js";
 import { invalidateFileCache, readTextCached } from "../src/lib/fileCache.js";
 import { openKotBanner } from "../src/lib/banner.js";
+import { checkForUpdate, compareVersions, updateAvailable, updateSteps } from "../src/lib/updater.js";
 import {
   bestOpenCodeFreeModel,
   OPENCODE_FREE_MODELS,
@@ -1227,6 +1228,45 @@ try {
       "Explizite Pfade bleiben unangetastet",
     );
     resetSpawnCommandCache();
+  }
+
+  // ── Auto-Updater: Semver, Manifest-Check, Startscreen-Hinweis ─────
+  {
+    check(compareVersions("0.12.0", "0.11.9") === 1, "Semver: 0.12.0 > 0.11.9");
+    check(compareVersions("v0.12.0", "0.12.0") === 0, "Semver: v-Präfix zählt nicht");
+    check(compareVersions("1.0.0", "1.0.1") === -1, "Semver: Patch entscheidet");
+    check(compareVersions("1.0.0-beta", "1.0.0") === -1, "Semver: Prerelease ist älter");
+    check(
+      updateAvailable("0.12.0", "0.13.0") && !updateAvailable("0.12.0", "0.12.0"),
+      "Update-Erkennung nur bei neuerer Version",
+    );
+    check(
+      updateSteps("C:/app").map((step) => step.label).join(",") === "git pull --ff-only,npm install,npm run build,npm link",
+      "Update-Schritte wie im Installer",
+    );
+
+    const online = (async () => new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 })) as typeof fetch;
+    const info = await checkForUpdate({ current: "0.12.0", fetchImpl: online, useCache: false, cachePath: null });
+    check(info.source === "remote" && info.latest === "9.9.9" && info.available, "Manifest-Check erkennt neuere Version");
+    const same = await checkForUpdate({ current: "9.9.9", fetchImpl: online, useCache: false, cachePath: null });
+    check(!same.available, "Gleiche Version meldet kein Update");
+    const offline = (async () => {
+      throw new Error("offline");
+    }) as typeof fetch;
+    const failed = await checkForUpdate({ current: "0.12.0", fetchImpl: offline, useCache: false, cachePath: null });
+    check(failed.source === "error" && !failed.available, "Offline-Check bleibt still (kein Throw)");
+
+    const updateScreen = new Screen(fakeTerm(120, 40), new SessionStats({ provider: "ollama", model: "x" }), {
+      title: "Update",
+    });
+    updateScreen.setUpdateNotice("Update verfügbar: v9.9.9 – /update installiert es");
+    const updateText = updateScreen.compose().map(stripAnsi).join("\n");
+    check(
+      updateText.includes("Update verfügbar: v9.9.9") && updateText.includes("/update"),
+      "Startscreen zeigt den Update-Hinweis",
+    );
+    updateScreen.setUpdateNotice(null);
+    check(!updateScreen.compose().map(stripAnsi).join("\n").includes("Update verfügbar"), "Hinweis lässt sich ausblenden");
   }
 
   // ── Git: non-blockende Varianten für die TUI ───────────────────────

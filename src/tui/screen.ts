@@ -182,6 +182,8 @@ export class Screen {
   private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
   /** Dezente Handoff-Zeile unter der Eingabe-Card ("Kontext geladen: …"). */
   private contextNotice: string | null = null;
+  /** Update-Hinweis auf dem Startscreen ("Update verfügbar: v… – /update"). */
+  private updateNotice: string | null = null;
   /** Warteschlange über der Eingabe (null = keine). */
   private queueState: QueueBarState | null = null;
   /** Laufende Sub-Agents für die Sidebar. */
@@ -446,6 +448,11 @@ export class Screen {
   /** Handoff-Hinweis unter der Startscreen-Eingabe (null blendet ihn aus). */
   setContextNotice(text: string | null): void {
     this.contextNotice = text;
+  }
+
+  /** Update-Hinweis unter Logo/Slogan (null blendet ihn aus). */
+  setUpdateNotice(text: string | null): void {
+    this.updateNotice = text;
   }
 
   /** Warteschlange über der Eingabe anzeigen (null blendet die Leiste aus). */
@@ -936,6 +943,7 @@ export class Screen {
     const blockHeight =
       logo.length +
       EMPTY_META_HEIGHT +
+      (this.updateNotice ? 1 : 0) +
       EMPTY_GAP +
       this.inputMenu.length +
       pillRows.length +
@@ -963,6 +971,8 @@ export class Screen {
     // Version dezent, Slogan in edlem Gold – beides direkt unter dem Logo.
     if (row < height) frame[row++] = centered(brand.label(openKotVersion()));
     if (row < height) frame[row++] = centered(goldGradient(EMPTY_SLOGAN));
+    // Update-Hinweis direkt darunter, sobald der Hintergrund-Check etwas findet.
+    if (this.updateNotice && row < height) frame[row++] = centered(brand.amber(this.updateNotice));
     row += EMPTY_GAP;
 
     const cardOffset = Math.max(0, Math.floor((width - cardWidth) / 2));
