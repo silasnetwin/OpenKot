@@ -8,6 +8,7 @@ import {
   normalizeServer,
   parseAddCommand,
   removeServerFromConfig,
+  resolveSpawnCommand,
   setServerEnabled,
   upsertServerInConfig,
   type McpConfigLoadResult,
@@ -32,6 +33,8 @@ export interface McpServerState {
   error: string | null;
   /** Tool-Namen wie vom Server gemeldet (ohne Präfix). */
   tools: string[];
+  /** Letzte stderr-Zeilen des Server-Prozesses (Crash-Diagnose im /mcp-Hub). */
+  logs?: string[];
   attempts: number;
   connectedAt: number | null;
 }
@@ -91,6 +94,13 @@ const RECONNECT_DELAYS_MS = [5_000, 15_000, 45_000];
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Fehlertext plus letzte stderr-Zeile – so sieht man sofort, warum ein Server crasht. */
+function withLogs(message: string, logs: readonly string[] | undefined): string {
+  const last = logs?.at(-1)?.trim();
+  if (!last || message.includes(last)) return message;
+  return `${message} · ${last}`;
 }
 
 /** Toolnamen dürfen nur [a-zA-Z0-9_-] enthalten und max. 64 Zeichen lang sein. */
@@ -210,6 +220,13 @@ export class MCPManager {
     }
   }
 
+  /** TUI-Start: Configs laden und alle Server im Hintergrund verbinden. */
+  async init(): Promise<McpConfigLoadResult> {
+    const loaded = this.load();
+    this.startAll();
+    return loaded;
+  }
+
   connect(name: string): Promise<void> {
     const existing = this.pending.get(name);
     if (existing) return existing;
@@ -218,16 +235,22 @@ export class MCPManager {
     return promise;
   }
 
-  private createTransport(config: NormalizedMcpServer): MCPTransport | Parameters<typeof createMCPClient>[0]["transport"] {
+  private createTransport(
+    config: NormalizedMcpServer,
+    onStderr?: (chunk: string) => void,
+  ): MCPTransport | Parameters<typeof createMCPClient>[0]["transport"] {
     if (config.transport === "stdio") {
-      // StdioMCPTransport nutzt cross-spawn: npx/uvx .cmd-Shims laufen unter
-      // Windows sauber über cmd.exe, PATH und Env werden korrekt vererbt.
+      // Windows: npx/uvx sind .cmd-Shims – vorher auf die echte Datei auflösen.
+      const command = resolveSpawnCommand(config.command ?? "node");
+      // StdioMCPTransport nutzt cross-spawn: PATH und Env werden korrekt vererbt.
       return new StdioMCPTransport({
-        command: config.command ?? "node",
+        command,
         args: config.args,
         env: Object.keys(config.env).length > 0 ? config.env : undefined,
         cwd: config.cwd ?? this.options.cwd,
         shell: config.shell,
+        // stderr als Pipe: wird in doConnect an den Ringpuffer gehängt.
+        stderr: onStderr ? "pipe" : undefined,
       });
     }
     return {
@@ -247,12 +270,20 @@ export class MCPManager {
     if (generation !== this.generation) return;
     state.status = "connecting";
     state.error = null;
+    state.logs = [];
     this.emit();
+
+    // stderr des Child-Prozesses als Ringpuffer fürs /mcp-Modal mitschneiden.
+    let stderrBuffer = "";
+    const collectStderr = (chunk: string): void => {
+      stderrBuffer = (stderrBuffer + chunk).slice(-4000);
+      state.logs = stderrBuffer.split(/\r?\n/).filter((line) => line.trim()).slice(-12);
+    };
 
     let client: MCPClient | null = null;
     let transport: MCPTransport | null = null;
     try {
-      const created = this.createTransport(state.config);
+      const created = this.createTransport(state.config, collectStderr);
       transport = created instanceof Object && "start" in created ? (created as MCPTransport) : null;
       client = await createMCPClient({
         transport: created,
@@ -262,10 +293,15 @@ export class MCPManager {
           const current = this.servers.get(name);
           if (!current) return;
           current.status = "error";
-          current.error = errorText(error);
+          current.error = withLogs(errorText(error), current.logs);
           this.emit();
         },
       });
+      // stderr des Child-Prozesses mitschneiden (Crash-Diagnose im /mcp-Hub).
+      if (transport) {
+        const child = (transport as unknown as { process?: import("node:child_process").ChildProcess }).process;
+        child?.stderr?.on("data", (chunk: Buffer | string) => collectStderr(String(chunk)));
+      }
       const rawTools = await client.tools();
       // Während des Verbindens wurde neu geladen/geschlossen: Ergebnis verwerfen.
       if (generation !== this.generation || this.closed) {
@@ -295,7 +331,7 @@ export class MCPManager {
       }
       if (generation !== this.generation || this.closed) return;
       state.status = "error";
-      state.error = errorText(error);
+      state.error = withLogs(errorText(error), state.logs);
       state.tools = [];
       this.connections.delete(name);
       this.rebuildToolset();

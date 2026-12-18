@@ -1,13 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { configDir } from "./config.js";
 import {
   gitOutput,
-  isInsideGitRepo,
+  isInsideGitRepoFast,
   projectTree,
   recentCommits,
-  repoRoot,
+  repoRootFast,
   workingDiff,
 } from "../lib/git.js";
 
@@ -76,22 +77,18 @@ export function ensureGlobalSoul(home = homedir()): string {
 export function loadSouls(cwd = process.cwd(), home = homedir()): SoulSource[] {
   const found: SoulSource[] = [];
   const read = (file: string, scope: SoulSource["scope"]): void => {
-    try {
-      let content = readFileSync(file, "utf8").trim();
-      if (!content) return;
-      if (content.length > MAX_SOUL_CHARS) content = `${content.slice(0, MAX_SOUL_CHARS)}\n… (gekürzt)`;
-      found.push({ source: file, content, scope });
-    } catch {
-      // Unlesbar – überspringen.
-    }
+    let content = readTextCached(file)?.trim();
+    if (!content) return;
+    if (content.length > MAX_SOUL_CHARS) content = `${content.slice(0, MAX_SOUL_CHARS)}\n… (gekürzt)`;
+    found.push({ source: file, content, scope });
   };
 
   const globalPath = globalSoulPath(home);
   if (existsSync(globalPath)) read(globalPath, "global");
 
   const dirs = [resolve(cwd)];
-  if (isInsideGitRepo(cwd)) {
-    const root = repoRoot(cwd);
+  if (isInsideGitRepoFast(cwd)) {
+    const root = repoRootFast(cwd);
     if (root && !dirs.includes(root)) dirs.push(root);
   }
   for (const dir of dirs) {
@@ -160,19 +157,15 @@ export function parseMemoryEntries(content: string): string[] {
 export function loadMemories(cwd = process.cwd(), home = homedir()): MemorySource[] {
   const found: MemorySource[] = [];
   const read = (file: string, scope: MemoryFileScope): void => {
-    try {
-      if (!existsSync(file)) return;
-      const content = readFileSync(file, "utf8").slice(0, MAX_MEMORY_CHARS);
-      found.push({ source: file, scope, entries: parseMemoryEntries(content) });
-    } catch {
-      // Unlesbar – überspringen.
-    }
+    const raw = readTextCached(file);
+    if (raw === null) return;
+    found.push({ source: file, scope, entries: parseMemoryEntries(raw.slice(0, MAX_MEMORY_CHARS)) });
   };
 
   read(globalMemoryPath(home), "global");
   const dirs = [resolve(cwd)];
-  if (isInsideGitRepo(cwd)) {
-    const root = repoRoot(cwd);
+  if (isInsideGitRepoFast(cwd)) {
+    const root = repoRootFast(cwd);
     if (root && !dirs.includes(root)) dirs.push(root);
   }
   for (const dir of dirs) read(join(dir, "MEMORY.md"), "local");
@@ -202,13 +195,14 @@ export function addMemory(
   const path = scope === "global" ? ensureGlobalMemory(home) : projectMemoryPath(cwd);
   try {
     mkdirSync(dirname(path), { recursive: true });
-    let content = existsSync(path) ? readFileSync(path, "utf8") : "";
+    let content = readTextCached(path) ?? "";
     if (!content.trim()) content = MEMORY_HEADER;
     if (!content.endsWith("\n")) content += "\n";
     const exists = parseMemoryEntries(content).some((entry) => entry.toLowerCase() === clean.toLowerCase());
     if (!exists) {
       content += `- ${clean}\n`;
       writeFileSync(path, content, "utf8");
+      invalidateFileCache(path);
     }
     return { path, ok: true };
   } catch {
@@ -228,7 +222,7 @@ export function removeMemory(
     if (!existsSync(path)) return { path, removed: false };
     const needle = fact.trim().toLowerCase();
     let removed = false;
-    const kept = readFileSync(path, "utf8")
+    const kept = (readTextCached(path) ?? "")
       .split(/\r?\n/)
       .filter((line) => {
         const match = /^[-*]\s+(.*)$/.exec(line.trim());
@@ -240,7 +234,10 @@ export function removeMemory(
         }
         return true;
       });
-    if (removed) writeFileSync(path, kept.join("\n"), "utf8");
+    if (removed) {
+      writeFileSync(path, kept.join("\n"), "utf8");
+      invalidateFileCache(path);
+    }
     return { path, removed };
   } catch {
     return { path, removed: false };
@@ -256,8 +253,8 @@ export interface ProjectRules {
  */
 export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   const dirs = [resolve(cwd)];
-  if (isInsideGitRepo(cwd)) {
-    const root = repoRoot(cwd);
+  if (isInsideGitRepoFast(cwd)) {
+    const root = repoRootFast(cwd);
     if (root && !dirs.includes(root)) dirs.push(root);
   }
 
@@ -265,14 +262,10 @@ export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   for (const dir of dirs) {
     for (const name of RULE_FILES) {
       const file = join(dir, name);
-      if (!existsSync(file)) continue;
-      try {
-        let content = readFileSync(file, "utf8");
-        if (content.length > MAX_RULES_CHARS) content = `${content.slice(0, MAX_RULES_CHARS)}\n… (gekürzt)`;
-        found.push({ source: file, content: content.trim() });
-      } catch {
-        // Unlesbar – einfach überspringen.
-      }
+      let content = readTextCached(file);
+      if (content === null) continue;
+      if (content.length > MAX_RULES_CHARS) content = `${content.slice(0, MAX_RULES_CHARS)}\n… (gekürzt)`;
+      found.push({ source: file, content: content.trim() });
     }
   }
   return found;

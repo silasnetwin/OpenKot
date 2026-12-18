@@ -267,6 +267,10 @@ export function renderMcpHub(input: McpHubInput): string[] {
       rows.push(active ? selectionBg(padAnsi(truncateAnsi(line, inner), inner)) : padAnsi(truncateAnsi(line, inner), inner));
       const target = chalk.gray(`     ${targetOf(server)}`);
       rows.push(padAnsi(truncateAnsi(target, inner), inner));
+      // Crash-Diagnose: letzte stderr-Zeile des Servers direkt im Hub.
+      if (server.status === "error" && server.logs && server.logs.length > 0) {
+        rows.push(padAnsi(chalk.red(truncateAnsi(`     ! ${server.logs.at(-1)}`, inner)), inner));
+      }
     }
     if (servers.length > budget) rows.push(padAnsi(chalk.gray(`   ${state.index + 1} von ${servers.length}`), inner));
   }

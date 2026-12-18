@@ -20,6 +20,7 @@ import { openKotBanner } from "../lib/banner.js";
 import { ensureDefaultMcpConfig } from "../mcp/config.js";
 import { confirmTool } from "../lib/prompt.js";
 import { bold, brand, hint } from "../lib/ui.js";
+import { ensureOpenCodeAutoSetup } from "./opencodeImport.js";
 import { runChatTui } from "./chat.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createStreamRenderer } from "./render.js";
@@ -44,6 +45,8 @@ export async function startTui(options: StartTuiOptions = {}): Promise<void> {
   ensureGlobalMemory();
   // Leere Standard-mcp.json, damit Server direkt eingetragen werden können.
   ensureDefaultMcpConfig();
+  // Zero-Setup: vorhandene OpenCode-Credentials übernehmen, Free-Modell aktivieren.
+  ensureOpenCodeAutoSetup();
   if (process.stdin.isTTY && process.stdout.isTTY) {
     await runChatTui({ openSetup: options.openSetup });
     return;

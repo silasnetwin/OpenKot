@@ -15,12 +15,22 @@ export function openKotVersion(): string {
   return `v${pkg.version}`;
 }
 
+/** Version ohne "v" – für User-Agent & Co. */
+export function openKotVersionNumber(): string {
+  return pkg.version;
+}
+
+// FIGlet + Gradient sind teuer und ändern sich nie: einmal berechnen, dann
+// aus dem Speicher bedienen. Der Startscreen rendert damit in Mikrosekunden.
+let asciiCache: string | null = null;
+let bannerCache: string | null = null;
+
 /** Reine ASCII-Art (FIGlet "Standard") – ohne Farben, z. B. für die README. */
 export function openKotAscii(): string {
-  return figlet.textSync("openKot", { font: "Standard" });
+  return (asciiCache ??= figlet.textSync("openKot", { font: "Standard" }));
 }
 
 /** ASCII-Art mit horizontalem Braun-zu-Amber-Verlauf fürs Terminal. */
 export function openKotBanner(): string {
-  return gradient([...BRAND_COLORS])(openKotAscii());
+  return (bannerCache ??= gradient([...BRAND_COLORS])(openKotAscii()));
 }

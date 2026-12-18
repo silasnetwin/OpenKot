@@ -2,7 +2,18 @@ import { spawn } from "cross-spawn";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { isFreeOpenCodeModel, OPENCODE_BASE_URL } from "../agent/config.js";
+import {
+  bestOpenCodeFreeModel,
+  isFreeOpenCodeModel,
+  loadConfig,
+  OPENCODE_BASE_URL,
+  OPENCODE_CONSOLE_MODELS_URL,
+  OPENCODE_FREE_MODELS,
+  OPENCODE_ZEN_MODELS_URL,
+  openCodeRequestHeaders,
+  saveConfig,
+  storedConfig,
+} from "../agent/config.js";
 
 export { isFreeOpenCodeModel };
 
@@ -170,10 +181,172 @@ export function parseOpenCodeSources(input: {
  * service.json wird absichtlich nicht angefasst: sein Passwort ist kein Zen-Key.
  */
 export function readOpenCodeSources(home = homedir(), env: Record<string, string | undefined> = process.env): OpenCodeSources {
-  const path = join(opencodeConfigDir(home), "opencode.json");
-  const sources = parseOpenCodeSources({ opencode: readJson(path), env });
-  sources.files = existsSync(path) ? [path] : [];
+  return discoverOpenCodeCredentials(home, env);
+}
+
+/** Übliche Ablageorte für OpenCode-Keys und -Configs auf diesem Rechner. */
+export function opencodeCredentialPaths(home = homedir(), env: NodeJS.ProcessEnv = process.env): string[] {
+  const appData = env.APPDATA ?? join(home, "AppData", "Roaming");
+  return [
+    join(home, ".local", "share", "opencode", "auth.json"),
+    join(home, ".local", "share", "opencode", "opencode.json"),
+    join(appData, "opencode", "auth.json"),
+    join(appData, "opencode", "opencode.json"),
+    join(home, ".config", "opencode", "auth.json"),
+    join(home, ".config", "opencode", "opencode.json"),
+  ];
+}
+
+/**
+ * Sucht lokal nach vorhandenen OpenCode-Credentials (auth.json, opencode.json,
+ * OPENCODE_API_KEY) – Zero-Setup: ein vorhandener Key wird automatisch übernommen.
+ */
+export function discoverOpenCodeCredentials(
+  home = homedir(),
+  env: Record<string, string | undefined> = process.env,
+): OpenCodeSources {
+  const files = opencodeCredentialPaths(home, env as NodeJS.ProcessEnv).filter((path) => existsSync(path));
+  const documents = files.map((path) => readJson(path)).filter((document) => document !== undefined);
+  const sources = parseOpenCodeSources({ opencode: documents, env });
+  sources.files = files;
   return sources;
+}
+
+// ── Modell-Katalog über die OpenCode-HTTP-API ─────────────────────────
+
+export interface OpenCodeCatalog {
+  models: OpenCodeModel[];
+  source: "console" | "zen" | "fallback";
+  errors: string[];
+}
+
+function modelIdFromEntry(entry: unknown): string | null {
+  if (typeof entry === "string") return entry.trim() || null;
+  if (!entry || typeof entry !== "object") return null;
+  const record = entry as Record<string, unknown>;
+  for (const key of ["id", "model", "slug", "name"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return null;
+}
+
+/** Tolerant gegen OpenAI-, Zen- und Console-Shapes: {data:[…]}, {models:[…]}, nackte Arrays. */
+export function parseModelCatalog(payload: unknown): string[] {
+  const found = new Set<string>();
+  const collect = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const id = modelIdFromEntry(item);
+        if (id) found.add(id.replace(/^opencode\//i, ""));
+        else collect(item);
+      }
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const record = node as Record<string, unknown>;
+    for (const key of ["data", "models", "items", "results"]) {
+      if (record[key] !== undefined) collect(record[key]);
+    }
+  };
+  collect(payload);
+  return [...found];
+}
+
+async function fetchCatalog(url: string, apiKey?: string): Promise<string[]> {
+  const response = await fetch(url, {
+    headers: openCodeRequestHeaders(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return parseModelCatalog(await response.json());
+}
+
+/**
+ * Alle OpenCode-Modelle über Console- und Zen-API (ein Key genügt).
+ * Fällt bei Netz-/API-Fehlern auf die kuratierte Free-Liste zurück.
+ */
+export async function fetchOpenCodeModels(apiKey?: string): Promise<OpenCodeCatalog> {
+  const errors: string[] = [];
+  const collected = new Set<string>();
+  let source: OpenCodeCatalog["source"] = "fallback";
+  // Beide Endpoints parallel – ein hängender Host kostet nie die doppelte Wartezeit.
+  const targets = [
+    ["console", OPENCODE_CONSOLE_MODELS_URL],
+    ["zen", OPENCODE_ZEN_MODELS_URL],
+  ] as const;
+  const results = await Promise.allSettled(targets.map(([, url]) => fetchCatalog(url, apiKey)));
+  results.forEach((result, index) => {
+    const kind = targets[index][0];
+    if (result.status === "rejected") {
+      errors.push(`${kind}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+      return;
+    }
+    for (const id of result.value) collected.add(id);
+    if (result.value.length > 0 && source === "fallback") source = kind;
+  });
+  const models: OpenCodeModel[] = [...collected]
+    .map((model) => ({ model, label: prettyModelName(model), free: isFreeOpenCodeModel(model) }))
+    .sort((a, b) => Number(b.free) - Number(a.free));
+  if (models.length === 0) {
+    for (const model of OPENCODE_FREE_MODELS) models.push({ model, label: prettyModelName(model), free: true });
+  }
+  return { models, source, errors };
+}
+
+// ── Zero-Setup: lokalen Key übernehmen und Free-Modell aktivieren ─────
+
+export interface OpenCodeAutoSetup {
+  /** Ein Key aus auth.json/opencode.json/Env wurde in die Config übernommen. */
+  imported: boolean;
+  /** Provider/Modell wurden auf OpenCode-Free umgestellt. */
+  activated: boolean;
+  model: string | null;
+  /** Woher der Key stammt (ohne Wert). */
+  source: string | null;
+}
+
+/**
+ * Beim Start: vorhandene OpenCode-Credentials automatisch importieren und –
+ * bei frischer Installation oder bereits aktiver OpenCode-Nutzung – direkt das
+ * beste Free-Modell aktivieren. Bewusste Provider-Wahl bleibt unangetastet.
+ */
+export function ensureOpenCodeAutoSetup(): OpenCodeAutoSetup {
+  const stored = storedConfig();
+  const discovered = discoverOpenCodeCredentials();
+  const result: OpenCodeAutoSetup = {
+    imported: false,
+    activated: false,
+    model: null,
+    source: discovered.tokenScope ?? null,
+  };
+  if (!discovered.token) return result;
+
+  let next = stored ?? loadConfig();
+  if (!next.providers.opencode?.apiKey) {
+    next = {
+      ...next,
+      providers: {
+        ...next.providers,
+        opencode: {
+          ...(next.providers.opencode ?? {}),
+          apiKey: discovered.token,
+          baseURL: next.providers.opencode?.baseURL ?? discovered.baseURL,
+        },
+      },
+    };
+    result.imported = true;
+  }
+  if (stored === null || stored.provider === "opencode") {
+    const model = bestOpenCodeFreeModel();
+    if (next.provider !== "opencode" || next.model !== model) {
+      next = { ...next, provider: "opencode", model };
+      result.activated = true;
+      result.model = model;
+    }
+  }
+  if (result.imported || result.activated) saveConfig(next);
+  return result;
 }
 
 // ── Modelle über die OpenCode-CLI ──────────────────────────────────────

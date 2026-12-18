@@ -24,6 +24,8 @@ import {
   opencodeApiKeyFor,
   resolveModel,
   saveConfig,
+  setOpenCodeSessionId,
+  bestOpenCodeFreeModel,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
@@ -108,9 +110,10 @@ import { MCPManager } from "../mcp/manager.js";
 import { findPreset } from "../mcp/presets.js";
 import {
   changedFiles,
+  changedFilesAsync,
   createOrSwitchBranch,
   currentBranch,
-  defaultBranch,
+  defaultBranchAsync,
   isInsideGitRepo,
   workingDiff,
   type FileChange,
@@ -143,13 +146,13 @@ import {
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createMediaViewState, handleMediaKey, renderMediaBox, type MediaSettingKey, type MediaViewState } from "./mediaView.js";
 import { createHubState, formatBytes, hubEntries, renderModelHub, type HubState, type HubTab } from "./modelHub.js";
-import { listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
+import { fetchOpenCodeModels, listOpenCodeModels, readOpenCodeSources } from "./opencodeImport.js";
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { moveQueueIndex, removeQueueIndex } from "./queueBar.js";
 import { renderQueueBox, type QueueViewState } from "./queueView.js";
 import { createStreamRenderer, highlightCode } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
-import { detectServices, type ServiceStatus } from "./services.js";
+import { checkOllama, detectServices, type ServiceStatus } from "./services.js";
 import { needsFirstRunSetup, prepareOllama } from "./setup.js";
 import {
   applyHardwareScan,
@@ -439,6 +442,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let changesKey: string | null = null;
   let changesTimer: NodeJS.Timeout | null = null;
   let changesInterval: NodeJS.Timeout | null = null;
+  let servicesInterval: NodeJS.Timeout | null = null;
   let history: string[] = [];  let historyIndex = -1;
   let historyDraft = "";
 
@@ -620,50 +624,69 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         }
       },
       // Medien-Generierung: Datei speichern, Vorschau-Karte zeigen, Pfad zurückgeben.
+      // Fehler werden als klare Meldung zurückgegeben statt als Absturz.
       generateImage: async ({ prompt, inputImagePath }) => {
-        const result = await generateImageMedia({
-          config,
-          cwd: folder,
-          prompt,
-          inputImagePath,
-          onStatus: (message) => {
-            tab.recorder.line(hint(`  ▸ ${message}`));
-            if (tab === activeTab) screen.scheduleRender();
-          },
-          signal: tab.controller?.signal,
-        });
-        void showMediaCard(tab, registerGeneratedMedia(tab, result));
-        return `Bild erzeugt: ${result.path} (${result.backend})`;
+        try {
+          const result = await generateImageMedia({
+            config,
+            cwd: folder,
+            prompt,
+            inputImagePath,
+            onStatus: (message) => {
+              tab.recorder.line(hint(`  ▸ ${message}`));
+              if (tab === activeTab) screen.scheduleRender();
+            },
+            signal: tab.controller?.signal,
+          });
+          void showMediaCard(tab, registerGeneratedMedia(tab, result));
+          return `Bild erzeugt: ${result.path} (${result.backend})`;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          tab.recorder.line(fail(`  ▸ Bild-Erzeugung fehlgeschlagen: ${message}`));
+          return `Bild-Erzeugung fehlgeschlagen: ${message} – /connect (Google/OpenAI) oder /media einrichten.`;
+        }
       },
       generateAudio: async ({ text, voice }) => {
-        const result = await generateAudioMedia({
-          config,
-          cwd: folder,
-          prompt: text,
-          voice,
-          onStatus: (message) => {
-            tab.recorder.line(hint(`  ▸ ${message}`));
-            if (tab === activeTab) screen.scheduleRender();
-          },
-          signal: tab.controller?.signal,
-        });
-        void showMediaCard(tab, registerGeneratedMedia(tab, result));
-        return `Audio erzeugt: ${result.path} (${result.backend})`;
+        try {
+          const result = await generateAudioMedia({
+            config,
+            cwd: folder,
+            prompt: text,
+            voice,
+            onStatus: (message) => {
+              tab.recorder.line(hint(`  ▸ ${message}`));
+              if (tab === activeTab) screen.scheduleRender();
+            },
+            signal: tab.controller?.signal,
+          });
+          void showMediaCard(tab, registerGeneratedMedia(tab, result));
+          return `Audio erzeugt: ${result.path} (${result.backend})`;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          tab.recorder.line(fail(`  ▸ Audio-Erzeugung fehlgeschlagen: ${message}`));
+          return `Audio-Erzeugung fehlgeschlagen: ${message} – /connect (OpenAI/Google) oder /media einrichten.`;
+        }
       },
       generateVideo: async ({ prompt, imagePath }) => {
-        const result = await generateVideoMedia({
-          config,
-          cwd: folder,
-          prompt,
-          inputImagePath: imagePath,
-          onStatus: (message) => {
-            tab.recorder.line(hint(`  ▸ ${message}`));
-            if (tab === activeTab) screen.scheduleRender();
-          },
-          signal: tab.controller?.signal,
-        });
-        void showMediaCard(tab, registerGeneratedMedia(tab, result));
-        return `Video erzeugt: ${result.path} (${result.backend})`;
+        try {
+          const result = await generateVideoMedia({
+            config,
+            cwd: folder,
+            prompt,
+            inputImagePath: imagePath,
+            onStatus: (message) => {
+              tab.recorder.line(hint(`  ▸ ${message}`));
+              if (tab === activeTab) screen.scheduleRender();
+            },
+            signal: tab.controller?.signal,
+          });
+          void showMediaCard(tab, registerGeneratedMedia(tab, result));
+          return `Video erzeugt: ${result.path} (${result.backend})`;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          tab.recorder.line(fail(`  ▸ Video-Erzeugung fehlgeschlagen: ${message}`));
+          return `Video-Erzeugung fehlgeschlagen: ${message} – /connect (Google) oder ein MCP-Tool nutzen.`;
+        }
       },
       // Sub-Agent mit isoliertem Verlauf; Ergebnis geht kompakt an den Haupt-Agenten.
       runSubAgent: async ({ role, task, model }) => {
@@ -741,6 +764,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     liveTimer = tab.liveTimer;
     attachments = tab.attachments;
     mentionMenu = null;
+    // x-opencode-session: eigener Header pro Tab für OpenCode-Requests.
+    setOpenCodeSessionId(`tab-${tab.id}-${process.pid}`);
     // Projektlokale mcp.json gehört zum cwd des Tabs.
     void mcpManager.setCwd(tab.cwd);
   };
@@ -815,17 +840,38 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     return harnessCache;
   };
 
-  /** Aktualisiert ▸ ÄNDERUNGEN in der Sidebar – nur wenn sich wirklich etwas geändert hat. */
+  /**
+   * Aktualisiert ▸ ÄNDERUNGEN in der Sidebar – vollständig asynchron.
+   * Git läuft im Hintergrundprozess, die Eingabe bleibt frei; nur echte
+   * Änderungen erzeugen einen neuen Frame.
+   */
+  let changesInFlight = false;
   const refreshChanges = (): void => {
-    if (exiting || !activeTab) return;
-    const files = changedFiles(cwd);
-    changesBase ??= defaultBranch(cwd);
-    const key = files.map((file) => `${file.status}:${file.path}:${file.added}:${file.removed}`).join("|");
-    if (changesKey !== null && key === changesKey) return;
-    changesKey = key;
-    repoChanges = files;
-    screen.setChanges(files, changesBase);
-    screen.scheduleRender();
+    if (exiting || !activeTab || changesInFlight) return;
+    const tab = activeTab;
+    changesInFlight = true;
+    void (async () => {
+      try {
+        const [files, base] = await Promise.all([
+          changedFilesAsync(tab.cwd),
+          changesBase !== null ? Promise.resolve(changesBase) : defaultBranchAsync(tab.cwd),
+        ]);
+        if (exiting || tab !== activeTab) return;
+        changesBase = base;
+        const key = files.map((file) => `${file.status}:${file.path}:${file.added}:${file.removed}`).join("|");
+        if (changesKey !== null && key === changesKey) return;
+        changesKey = key;
+        repoChanges = files;
+        screen.setChanges(files, changesBase);
+        screen.scheduleRender();
+      } catch {
+        // Die Sidebar ist optional – ein Git-Fehler darf den Chat nie stören.
+      } finally {
+        changesInFlight = false;
+        // Während des Requests wurde der Tab gewechselt: neuen Tab nachziehen.
+        if (tab !== activeTab) refreshChanges();
+      }
+    })();
   };
 
   /** Kurz entprellt – Datei-Writes des Agenten dürfen die TUI nicht ausbremsen. */
@@ -1555,8 +1601,24 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     }
   };
 
+  /**
+   * OpenCode-Formular aus lokalen Credentials vorbelegen: gefundener Key +
+   * bestes Free-Modell – der User muss nichts suchen oder tippen.
+   */
+  const seedOpenCodeConnect = (state: ConnectState): void => {
+    if (state.provider !== "opencode" || state.step !== "form") return;
+    const sources = readOpenCodeSources();
+    const keyField = state.fields.find((field) => field.id === "apiKey");
+    if (keyField && !keyField.value && sources.token) keyField.value = sources.token;
+    const modelField = state.fields.find((field) => field.id === "model");
+    if (modelField && (!modelField.value || modelField.value === DEFAULT_MODELS.opencode)) {
+      modelField.value = bestOpenCodeFreeModel();
+    }
+  };
+
   const openConnectModal = (provider?: ProviderName): void => {
     connectState = createConnectState(config, provider);
+    if (connectState.provider === "opencode") seedOpenCodeConnect(connectState);
     screen.setOverlay((width) => (connectState ? renderConnectModal(connectState, width) : []));
     screen.renderNow();
   };
@@ -1566,13 +1628,36 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     if (!connectState) return;
     const modal = connectState;
     const provider = modal.provider;
-    const model = connectFieldValue(modal, "model") || DEFAULT_MODELS[provider];
+    let model = connectFieldValue(modal, "model") || DEFAULT_MODELS[provider];
     const key = connectFieldValue(modal, "apiKey");
     const base = connectFieldValue(modal, "baseURL");
     const settings = { ...(config.providers[provider] ?? {}) };
     if (key) settings.apiKey = key;
     if (base) settings.baseURL = base;
     else if (provider === "ollama") settings.baseURL = DEFAULT_OLLAMA_URL;
+
+    modal.testing = true;
+    // OpenCode: EIN Key genügt – die Modellliste kommt automatisch aus dem Katalog.
+    if (provider === "opencode") {
+      if (key) {
+        // Key sofort sichern, damit ein fehlgeschlagener Test ihn nicht verliert.
+        config = { ...config, providers: { ...config.providers, opencode: settings } };
+        try {
+          saveConfig(config);
+        } catch {
+          // Speichern darf das Modal nie blockieren.
+        }
+      }
+      modal.status = "Lade OpenCode-Modelle …";
+      screen.renderNow();
+      const catalog = await fetchOpenCodeModels(settings.apiKey);
+      const available = catalog.models.map((entry) => entry.model);
+      if (!connectFieldValue(modal, "model") || model === DEFAULT_MODELS.opencode) {
+        model = bestOpenCodeFreeModel(available);
+        const field = modal.fields.find((entry) => entry.id === "model");
+        if (field) field.value = model;
+      }
+    }
     const next: CkConfig = {
       ...config,
       provider,
@@ -1580,7 +1665,6 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       providers: { ...config.providers, [provider]: settings },
     };
 
-    modal.testing = true;
     modal.status = `Teste Verbindung zu ${provider} · ${model} …`;
     screen.renderNow();
     try {
@@ -1605,6 +1689,7 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 
   const handleConnectModalKey = async (key: Key): Promise<void> => {
     if (!connectState) return;
+    const wasProviderStep = connectState.step === "provider";
     const result = handleConnectKey(connectState, key, config);
     if (result === "cancel") {
       closeConnectModal();
@@ -1614,6 +1699,8 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       await submitConnect();
       return;
     }
+    // Provider gewählt: OpenCode-Felder direkt sinnvoll vorbelegen.
+    if (wasProviderStep && connectState.step === "form") seedOpenCodeConnect(connectState);
     screen.renderNow();
   };
 
@@ -2914,8 +3001,16 @@ Bei Konflikten gilt diese Datei.
     target.opencode.baseURL = sources.baseURL;
     const models = await listOpenCodeModels({ force });
     if (hub !== target) return;
-    target.opencode.models = models ?? [];
-    target.opencode.status = models === null ? "offline" : "ready";
+    if (models !== null) {
+      target.opencode.models = models;
+      target.opencode.status = "ready";
+    } else {
+      // CLI nicht installiert: offizieller HTTP-Katalog mit vorhandenem Key.
+      const catalog = await fetchOpenCodeModels(sources.token ?? config.providers.opencode?.apiKey);
+      if (hub !== target) return;
+      target.opencode.models = catalog.models;
+      target.opencode.status = catalog.source === "fallback" ? "offline" : "ready";
+    }
     screen.scheduleRender();
   };
 
@@ -4613,15 +4708,31 @@ Bei Konflikten gilt diese Datei.
   changesInterval = setInterval(() => {
     if (!busy && !exiting) refreshChanges();
   }, 5000);
+  // Dienste gedrosselt im Hintergrund prüfen (Ollama-Liveness) statt pro Frame.
+  servicesInterval = setInterval(() => {
+    if (busy || exiting) return;
+    void checkOllama(config)
+      .then((status) => {
+        if (exiting) return;
+        const index = services.findIndex((service) => service.name === "Ollama");
+        if (index < 0) return;
+        const before = services[index];
+        if (before.ok === status.ok && before.detail === status.detail) return;
+        services[index] = status;
+        refreshContextServices();
+      })
+      .catch(() => {
+        // Statusprüfung ist optional – niemals den Chat stören.
+      });
+  }, 10_000);
   updateCompletions();
   screen.renderNow();
 
   // First-Run: ohne lokales Modell und ohne Cloud-Key direkt ins Onboarding.
   if (setupAfterStart || (await needsFirstRunSetup(config))) openSetupWizard();
 
-  // MCP: alle Server im Hintergrund verbinden (Config legt startTui bereits an).
-  mcpManager.load();
-  mcpManager.startAll();
+  // MCP: Configs laden und alle Server im Hintergrund verbinden (startTui legt die Datei an).
+  void mcpManager.init();
   const disposeMcpCleanup = mcpManager.installProcessCleanup();
 
   // Dienste-Status im Hintergrund prüfen (Ollama, Git, Ripgrep, MCP).
@@ -4845,6 +4956,7 @@ Bei Konflikten gilt diese Datei.
   } finally {
     offResize();
     if (changesInterval) clearInterval(changesInterval);
+    if (servicesInterval) clearInterval(servicesInterval);
     if (changesTimer) clearTimeout(changesTimer);
     for (const controller of raceControllers.values()) controller.abort();
     raceControllers.clear();

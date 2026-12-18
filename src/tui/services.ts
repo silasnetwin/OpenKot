@@ -22,13 +22,24 @@ async function checkOllama(config: CkConfig): Promise<ServiceStatus> {
   }
 }
 
+export { checkOllama };
+
+/** spawnSync ist teuer – ein Binary-Check pro Prozess reicht. */
+const binaryCache = new Map<string, boolean>();
+
 function binaryAvailable(command: string, args: string[] = ["--version"]): boolean {
+  const key = `${command} ${args.join(" ")}`;
+  const cached = binaryCache.get(key);
+  if (cached !== undefined) return cached;
+  let available = false;
   try {
     const result = spawnSync(command, args, { stdio: "ignore", windowsHide: true, timeout: 2000 });
-    return result.status === 0;
+    available = result.status === 0;
   } catch {
-    return false;
+    available = false;
   }
+  binaryCache.set(key, available);
+  return available;
 }
 
 /** Prüft alle Dienste für die Sidebar (Ollama, Git, Ripgrep, MCP) – parallel und schnell. */

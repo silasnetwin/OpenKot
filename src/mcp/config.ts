@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { configDir } from "../agent/config.js";
+import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { isInsideGitRepo, repoRoot } from "../lib/git.js";
 
 /**
@@ -174,11 +175,9 @@ export function normalizeServer(name: string, raw: McpServerConfig, source: stri
 }
 
 function readConfigFile(path: string): { servers: Record<string, McpServerConfig>; error?: string } {
-  try {
-    return parseMcpConfig(readFileSync(path, "utf8"));
-  } catch (error) {
-    return { servers: {}, error: error instanceof Error ? error.message : String(error) };
-  }
+  const raw = readTextCached(path);
+  if (raw === null) return { servers: {}, error: `nicht lesbar: ${path}` };
+  return parseMcpConfig(raw);
 }
 
 /**
@@ -210,6 +209,7 @@ export function ensureDefaultMcpConfig(home = homedir()): string {
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       writeFileSync(path, `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+      invalidateFileCache(path);
     } catch {
       // Keine Schreibrechte – dann eben ohne Standard-Datei.
     }
@@ -222,6 +222,7 @@ export function writeMcpServers(path: string, servers: Record<string, McpServerC
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(path, `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    invalidateFileCache(path);
     return true;
   } catch {
     return false;
@@ -229,12 +230,9 @@ export function writeMcpServers(path: string, servers: Record<string, McpServerC
 }
 
 function readRawServers(path: string): Record<string, McpServerConfig> {
-  if (!existsSync(path)) return {};
-  try {
-    return parseMcpConfig(readFileSync(path, "utf8")).servers;
-  } catch {
-    return {};
-  }
+  const raw = readTextCached(path);
+  if (raw === null) return {};
+  return parseMcpConfig(raw).servers;
 }
 
 /** Fügt einen Server hinzu (überschreibt keinen bestehenden Namen). */
@@ -281,6 +279,59 @@ function binaryOnPath(command: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Windows-Realität: `npx`, `uvx` & Co. sind .cmd-Shims – Node kann sie ohne
+ * Endung nicht direkt spawnen (ENOENT). Hier wird der erste echte Treffer
+ * (.exe vor .cmd/.bat) aufgelöst, damit MCP-stdio-Server zuverlässig starten.
+ */
+const spawnCommandCache = new Map<string, string>();
+
+export function resolveSpawnCommand(
+  command: string,
+  options: {
+    platform?: NodeJS.Platform;
+    onPath?: (name: string) => string[];
+  } = {},
+): string {
+  const platform = options.platform ?? process.platform;
+  if (platform !== "win32") return command;
+  // Explizite Pfade (C:\…\uvx.exe) bleiben unangetastet.
+  if (/[\\/]/.test(command)) return command;
+  const cached = spawnCommandCache.get(command);
+  if (cached) return cached;
+
+  const finder =
+    options.onPath ??
+    ((name: string): string[] => {
+      try {
+        const result = spawnSync("where", [name], { encoding: "utf8", windowsHide: true, timeout: 2000 });
+        return result.status === 0
+          ? result.stdout
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : [];
+      } catch {
+        return [];
+      }
+    });
+  const candidates = finder(command);
+  const extension = (path: string): string => (path.match(/\.(exe|cmd|bat|com)$/i)?.[1] ?? "").toLowerCase();
+  const resolved =
+    candidates.find((path) => extension(path) === "exe") ??
+    candidates.find((path) => extension(path) === "cmd") ??
+    candidates.find((path) => extension(path) === "bat") ??
+    candidates.find((path) => extension(path) === "com") ??
+    command;
+  spawnCommandCache.set(command, resolved);
+  return resolved;
+}
+
+/** Nur für Tests: gecachte Command-Resolution zurücksetzen. */
+export function resetSpawnCommandCache(): void {
+  spawnCommandCache.clear();
 }
 
 /**

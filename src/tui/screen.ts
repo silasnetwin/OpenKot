@@ -186,6 +186,15 @@ export class Screen {
   private queueState: QueueBarState | null = null;
   /** Laufende Sub-Agents für die Sidebar. */
   private subAgents: SubAgentIndicator[] = [];
+  /**
+   * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
+   * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
+   * hier aus dem Speicher statt erneut durch Markdown/Wrapping zu laufen.
+   */
+  private entryCache = new Map<LogEntry, { width: number; render: EntryRender }>();
+  private textCache = new Map<string, EntryRender>();
+  /** Zeitpunkt des letzten echten Flush – Basis für das Frame-Budget. */
+  private lastFlushAt = 0;
 
   constructor(
     readonly term: Terminal,
@@ -336,6 +345,8 @@ export class Screen {
     this.logHits = [];
     this.codePayloads.clear();
     this.totalCache = null;
+    this.entryCache.clear();
+    this.textCache.clear();
   }
 
   get logSize(): number {
@@ -723,6 +734,26 @@ export class Screen {
     return this.codeBlockLines(entry.code, width);
   }
 
+  /** renderEntry mit Cache – mutierende Einträge (btw/race) bleiben immer frisch. */
+  private renderEntryCached(entry: LogEntry, width: number): EntryRender {
+    if (typeof entry === "string") {
+      const key = `${width}\u0000${entry}`;
+      const hit = this.textCache.get(key);
+      if (hit) return hit;
+      const rendered = this.renderEntry(entry, width);
+      if (this.textCache.size >= 1200) this.textCache.clear();
+      this.textCache.set(key, rendered);
+      return rendered;
+    }
+    if ("btw" in entry || "race" in entry) return this.renderEntry(entry, width);
+    const hit = this.entryCache.get(entry);
+    if (hit && hit.width === width) return hit.render;
+    const rendered = this.renderEntry(entry, width);
+    if (this.entryCache.size >= 4500) this.entryCache.clear();
+    this.entryCache.set(entry, { width, render: rendered });
+    return rendered;
+  }
+
   /** /race-Vergleich: zwei Spalten mit eigenem Kopf, bei schmaler Breite gestapelt. */
   private raceLines(race: RaceEntry, width: number): EntryRender {
     const gap = 3;
@@ -845,7 +876,7 @@ export class Screen {
     const rendered: EntryRender[] = [];
     let total = 0;
     for (let index = all.length - 1; index >= 0 && total < want; index--) {
-      const entry = this.renderEntry(all[index], width);
+      const entry = this.renderEntryCached(all[index], width);
       rendered.unshift(entry);
       total += entry.lines.length;
     }
@@ -872,7 +903,7 @@ export class Screen {
       return this.totalCache.total;
     }
     let total = 0;
-    for (const entry of this.logLines) total += this.renderEntry(entry, width).lines.length;
+    for (const entry of this.logLines) total += this.renderEntryCached(entry, width).lines.length;
     if (this.partial) total += wrapAnsi(this.partial, width).length;
     this.totalCache = { width, version: this.logVersion, total };
     return total;
@@ -1194,6 +1225,7 @@ export class Screen {
 
     if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
     this.frame = frame;
+    this.lastFlushAt = Date.now();
   }
 
   renderNow(): void {
@@ -1211,14 +1243,20 @@ export class Screen {
     this.flush(this.compose());
   }
 
-  /** Drosselt Neuzeichnungen auf max. 60 FPS (16 ms) – schnelles Tippen bündelt Frames. */
+  /**
+   * Drosselt Neuzeichnungen: beim Streamen max. ~30 FPS (33 ms), beim Tippen
+   * 60 FPS (16 ms). Mehrere Anschläge/Token pro Fenster werden zu einem Frame
+   * gebündelt – die Eingabebox bleibt dadurch immer bedienbar.
+   */
   scheduleRender(): void {
     if (this.suspended) return;
     if (this.renderTimer) return;
+    const budget = this.busy ? 33 : 16;
+    const wait = Math.max(0, budget - (Date.now() - this.lastFlushAt));
     this.renderTimer = setTimeout(() => {
       this.renderTimer = null;
       this.renderNow();
-    }, 16);
+    }, wait);
   }
 
   async withSuspended<T>(fn: () => Promise<T>): Promise<T> {

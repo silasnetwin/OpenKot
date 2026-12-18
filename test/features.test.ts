@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import chalk from "chalk";
+import { generateText } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildSpecialContext, addMemory, SPECIAL_CONTEXTS } from "../src/agent/context.js";
 import {
@@ -50,6 +51,8 @@ import {
   normalizeServer,
   parseAddCommand,
   parseMcpConfig,
+  resetSpawnCommandCache,
+  resolveSpawnCommand,
   setServerEnabled,
   stripJsonComments,
   upsertServerInConfig,
@@ -66,7 +69,27 @@ import {
 import { isInstantSlashCommand, isSlashCommand, parseSlashInput } from "../src/tui/slash.js";
 import { MCP_PRESETS } from "../src/mcp/presets.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub } from "../src/tui/mcpView.js";
-import { changedFiles, createOrSwitchBranch, currentBranch, defaultBranch, workingDiff } from "../src/lib/git.js";
+import {
+  changedFiles,
+  changedFilesAsync,
+  createOrSwitchBranch,
+  currentBranch,
+  defaultBranch,
+  defaultBranchAsync,
+  isInsideGitRepoFast,
+  repoRootFast,
+  workingDiff,
+} from "../src/lib/git.js";
+import { invalidateFileCache, readTextCached } from "../src/lib/fileCache.js";
+import { openKotBanner } from "../src/lib/banner.js";
+import {
+  bestOpenCodeFreeModel,
+  OPENCODE_FREE_MODELS,
+  openCodeRequestHeaders,
+  setOpenCodeSessionId,
+} from "../src/agent/config.js";
+import { isRetryableOpenCodeError, withOpenCodeFallback } from "../src/agent/opencodeRouter.js";
+import { discoverOpenCodeCredentials, parseModelCatalog } from "../src/tui/opencodeImport.js";
 import {
   formatGB,
   parseLspciGpus,
@@ -1095,6 +1118,134 @@ try {
       .map(stripAnsi)
       .find((row) => row.includes("IMG: a.png"));
     check(Boolean(pillRow) && !pillRow!.includes("tok"), "Medien-Pill zeigt kein Token-Suffix");
+  }
+
+  // ── Performance: Datei- und Banner-Cache ───────────────────────────
+  {
+    const cachedFile = join(dir, "cache-probe.txt");
+    writeFileSync(cachedFile, "eins", "utf8");
+    check(readTextCached(cachedFile) === "eins", "Datei-Cache liest beim ersten Mal von der Platte");
+    check(readTextCached(cachedFile) === "eins", "Datei-Cache liefert den Inhalt aus dem Speicher");
+    writeFileSync(cachedFile, "zweiundzwanzig", "utf8");
+    check(readTextCached(cachedFile) === "zweiundzwanzig", "Datei-Cache erkennt externe Änderungen (mtime/Größe)");
+    invalidateFileCache(cachedFile);
+    check(readTextCached(cachedFile) === "zweiundzwanzig", "Invalidate liest beim nächsten Zugriff frisch");
+    check(openKotBanner() === openKotBanner(), "ASCII-Banner wird nur einmal gerendert (Cache)");
+  }
+
+  // ── OpenCode: Credential-Discovery, Katalog, Header, Fallback ─────
+  {
+    const ocHome = join(dir, "oc-home");
+    mkdirSync(join(ocHome, ".local", "share", "opencode"), { recursive: true });
+    writeFileSync(
+      join(ocHome, ".local", "share", "opencode", "auth.json"),
+      JSON.stringify({ opencode: { type: "api", key: "oc_sk_test123" } }),
+      "utf8",
+    );
+    const discovered = discoverOpenCodeCredentials(ocHome, {});
+    check(discovered.token === "oc_sk_test123", "OpenCode-Key wird aus auth.json gelesen");
+    check(discovered.tokenScope?.includes("opencode") ?? false, "Token-Scope nennt opencode");
+    check(discovered.files.some((file) => file.endsWith("auth.json")), "auth.json erscheint als Quelle");
+    check(
+      discoverOpenCodeCredentials(ocHome, { OPENCODE_API_KEY: "env-key" }).token === "env-key",
+      "OPENCODE_API_KEY gewinnt gegen Dateien",
+    );
+    const best = bestOpenCodeFreeModel();
+    check(best === "big-pickle" || best.endsWith("-free"), "Bestes Free-Modell ist kostenlos");
+    check((OPENCODE_FREE_MODELS as readonly string[]).includes("glm-4.7-free"), "Kuratierte Free-Liste enthält GLM");
+
+    setOpenCodeSessionId("tab-7");
+    const headers = openCodeRequestHeaders();
+    check(headers["User-Agent"].startsWith("openkot/"), "User-Agent ist openkot/<version>");
+    check(headers["x-opencode-session"] === "tab-7", "x-opencode-session kommt aus der Tab-Session");
+
+    check(parseModelCatalog({ data: [{ id: "opencode/big-pickle" }, { id: "gpt-5" }] }).includes("big-pickle"), "Katalog parst data[].id");
+    check(parseModelCatalog({ models: ["opencode/glm-4.7-free"] })[0] === "glm-4.7-free", "Katalog parst models[]");
+    check(isRetryableOpenCodeError(new Error("429 Too Many Requests")), "429 ist retrybar");
+    check(isRetryableOpenCodeError(new Error("Model unavailable")), "Unavailable ist retrybar");
+    check(!isRetryableOpenCodeError(new Error("401 Unauthorized")), "401 ist nicht retrybar");
+  }
+
+  // ── OpenCode-Fallback-Router: 429 wechselt transparent weiter ─────
+  {
+    const failing = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new Error("429 Too Many Requests");
+      },
+      doStream: async () => {
+        throw new Error("429 Too Many Requests");
+      },
+    });
+    const working = new MockLanguageModelV4({
+      doGenerate: async () => ({
+        content: [{ type: "text" as const, text: "vom Fallback" }],
+        finishReason: { unified: "stop" as const, raw: undefined },
+        usage,
+        warnings: [],
+      }),
+      doStream: async () => textStream("vom Fallback"),
+    });
+    const fallbacks: string[] = [];
+    const routed = withOpenCodeFallback(failing, {
+      current: "broken-free",
+      candidates: ["working-free"],
+      create: () => working,
+      onFallback: (info) => fallbacks.push(`${info.from}->${info.to}`),
+    });
+    const generated = await generateText({ model: routed, prompt: "hi" });
+    check(generated.text === "vom Fallback", "429 fällt transparent aufs nächste Free-Modell zurück");
+    check(fallbacks[0] === "broken-free->working-free", "Fallback wird gemeldet");
+
+    const hardFail = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new Error("401 Unauthorized");
+      },
+    });
+    const notRouted = withOpenCodeFallback(hardFail, {
+      current: "a-free",
+      candidates: ["b-free"],
+      create: () => working,
+    });
+    let threw = false;
+    try {
+      await generateText({ model: notRouted, prompt: "hi" });
+    } catch {
+      threw = true;
+    }
+    check(threw, "Nicht retrybare Fehler werden durchgereicht");
+  }
+
+  // ── MCP: Windows-Command-Resolution ────────────────────────────────
+  {
+    resetSpawnCommandCache();
+    const fakeWhere = (name: string): string[] =>
+      name === "npx" ? ["C:\\node\\npx", "C:\\node\\npx.cmd", "C:\\node\\npx.ps1"] : [];
+    check(resolveSpawnCommand("npx", { platform: "win32", onPath: fakeWhere }) === "C:\\node\\npx.cmd", "Windows: npx wird zu npx.cmd aufgelöst");
+    check(resolveSpawnCommand("npx", { platform: "linux", onPath: fakeWhere }) === "npx", "POSIX: Command bleibt unverändert");
+    check(
+      resolveSpawnCommand("C:\\tools\\uvx.exe", { platform: "win32", onPath: () => [] }) === "C:\\tools\\uvx.exe",
+      "Explizite Pfade bleiben unangetastet",
+    );
+    resetSpawnCommandCache();
+  }
+
+  // ── Git: non-blockende Varianten für die TUI ───────────────────────
+  {
+    const repo = mkdtempSync(join(tmpdir(), "ok-async-git-"));
+    try {
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      writeFileSync(join(repo, "a.txt"), "hello\n", "utf8");
+      const asyncChanges = await changedFilesAsync(repo);
+      check(
+        asyncChanges.some((change) => change.path === "a.txt" && change.status === "neu"),
+        "changedFilesAsync findet untracked Dateien",
+      );
+      check((await defaultBranchAsync(repo)) === null, "defaultBranchAsync antwortet ohne Blockieren");
+      check(isInsideGitRepoFast(repo), "repoRootFast erkennt ein frisch initialisiertes Repo");
+      check(repoRootFast(process.cwd()) === resolve(process.cwd()), "repoRootFast findet das Projekt-Repo");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

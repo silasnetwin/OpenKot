@@ -30,6 +30,17 @@
 - generateImage/generateAudio/generateVideo als Agent-Tools und /image, /audio, /video mit Vorschau-Karten
 - /media-Modal mit Bibliothek, Öffnen/Abspielen und Provider-Einstellungen; Sidebar-Zeile Media
 - Binärdaten bleiben auf der Platte: stripBinaryContent beim Persistieren und nach jedem Turn
+- TUI-Performance: FIGlet-Banner gecacht, Datei-Cache (mtime-validiert) für SOUL/AGENTS/MEMORY/CONTEXT/config/mcp.json
+- Sidebar-Telemetrie entkoppelt: Git-Änderungen asynchron, Ollama-Check alle 10 s im Hintergrund, Binary-Checks gecacht
+- Screen: Render-Cache pro Log-Eintrag und adaptives Frame-Budget (max. ~30 FPS beim Streamen, 60 FPS beim Tippen)
+- Repo-Erkennung in Render-Pfaden ohne git-Spawn (repoRootFast, pro cwd gecacht)
+- OpenCode Zero-Setup: lokale Credentials (auth.json, opencode.json, OPENCODE_API_KEY) werden automatisch erkannt und importiert
+- OpenCode 1-Key-Flow: Key speichern, Modell-Katalog über Console-/Zen-API laden, kuratierte Free-Liste als Fallback
+- OpenCode-Header pro Request (User-Agent openkot/<version>, x-opencode-session) über eigenen Fetch-Layer
+- Transparenter Fallback-Router für OpenCode-Free-Modelle: 429/unavailable wechselt automatisch aufs nächste Free-Modell
+- MCP: Windows-Command-Resolution (npx.cmd/uvx.exe), stderr-Ringpuffer im /mcp-Hub, MCPManager.init() beim TUI-Start
+- Blender-MCP End-to-End unter Windows verifiziert (uvx blender-mcp, 8 Tools)
+- generateImage/generateAudio/generateVideo fangen Fehler ab und zeigen klare Hinweise statt Absturz
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
@@ -41,6 +52,10 @@
 - configureServer nutzt load()+connect(name) statt reload(), damit bestehende MCP-Verbindungen im laufenden Turn nicht gekappt werden
 - Generierung über die AI-SDK-APIs generateImage/generateSpeech/experimental_generateVideo; lokale Fallbacks via Automatic1111 und System-TTS
 - Medien-Pfade werden schon beim Einfügen erkannt und aus dem Text entfernt – nur existierende Dateien zählen
+- Datei-Cache invalidiert über mtime+Größe und nach eigenen Writes – externe Edits bleiben trotzdem sichtbar
+- Render-Pfade nutzen repoRootFast (FS-Walk, gecacht) statt git-Spawns; Git-Status läuft asynchron über execFile
+- OpenCode-Fallback ist eine AI-SDK-Middleware um das Free-Modell – transparent, ohne UI-Eingriff
+- OpenCode-Credentials werden nur importiert und Free-Modelle nur bei frischer Installation oder aktiver OpenCode-Nutzung aktiviert – bewusste Provider-Wahl bleibt unangetastet
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -55,3 +70,6 @@
 - src/agent/subAgent.ts, src/agent/tools.ts, src/agent/engine.ts, src/tui/queueBar.ts, src/tui/queueView.ts, src/tui/chat.ts, src/tui/screen.ts, src/tui/sidebar.ts, src/tui/term.ts, test/agent.test.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/agent/tools.ts, src/agent/system.ts, src/agent/context.ts, src/tui/chat.ts, src/tui/mcpView.ts, src/tui/slash.ts
 - src/media/types.ts, detect.ts, clipboard.ts, preview.ts, ffmpeg.ts, capabilities.ts, analyze.ts, generate.ts, src/tui/mediaView.ts, src/tui/chat.ts, src/tui/screen.ts
+- src/lib/fileCache.ts, src/lib/banner.ts, src/lib/git.ts, src/tui/screen.ts, src/tui/services.ts, src/tui/chat.ts, test/features.test.ts
+- src/tui/opencodeImport.ts, src/agent/opencodeRouter.ts, src/agent/config.ts, src/tui/connectModal.ts, src/tui/chat.ts, test/features.test.ts
+- src/mcp/config.ts, src/mcp/manager.ts, src/tui/mcpView.ts, src/tui/chat.ts, test/features.test.ts

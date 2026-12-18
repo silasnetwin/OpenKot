@@ -2,9 +2,12 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { openKotVersionNumber } from "../lib/banner.js";
+import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
+import { withOpenCodeFallback } from "./opencodeRouter.js";
 
 export const PROVIDERS = ["ollama", "opencode", "openai", "anthropic", "google", "openrouter", "custom"] as const;
 export type ProviderName = (typeof PROVIDERS)[number];
@@ -53,6 +56,50 @@ export const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 /** OpenCode Zen/Console: OpenAI-kompatibles Gateway (Free-Tier + bezahlte Modelle). */
 export const OPENCODE_BASE_URL = "https://opencode.ai/zen/v1";
+/** Offizieller Model-Katalog der OpenCode-Console. */
+export const OPENCODE_CONSOLE_MODELS_URL = "https://opencode.ai/console/api/v1/models";
+/** Zen-Gateway-Modelle (OpenAI-kompatibel). */
+export const OPENCODE_ZEN_MODELS_URL = "https://opencode.ai/zen/v1/models";
+
+/**
+ * Kuratierte Free-Modelle als Fallback, wenn der Katalog nicht erreichbar ist –
+ * Reihenfolge = Favoriten für Auto-Auswahl und Fallback-Router.
+ */
+export const OPENCODE_FREE_MODELS = [
+  "deepseek-v4.1-flash-free",
+  "subq-savant-1.4-free",
+  "big-pickle",
+  "mimo-v2.6-flash-free",
+  "nemotron-3.5-super-vl-free",
+  "glm-4.7-free",
+] as const;
+
+/** Eigene Session-ID je Tab/Prozess – geht als x-opencode-session raus. */
+let openCodeSessionId = `ok-${process.pid}-${Date.now().toString(36)}`;
+
+export function setOpenCodeSessionId(id: string): void {
+  openCodeSessionId = id;
+}
+
+export function currentOpenCodeSessionId(): string {
+  return openCodeSessionId;
+}
+
+/** Header, die opencode.ai bei jedem Request erwartet. */
+export function openCodeRequestHeaders(extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    "User-Agent": `openkot/${openKotVersionNumber()}`,
+    "x-opencode-session": openCodeSessionId,
+    ...extra,
+  };
+}
+
+/** Bestes verfügbares Free-Modell – Katalog zuerst, sonst die kuratierte Liste. */
+export function bestOpenCodeFreeModel(available?: readonly string[]): string {
+  const free = (available ?? []).filter((model) => isFreeOpenCodeModel(model));
+  if (free.length > 0) return free[0];
+  return OPENCODE_FREE_MODELS[0];
+}
 
 /**
  * Öffentlicher Bearer für OpenCode Free/Zen. `*-free`-Modelle (und big-pickle)
@@ -116,13 +163,19 @@ export function configPath(): string {
   return join(configDir(), "config.json");
 }
 
+/** Bereits gespeicherte Config (null = noch nie gespeichert) – z. B. für Zero-Setup. */
+export function storedConfig(): CkConfig | null {
+  return readStoredConfig();
+}
+
 function isProvider(value: string | undefined): value is ProviderName {
   return value !== undefined && (PROVIDERS as readonly string[]).includes(value);
 }
 
 function readStoredConfig(): CkConfig | null {
   try {
-    const raw = readFileSync(configPath(), "utf8");
+    const raw = readTextCached(configPath());
+    if (raw === null) return null;
     const parsed = JSON.parse(raw) as Partial<CkConfig>;
     return {
       provider: isProvider(parsed.provider) ? parsed.provider : "ollama",
@@ -196,6 +249,7 @@ export function saveConfig(config: CkConfig): void {
   // API-Keys liegen hier drin: Ordner 0700, Datei 0600 (auf POSIX; Windows ignoriert die Modi).
   mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   writeFileSync(configPath(), `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+  invalidateFileCache(configPath());
 }
 
 export function apiKeyFor(config: CkConfig, provider: ProviderName): string | undefined {
@@ -214,6 +268,18 @@ function requireApiKey(config: CkConfig, provider: ProviderName, hint: string): 
 
 /** Baut aus der Config ein Sprachmodell für den aktiven Provider. */
 export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
+  const base = resolveModelBase(config);
+  const modelId = process.env.CK_MODEL ?? config.model;
+  // Free-Modelle fallen bei 429/„unavailable“ transparent aufs nächste Free-Modell zurück.
+  if (config.provider !== "opencode" || !isFreeOpenCodeModel(modelId)) return base;
+  return withOpenCodeFallback(base, {
+    current: modelId,
+    candidates: OPENCODE_FREE_MODELS,
+    create: (model) => resolveModelBase({ ...config, provider: "opencode", model }),
+  });
+}
+
+function resolveModelBase(config: CkConfig): LanguageModel {
   const provider = config.provider;
   const modelId = process.env.CK_MODEL ?? config.model;
 
@@ -246,7 +312,15 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
         );
       }
       const baseURL = process.env.CK_BASE_URL ?? config.providers.opencode?.baseURL ?? OPENCODE_BASE_URL;
-      return createOpenAI({ apiKey, baseURL, name: "opencode" }).chat(modelId);
+      // Header pro Request frisch setzen (User-Agent + x-opencode-session).
+      const openCodeFetch: typeof fetch = (input, init) => {
+        const headers = new Headers(init?.headers);
+        for (const [name, value] of Object.entries(openCodeRequestHeaders())) {
+          if (!headers.has(name)) headers.set(name, value);
+        }
+        return fetch(input, { ...init, headers });
+      };
+      return createOpenAI({ apiKey, baseURL, name: "opencode", fetch: openCodeFetch }).chat(modelId);
     }
     case "custom": {
       const apiKey = requireApiKey(config, provider, "CK_API_KEY");

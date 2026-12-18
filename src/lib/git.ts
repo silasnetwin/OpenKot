@@ -1,10 +1,13 @@
-import { execFileSync } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
-import { resolve } from "node:path";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { fail } from "./ui.js";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 200_000;
+
+const execFileAsync = promisify(execFile);
 
 function git(args: string[], cwd = process.cwd()): string {
   return execFileSync("git", args, {
@@ -13,6 +16,20 @@ function git(args: string[], cwd = process.cwd()): string {
     maxBuffer: MAX_BUFFER,
     stdio: ["ignore", "pipe", "pipe"],
   });
+}
+
+/**
+ * Non-blockender git-Aufruf für die TUI: Der Event-Loop und damit die Eingabe
+ * bleiben frei, während status/diff im Hintergrund laufen.
+ */
+async function gitAsync(args: string[], cwd = process.cwd()): Promise<string> {
+  const { stdout } = (await execFileAsync("git", args, {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: MAX_BUFFER,
+    windowsHide: true,
+  })) as { stdout: string };
+  return stdout;
 }
 
 /** Rohe git-Ausgabe für lesende Befehle (wirft bei Fehlern). */
@@ -35,6 +52,52 @@ export function repoRoot(cwd = process.cwd()): string | null {
   } catch {
     return null;
   }
+}
+
+// ── Spawn-freie Repo-Erkennung für Render-Pfade ───────────────────────
+// Sidebar/Modals rendern mit 30–60 FPS; ein git-Prozess pro Frame würde die
+// Eingabe ausbremsen. .git im Verzeichnisbaum zu suchen ist reines FS-Lesen
+// und wird pro cwd gecacht.
+
+const repoRootCache = new Map<string, string | null>();
+
+function repoCacheKey(cwd: string): string {
+  const resolved = resolve(cwd);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/** Repo-Root ohne git-Spawn (Arbeitsbaum mit .git-Datei/-Ordner) – gecacht. */
+export function repoRootFast(cwd = process.cwd()): string | null {
+  const key = repoCacheKey(cwd);
+  const cached = repoRootCache.get(key);
+  if (cached !== undefined) return cached;
+  let dir = resolve(cwd);
+  let root: string | null = null;
+  for (;;) {
+    try {
+      if (existsSync(join(dir, ".git"))) {
+        root = dir;
+        break;
+      }
+    } catch {
+      // Unlesbares Verzeichnis – weiter nach oben.
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  repoRootCache.set(key, root);
+  return root;
+}
+
+/** True, wenn cwd in einem Git-Arbeitsbaum liegt – ohne Prozess-Start. */
+export function isInsideGitRepoFast(cwd = process.cwd()): boolean {
+  return repoRootFast(cwd) !== null;
+}
+
+/** Nur für Tests: die gecachte Repo-Erkennung zurücksetzen. */
+export function clearRepoRootCache(): void {
+  repoRootCache.clear();
 }
 
 /** Bricht freundlich ab, wenn wir nicht in einem Git-Repo sind. */
@@ -134,6 +197,37 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
     return [];
   }
 
+  let unstaged = "";
+  let staged = "";
+  try {
+    unstaged = git(["-c", "core.quotepath=false", "diff", "--numstat"], cwd);
+  } catch {
+    // Kein Diff – weiter ohne Zahlen.
+  }
+  try {
+    staged = git(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd);
+  } catch {
+    // Kein staged Diff – weiter ohne Zahlen.
+  }
+  return assembleChanges(statusOut, unstaged, staged, cwd);
+}
+
+/** Wie changedFiles, aber ohne den Event-Loop zu blockieren (TUI-Sidebar). */
+export async function changedFilesAsync(cwd = process.cwd()): Promise<FileChange[]> {
+  let statusOut: string;
+  try {
+    statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+  } catch {
+    return [];
+  }
+  const [unstaged, staged] = await Promise.all([
+    gitAsync(["-c", "core.quotepath=false", "diff", "--numstat"], cwd).catch(() => ""),
+    gitAsync(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd).catch(() => ""),
+  ]);
+  return assembleChanges(statusOut, unstaged, staged, cwd);
+}
+
+function assembleChanges(statusOut: string, unstagedOut: string, stagedOut: string, cwd: string): FileChange[] {
   const entries = new Map<string, { path: string; status: string; untracked: boolean }>();
   for (const raw of statusOut.split(/\r?\n/)) {
     if (!raw.trim()) continue;
@@ -148,18 +242,8 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
     });
   }
 
-  let unstaged = new Map<string, { added: number; removed: number }>();
-  let staged = new Map<string, { added: number; removed: number }>();
-  try {
-    unstaged = parseNumstat(git(["-c", "core.quotepath=false", "diff", "--numstat"], cwd));
-  } catch {
-    // Kein Diff – weiter ohne Zahlen.
-  }
-  try {
-    staged = parseNumstat(git(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd));
-  } catch {
-    // Kein staged Diff – weiter ohne Zahlen.
-  }
+  const unstaged = parseNumstat(unstagedOut);
+  const staged = parseNumstat(stagedOut);
 
   const changes: FileChange[] = [];
   for (const entry of entries.values()) {
@@ -278,6 +362,26 @@ export function defaultBranch(cwd = process.cwd()): string | null {
   for (const candidate of ["main", "master"]) {
     try {
       git(["rev-parse", "--verify", "--quiet", candidate], cwd);
+      return candidate;
+    } catch {
+      // Branch existiert nicht – nächster Kandidat.
+    }
+  }
+  return null;
+}
+
+/** Wie defaultBranch, aber non-blockend für die TUI. */
+export async function defaultBranchAsync(cwd = process.cwd()): Promise<string | null> {
+  try {
+    const ref = (await gitAsync(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd)).trim();
+    const name = ref.split("/").pop();
+    if (name) return name;
+  } catch {
+    // Kein origin/HEAD – lokal weiterschauen.
+  }
+  for (const candidate of ["main", "master"]) {
+    try {
+      await gitAsync(["rev-parse", "--verify", "--quiet", candidate], cwd);
       return candidate;
     } catch {
       // Branch existiert nicht – nächster Kandidat.

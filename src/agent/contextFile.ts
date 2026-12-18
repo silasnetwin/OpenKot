@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { isInsideGitRepo, repoRoot } from "../lib/git.js";
+import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
+import { isInsideGitRepoFast, repoRootFast } from "../lib/git.js";
 import { configDir } from "./config.js";
 
 /**
@@ -74,8 +75,8 @@ function configHome(home: string): string {
  */
 export function resolveContextLocation(cwd = process.cwd(), home = homedir()): ContextLocation {
   const current = resolve(cwd);
-  if (isInsideGitRepo(current)) {
-    const root = repoRoot(current) ?? current;
+  if (isInsideGitRepoFast(current)) {
+    const root = repoRootFast(current) ?? current;
     return { path: join(root, CONTEXT_FILENAME), scope: "project", root };
   }
   const homeDir = resolve(home);
@@ -137,14 +138,15 @@ export function readContextFile(location: ContextLocation): ContextFileInfo {
   let content = "";
   let exists = false;
   let updatedAt: number | null = null;
-  try {
-    if (existsSync(location.path)) {
-      exists = true;
+  const raw = readTextCached(location.path);
+  if (raw !== null) {
+    exists = true;
+    content = raw.slice(0, MAX_CONTEXT_CHARS);
+    try {
       updatedAt = statSync(location.path).mtimeMs;
-      content = readFileSync(location.path, "utf8").slice(0, MAX_CONTEXT_CHARS);
+    } catch {
+      updatedAt = null;
     }
-  } catch {
-    // Unlesbar – wie nicht vorhanden behandeln.
   }
   return { location, content, exists, hasContent: contextHasContent(content), updatedAt };
 }
@@ -154,6 +156,8 @@ export function writeContextFile(location: ContextLocation, content: string): vo
   const capped =
     content.length > MAX_CONTEXT_CHARS ? `${content.slice(0, MAX_CONTEXT_CHARS)}\n… (gekürzt)` : content;
   writeFileSync(location.path, capped.endsWith("\n") ? capped : `${capped}\n`, "utf8");
+  // Eigener Schreibvorgang: Cache sofort verwerfen, nächster Read sieht die Datei.
+  invalidateFileCache(location.path);
 }
 
 /** Legt die Vorlage an, falls die Datei fehlt (idempotent). */
