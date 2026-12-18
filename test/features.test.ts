@@ -7,6 +7,8 @@ import chalk from "chalk";
 import { asSchema, dynamicTool, generateText, jsonSchema, streamText, type ToolSet } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildSpecialContext, addMemory, loadProjectRules, SPECIAL_CONTEXTS } from "../src/agent/context.js";
+import { pickSttKeys } from "../src/agent/stt.js";
+import { isInstantSlashCommand } from "../src/tui/slash.js";
 import {
   contextEntryCount,
   contextHasContent,
@@ -1771,6 +1773,30 @@ try {
       check(discardRes.ok && !existsSync(join(repo, "b.txt")), "discardFile löscht untracked Datei");
     } finally {
       rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  // ── Mic/STT: Key-Auswahl und Slash-Routing ─────────────────────────
+  {
+    const oldGroq = process.env.GROQ_API_KEY;
+    const oldOpenAi = process.env.OPENAI_API_KEY;
+    const oldGemini = process.env.GEMINI_API_KEY;
+    try {
+      process.env.GROQ_API_KEY = "gsk_test";
+      process.env.OPENAI_API_KEY = "sk_test";
+      delete process.env.GEMINI_API_KEY;
+      const keys = pickSttKeys();
+      check(keys.groq === "gsk_test" && keys.openai === "sk_test", "pickSttKeys liest Groq/OpenAI Keys");
+      delete process.env.GROQ_API_KEY;
+      const keys2 = pickSttKeys();
+      check(keys2.groq === undefined && keys2.openai === "sk_test", "pickSttKeys lässt fehlende Keys weg");
+      check(isInstantSlashCommand("/mic"), "/mic ist ein Instant-Slash-Command");
+      check(isInstantSlashCommand("/btw warum?"), "/btw ist ein Instant-Slash-Command");
+      check(isInstantSlashCommand("/commit"), "/commit ist ein Instant-Slash-Command");
+    } finally {
+      if (oldGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldGroq;
+      if (oldOpenAi === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = oldOpenAi;
+      if (oldGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldGemini;
     }
   }
 
