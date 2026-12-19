@@ -90,6 +90,13 @@ import {
   type SubAgentRun,
 } from "../agent/subAgent.js";
 import { AgentSession, stripBinaryContent, runAgentTurn } from "../agent/engine.js";
+import {
+  advancePlan,
+  mergeDetectedPlan,
+  planFromTool,
+  type PlanState,
+  type PlanTaskStatus,
+} from "../agent/plan.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
@@ -357,6 +364,8 @@ interface ChatTab {
   queueSteer: boolean;
   /** Sub-Agent-Läufe dieses Tabs (aktiv + abgeschlossen). */
   subAgents: SubAgentRun[];
+  /** Erkannte Task-Liste für die Sidebar (updatePlan oder Stream-Heuristik). */
+  plan: PlanState | null;
   /** Tool-Runtime des Tabs (Bestätigungen, Journal, Sub-Agents). */
   runtime: ToolRuntime;
   /** Aktives natives Steering des laufenden Turns (Alt+Enter / /steer). */
@@ -646,6 +655,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       queueHold: false,
       queueSteer: false,
       subAgents: [],
+      plan: null,
       runtime: null as unknown as ToolRuntime,
       steering: null,
       mediaLibrary: [],
@@ -677,6 +687,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           refreshContextServices();
           if (contextView) screen.scheduleRender();
         }
+      },
+      // updatePlan-Tool: strukturierte Task-Liste für die Sidebar.
+      onPlanUpdate: (tasks) => {
+        applyPlan(tab, planFromTool(tasks as Array<{ title: string; status?: PlanTaskStatus }>));
       },
       // MCP-Server direkt aus dem Chat einrichten – Tools sind danach sofort da.
       configureMcpServer: async (input) => {
@@ -1025,6 +1039,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     syncContextNotice();
     syncQueueUi();
     syncSubAgentUi();
+    syncTaskUi();
     screen.renderNow();
   };
 
@@ -1507,7 +1522,15 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           if (event.type === "error") facts.hadError = true;
           // Neue Merk-Einträge sofort in der Sidebar zeigen.
           if (event.type === "tool-end" && event.name === "remember") refreshContextServices();
-          if (event.type === "text") turn.answer += event.text;
+          if (event.type === "text") {
+            turn.answer += event.text;
+            // Mehrstufige Pläne aus nummerierten Schritten erkennen – nur an
+            // Zeilengrenzen und nie gegen einen strukturierten updatePlan.
+            if (event.text.includes("\n") && turnTab.plan?.source !== "tool") {
+              const merged = mergeDetectedPlan(turnTab.plan, turn.answer.slice(-6000));
+              if (merged !== turnTab.plan) applyPlan(turnTab, merged);
+            }
+          }
           renderer.handle(event);
           if (isActive()) {
             screen.setStatus(turnStats.status);
@@ -1533,6 +1556,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       turnStats.endTurn();
       // Kontext-Diät: alten Ballast sofort aus dem Verlauf werfen.
       turnSession.pruneHistory();
+      // Stream-Pläne: nach getaner Arbeit einen Schritt weiterzählen.
+      if (!aborted && facts.toolCalls > 0 && turnTab.plan?.source === "stream" && !turnTab.plan.finishedAt) {
+        applyPlan(turnTab, advancePlan(turnTab.plan));
+      }
       // Dezente Meta-Zeile unter jeder Agenten-Antwort, danach Luft bis zum nächsten Turn.
       if (!aborted) {
         const speed = turnStats.liveTokensPerSecond();
@@ -2281,6 +2308,41 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   const refreshContextServices = (): void => {
     if (exiting) return;
     screen.setServices([...services, ...contextServiceEntries()]);
+  };
+
+  // ── Task-Liste (updatePlan / Stream-Erkennung) in der Sidebar ──────
+  const planHideTimers = new Map<number, NodeJS.Timeout>();
+
+  const syncTaskUi = (): void => {
+    if (!screen || !activeTab) return;
+    screen.setTasks(activeTab.plan?.tasks ?? []);
+    screen.scheduleRender();
+  };
+
+  /**
+   * Setzt den Plan eines Tabs. Ein fertiger Plan bleibt 8 Sekunden als
+   * „✓ n/n erledigt“ sichtbar und klappt dann sauber ein.
+   */
+  const applyPlan = (tab: ChatTab, plan: PlanState | null): void => {
+    tab.plan = plan;
+    const existing = planHideTimers.get(tab.id);
+    if (existing) {
+      clearTimeout(existing);
+      planHideTimers.delete(tab.id);
+    }
+    if (plan?.finishedAt) {
+      const finishedAt = plan.finishedAt;
+      const timer = setTimeout(() => {
+        planHideTimers.delete(tab.id);
+        if (tab.plan?.finishedAt === finishedAt) {
+          tab.plan = null;
+          if (tab === activeTab) syncTaskUi();
+        }
+      }, 8000);
+      timer.unref?.();
+      planHideTimers.set(tab.id, timer);
+    }
+    if (tab === activeTab) syncTaskUi();
   };
 
   // ── Sub-Agent-Anzeige (Chat-Karten + Sidebar) ──────────────────────
@@ -5179,6 +5241,8 @@ Bei Konflikten gilt diese Datei.
       return;
     }
     setInput("");
+    // Ein neues Thema beginnt: fertige Task-Liste sauber einklappen.
+    if (activeTab.plan?.finishedAt) applyPlan(activeTab, null);
     startPrompt(line);
   };
 

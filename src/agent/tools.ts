@@ -1,7 +1,8 @@
 import { spawn } from "cross-spawn";
+import { diffLines } from "diff";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, relative, resolve } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
@@ -32,6 +33,8 @@ export interface ToolRuntime {
   onFileWrite?(path: string, before: string | null): void;
   /** Nach einem updateContext – setzt den Auto-Sync-Anker des Tabs zurück. */
   onContextUpdate?(): void;
+  /** Aktualisiert die sichtbare Task-Liste (updatePlan-Tool) für die Sidebar. */
+  onPlanUpdate?(tasks: Array<{ title: string; status?: "open" | "active" | "done" }>): void;
   /** Startet einen isolierten Sub-Agenten (nur Voll-TUI) und liefert das Endergebnis. */
   runSubAgent?(input: { role: string; task: string; model?: string }): Promise<string>;
   /** Richtet einen MCP-Server ein und verbindet ihn sofort (nur Voll-TUI). */
@@ -56,6 +59,15 @@ export type ToolProfile = "review" | "full";
 
 const MAX_READ_BYTES = 400_000;
 const MAX_READ_LINES = 2000;
+/** Große Dateien werden nur noch als Chunk geliefert (nie komplett). */
+const LARGE_FILE_BYTES = 8 * 1024;
+const LARGE_FILE_LINES = 200;
+/** Standard-Chunk ohne expliziten Bereich. */
+const READ_CHUNK_LINES = 150;
+/** Obergrenze für einen explizit angeforderten Bereich. */
+const MAX_EXPLICIT_CHUNK_LINES = 400;
+/** So viele Struktur-Einträge (Signaturen) zeigt die Übersicht. */
+const MAX_OUTLINE_ENTRIES = 28;
 const MAX_SEARCH_RESULTS = 120;
 const MAX_GIT_OUTPUT = 80_000;
 const MAX_COMMAND_OUTPUT = 12_000;
@@ -73,6 +85,30 @@ function resolveInCwd(cwd: string, path: string): string {
 function displayPath(cwd: string, abs: string): string {
   const rel = relative(cwd, abs);
   return rel && !rel.startsWith("..") && !isAbsolute(rel) ? rel : abs;
+}
+
+/** Liegt der Pfad im Projektordner? (Auto-Accept gilt nur dort.) */
+function isInsideProject(cwd: string, path: string): boolean {
+  const normalize = (value: string): string => {
+    const resolved = resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  };
+  const root = normalize(cwd);
+  const target = normalize(path);
+  return target === root || target.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
+}
+
+/** Zeilen-Delta für die kompakte Chat-Log-Zeile (+14/-3). */
+function lineDelta(before: string | null, after: string): { added: number; removed: number } {
+  if (before === null) return { added: after.split(/\r?\n/).length, removed: 0 };
+  let added = 0;
+  let removed = 0;
+  for (const part of diffLines(before, after)) {
+    const count = part.count ?? 0;
+    if (part.added) added += count;
+    else if (part.removed) removed += count;
+  }
+  return { added, removed };
 }
 
 function errorText(error: unknown): string {
@@ -170,15 +206,65 @@ function isIgnoredPath(file: string): boolean {
   return file.split(/[\\/]/).some((part) => IGNORED_DIRS.includes(part));
 }
 
+/** Zeilen, die eher Code-Struktur als Prosa sind – Basis der Struktur-Vorschau. */
+const OUTLINE_PATTERNS: readonly RegExp[] = [
+  /^\s*(#+)\s+\S/, // Markdown-Überschriften
+  /^\s*(export\s+)?(default\s+)?(async\s+)?function\s+[\w$]+/,
+  /^\s*(export\s+)?(abstract\s+)?class\s+[\w$]+/,
+  /^\s*(export\s+)?interface\s+[\w$]+/,
+  /^\s*(export\s+)?type\s+[\w$]+/,
+  /^\s*(export\s+)?enum\s+[\w$]+/,
+  /^\s*(export\s+)?(const|let)\s+[\w$]+\s*[:=]/,
+  /^\s*(def|class)\s+[\w]+/, // Python
+  /^\s*func\s+[\w]+/, // Go
+  /^\s*(pub\s+)?fn\s+[\w]+/, // Rust
+  /^\s*(public|private|internal|protected)\s+[\w<>\[\], ]+\s*\(/, // C#/Java-Methoden
+];
+
+/** Grobe Signatur einer Zeile – oder null, wenn die Zeile keine Struktur ist. */
+function outlineSignature(line: string): string | null {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.length > 160) return null;
+  // Kontrollfluss und Zierrat nie als Struktur zählen.
+  if (/^(if|for|while|switch|catch|else|return|throw|case|default|do|try|finally)\b/.test(trimmed)) return null;
+  if (!OUTLINE_PATTERNS.some((pattern) => pattern.test(line))) return null;
+  return trimmed.replace(/\s*\{\s*$/, "").replace(/\s+$/, "");
+}
+
+/**
+ * Kompakte Struktur-Vorschau: Zeilenzahl plus Signaturen von Klassen,
+ * Funktionen, Interfaces und Markdown-Überschriften mit Zeilennummer.
+ */
+export function structureOutline(lines: readonly string[], maxEntries = MAX_OUTLINE_ENTRIES): string[] {
+  const found: Array<{ line: number; signature: string }> = [];
+  for (let index = 0; index < lines.length; index++) {
+    const signature = outlineSignature(lines[index]);
+    if (signature) found.push({ line: index + 1, signature });
+  }
+  if (found.length === 0) return [];
+  // Zu viele Treffer: gleichmäßig ausdünnen, damit der Anfang und das Ende sichtbar bleiben.
+  let shown = found;
+  if (found.length > maxEntries) {
+    const stride = (found.length - 1) / (maxEntries - 1);
+    shown = Array.from({ length: maxEntries }, (_, i) => found[Math.round(i * stride)]);
+  }
+  const out = shown.map((entry) => `${String(entry.line).padStart(5)} │ ${entry.signature}`);
+  if (found.length > shown.length) out.push(`      … (${found.length - shown.length} weitere Symbole)`);
+  return out;
+}
+
 function makeReadFileTool(runtime: ToolRuntime) {
   return tool({
-    description: "Liest eine Textdatei oder listet ein Verzeichnis; unvollständige Pfade werden gefunden.",
+    description:
+      "Liest einen gezielten Ausschnitt einer Textdatei (startLine/endLine) oder listet ein Verzeichnis. Große Dateien liefern automatisch eine Struktur-Vorschau + Chunk statt des ganzen Inhalts.",
     inputSchema: z.object({
       path: z.string().describe("Pfad relativ zum cwd, absolut oder ~/…"),
-      offset: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert)"),
-      limit: z.number().int().min(1).max(MAX_READ_LINES).optional().describe("Max. Zeilen"),
+      startLine: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert) – bevorzugt"),
+      endLine: z.number().int().min(1).optional().describe("Letzte Zeile – bevorzugt zusammen mit startLine"),
+      offset: z.number().int().min(1).optional().describe("Alias für startLine"),
+      limit: z.number().int().min(1).max(MAX_READ_LINES).optional().describe("Alias für Zeilenanzahl"),
     }),
-    execute: async ({ path, offset = 1, limit = MAX_READ_LINES }) => {
+    execute: async ({ path, startLine, endLine, offset, limit }) => {
       const resolution = resolveExistingPath(runtime.cwd, path);
       if (!resolution.path) return `Fehler: ${resolution.message}`;
       const abs = resolution.path;
@@ -195,13 +281,41 @@ function makeReadFileTool(runtime: ToolRuntime) {
       }
       if (isBinary(abs)) return `Fehler: ${path} sieht binär aus – den Inhalt kann ich nicht sinnvoll zeigen.`;
 
-      const lines = readFileSync(abs, "utf8").split(/\r?\n/);
-      const slice = lines.slice(offset - 1, offset - 1 + limit);
-      if (slice.length === 0) return `Hinweis: ${path} hat nur ${lines.length} Zeilen.`;
-      const numbered = slice.map((line, i) => `${String(offset + i).padStart(5)}  ${line}`).join("\n");
-      const rest = lines.length - (offset - 1 + slice.length);
-      const note = rest > 0 ? `\n… (${rest} weitere Zeilen – mit offset/limit weiterlesen)` : "";
-      return `${numbered}${note}`;
+      const raw = readFileSync(abs, "utf8");
+      const lines = raw.split(/\r?\n/);
+      const total = lines.length;
+      const large = total > LARGE_FILE_LINES || stat.size > LARGE_FILE_BYTES;
+      const explicitStart = startLine ?? offset;
+      const hasExplicitRange = explicitStart !== undefined || endLine !== undefined || limit !== undefined;
+
+      if (!large) {
+        // Kleine Datei: wie bisher komplett oder als expliziter Ausschnitt.
+        const start = explicitStart ?? 1;
+        const end = Math.min(total, endLine ?? (limit ? start + limit - 1 : total));
+        const slice = lines.slice(start - 1, end);
+        if (slice.length === 0) return `Hinweis: ${path} hat nur ${total} Zeilen.`;
+        const numbered = slice.map((line, i) => `${String(start + i).padStart(5)}  ${line}`).join("\n");
+        const rest = total - end;
+        const note = rest > 0 ? `\n… (${rest} weitere Zeilen – mit startLine/endLine weiterlesen)` : "";
+        return `${numbered}${note}`;
+      }
+
+      // Große Datei: niemals komplett ausgeben.
+      const start = Math.max(1, Math.min(explicitStart ?? 1, total));
+      const requestedEnd = endLine ?? (limit ? start + limit - 1 : start + READ_CHUNK_LINES - 1);
+      const end = Math.max(start, Math.min(total, Math.min(requestedEnd, start + MAX_EXPLICIT_CHUNK_LINES - 1)));
+      const slice = lines.slice(start - 1, end);
+      const numbered = slice.map((line, i) => `${String(start + i).padStart(5)}  ${line}`).join("\n");
+      const outline = structureOutline(lines);
+      const header = `Datei ${displayPath(runtime.cwd, abs)}: ${total} Zeilen, ${stat.size} Bytes${hasExplicitRange ? "" : " – Standard-Chunk"}`;
+      const outlineBlock =
+        outline.length > 0
+          ? `Struktur (Auszug):\n${outline.join("\n")}\n`
+          : "Struktur: (keine erkennbaren Signaturen)\n";
+      const before = start > 1 ? `\n(Zeilen 1–${start - 1} davor – gezielt mit startLine nachladen)` : "";
+      const rest = total - end;
+      const after = rest > 0 ? `\n… (${rest} weitere Zeilen – gezielt mit startLine/endLine nachladen)` : "";
+      return `${header}\n${outlineBlock}Ausschnitt Zeilen ${start}–${end}:\n${numbered}${before}${after}`;
     },
   });
 }
@@ -228,8 +342,10 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       const before = exists ? readFileSync(abs, "utf8") : null;
       if (before === content) return `Keine Änderung: ${path} hat bereits diesen Inhalt.`;
 
-      runtime.notify(renderDiff(displayPath(runtime.cwd, abs), before, content));
-      if (!alwaysApprove && !runtime.autoApprove) {
+      // Auto-Accept nur innerhalb des Projektordners; außerhalb wird gefragt.
+      const auto = Boolean(runtime.autoApprove) && isInsideProject(runtime.cwd, abs);
+      if (!auto) runtime.notify(renderDiff(displayPath(runtime.cwd, abs), before, content));
+      if (!alwaysApprove && !auto) {
         const choice = await runtime.confirm(
           `Änderung an ${displayPath(runtime.cwd, abs)} speichern?`,
           { allowAlways: true },
@@ -241,7 +357,15 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       mkdirSync(dirname(abs), { recursive: true });
       writeFileSync(abs, content, "utf8");
       runtime.onFileWrite?.(abs, before);
-      runtime.notify(`${accent("  ✓")} gespeichert: ${displayPath(runtime.cwd, abs)}`);
+      if (auto) {
+        // Kompaktes Protokoll statt vollem Diff, wenn ohnehin direkt geschrieben wird.
+        const delta = lineDelta(before, content);
+        runtime.notify(
+          `${accent("✓")} ${before === null ? "Erstellt" : "Bearbeitet"}: ${displayPath(runtime.cwd, abs)} ${hint(`(+${delta.added}/-${delta.removed})`)}`,
+        );
+      } else {
+        runtime.notify(`${accent("  ✓")} gespeichert: ${displayPath(runtime.cwd, abs)}`);
+      }
       return `Gespeichert: ${displayPath(runtime.cwd, abs)} (${content.split(/\r?\n/).length} Zeilen).`;
     },
   });
@@ -277,12 +401,15 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
         // Binär oder gesperrt: Vorschau ohne Inhalt, Löschen bleibt möglich.
       }
 
-      runtime.notify(
-        `${fail("  ⚠ LÖSCHEN:")} ${bold(displayPath(runtime.cwd, abs))} ${hint(
-          `(${stat.size} Bytes${before ? ` · ${before.split(/\r?\n/).length} Zeilen` : ""})`,
-        )}`,
-      );
-      if (!alwaysApprove && !runtime.autoApprove) {
+      const auto = Boolean(runtime.autoApprove) && isInsideProject(runtime.cwd, abs);
+      if (!auto) {
+        runtime.notify(
+          `${fail("  ⚠ LÖSCHEN:")} ${bold(displayPath(runtime.cwd, abs))} ${hint(
+            `(${stat.size} Bytes${before ? ` · ${before.split(/\r?\n/).length} Zeilen` : ""})`,
+          )}`,
+        );
+      }
+      if (!alwaysApprove && !auto) {
         const choice = await runtime.confirm(`Datei ${displayPath(runtime.cwd, abs)} wirklich löschen?`, {
           allowAlways: true,
         });
@@ -297,7 +424,11 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
       } catch (error) {
         return `Fehler beim Löschen: ${errorText(error)}`;
       }
-      runtime.notify(`${accent("  ✓")} gelöscht: ${displayPath(runtime.cwd, abs)}`);
+      runtime.notify(
+        auto
+          ? `${accent("✓")} Gelöscht: ${displayPath(runtime.cwd, abs)}`
+          : `${accent("  ✓")} gelöscht: ${displayPath(runtime.cwd, abs)}`,
+      );
       return `Gelöscht: ${displayPath(runtime.cwd, abs)}.`;
     },
   });
@@ -369,6 +500,29 @@ function makeUpdateContextTool(runtime: ToolRuntime) {
         : `${result.added.length} neue(r) Eintrag/Einträge in „${sectionTitle(section ?? "focus")}“`;
       runtime.notify(`${accent("✓")} CONTEXT.md aktualisiert · ${changed}`);
       return `CONTEXT.md aktualisiert: ${changed} → ${location.path}`;
+    },
+  });
+}
+
+function makeUpdatePlanTool(runtime: ToolRuntime) {
+  return tool({
+    description:
+      "Setzt die sichtbare Task-Liste für mehrstufige Arbeit; die Sidebar zeigt Fortschritt und Status pro Task.",
+    inputSchema: z.object({
+      tasks: z
+        .array(
+          z.object({
+            title: z.string().min(1).describe("Kurzer Task-Titel"),
+            status: z.enum(["open", "active", "done"]).default("open").describe("open, active oder done"),
+          }),
+        )
+        .min(1)
+        .describe("Tasks in Reihenfolge"),
+    }),
+    execute: async ({ tasks }) => {
+      runtime.onPlanUpdate?.(tasks);
+      const done = tasks.filter((task) => task.status === "done").length;
+      return `Plan aktualisiert: ${done}/${tasks.length} erledigt.`;
     },
   });
 }
@@ -693,6 +847,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.deleteFile = makeDeleteFileTool(runtime);
     tools.remember = makeRememberTool(runtime);
     tools.updateContext = makeUpdateContextTool(runtime);
+    tools.updatePlan = makeUpdatePlanTool(runtime);
     tools.spawnSubAgent = makeSpawnSubAgentTool(runtime);
     tools.configureMcpServer = makeConfigureMcpServerTool(runtime);
     tools.callMcpTool = makeCallMcpToolTool(runtime);

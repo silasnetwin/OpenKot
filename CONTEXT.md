@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Tab-Wechsel-Fix (Maus/Tastatur) und neu aufgebautes Settings-Modal mit 4 Reitern inkl. Modellwahl (v0.22.0)
+- Kontext-Management optimiert: rollierende Kontext-Diät, gechunktes readFile, TASKS-Block, Auto-Accept im Projekt (v0.23.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -80,8 +80,17 @@
 - Alt+M schaltet Maus-Reporting (Klick-UI vs. native Text-Auswahl), persistiert als config.mouseMode
 - Settings-Modal neu: 4 Reiter [Allgemein | Modell & Provider | Theme & Look | Kontext & Memory], Reiter per Maus/←→/Tab/Ziffern, blickdichter #16161A-Hintergrund über dem ganzen Screen (Overlay-Background)
 - Modell-Reiter lädt installierte Ollama-Modelle und verbundene Cloud-Modelle, Enter aktiviert sofort; [M] Model-Hub, [C] /connect, [S] SOUL.md, [O] CONTEXT.md
+- contextCompactor.ts: rollierende Kontext-Diät vor jedem Step – ab 65 % (Default) werden ältere Tool-Ausgaben zu 1–2-Zeilen-Summaries ([Bereits gelesen: … Zeilen a–b -> Thema]), letzte N Turns/System/Task-Liste bleiben; danach nur bei Bedarf harte Verdichtung
+- Sidebar-KONTEXT jetzt als CTX-Zeile: CTX: 34% [▪▪▪▫▫▫▫▫] (contextBar mit ▪/▫), Token-Zeile bleibt
+- readFile umgebaut: startLine/endLine (offset/limit als Alias), große Dateien (> 200 Zeilen / 8 KB) liefern Struktur-Vorschau (Signaturen mit Zeilennummern) + Chunk (Default 150, max. 400) statt Gesamtinhalt
+- plan.ts + updatePlan-Tool: Task-Listen aus Tool oder Stream-Heuristik (nummerierte Schritte/Checkboxen), Sidebar-Block TASKS (n/m) mit [████░░] % und ✓/▸/•-Zeilen; fertige Pläne bleiben 8 s sichtbar
+- Auto-Accept für Datei-Ops gilt nur innerhalb des Projektordners; außerhalb und für runCommand bleibt die Sicherheitsabfrage
+- Kompaktes Chat-Log bei Auto-Accept: ✓ Erstellt/Bearbeitet: pfad (+X/-Y) statt vollem Diff (Diff kommt nur noch im Bestätigungs-Modus)
 
 ## Wichtige Architektur- & Design-Entscheidungen
+- Kontext-Diät greift vor der harten pruneMessages-Notbremse: erst zusammenfassen, dann (erst ab 90 %) ganze alte Tool-Calls/Turns verwerfen
+- Task-Liste aus updatePlan hat Vorrang vor Stream-Heuristik; Stream-Pläne rücken am Turn-Ende einen Task weiter, fertige Pläne werden nach 8 s bzw. beim nächsten Prompt eingeklappt
+- readFile-Struktur-Vorschau ist regexbasiert (TS/JS, Python, Go, Rust, C#/Java, Markdown) und cap-d gleichmäßig statt nur die ersten Einträge zu zeigen
 - configDir() zeigt jetzt auf ~/.openkot; alte Verzeichnisse werden einmalig gemerged (Move, sonst Copy, nie Overwrite)
 - Projekt-Memory-Schreibziel: existierende .openkot/MEMORY.md > Repo-MEMORY.md > projektisolierter Store; gelesen werden alle vorhandenen
 - project-only erzwingt Projekt-Scope auch beim remember-Tool und blendet ~/.openkot/MEMORY.md komplett aus (weder lesen noch schreiben)

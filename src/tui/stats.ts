@@ -403,11 +403,11 @@ export class SessionStats {
   }
 }
 
-/** Feiner Kontext-Balken: ▰▰▰▰▰▱▱▱▱▱ */
-export function contextBar(percent: number, cells = 14): string {
+/** Feiner Kontext-Balken: ▪▪▪▫▫▫▫▫ */
+export function contextBar(percent: number, cells = 8): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const filled = Math.round((clamped / 100) * cells);
-  return `${"▰".repeat(filled)}${"▱".repeat(Math.max(0, cells - filled))}`;
+  return `${"▪".repeat(filled)}${"▫".repeat(Math.max(0, cells - filled))}`;
 }
 
 /** Step-Fortschritt eines laufenden Turns: ▰▰▰▱▱▱▱▱ */
@@ -415,6 +415,13 @@ export function progressBar(done: number, total: number, cells = 10): string {
   if (total <= 0) return "▱".repeat(cells);
   const filled = Math.max(0, Math.min(cells, Math.round((done / total) * cells)));
   return `${"▰".repeat(filled)}${"▱".repeat(cells - filled)}`;
+}
+
+/** Task-Fortschritt für die Sidebar: ████░░░░░░ */
+export function taskBar(done: number, total: number, cells = 10): string {
+  if (total <= 0) return "░".repeat(cells);
+  const filled = Math.max(0, Math.min(cells, Math.round((done / total) * cells)));
+  return `${"█".repeat(filled)}${"░".repeat(cells - filled)}`;
 }
 
 const SPARK_LEVELS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];

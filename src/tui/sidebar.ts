@@ -13,6 +13,7 @@ import {
   formatTokens,
   progressBar,
   sparkline,
+  taskBar,
   type AgentStatus,
   type SessionStats,
 } from "./stats.js";
@@ -80,6 +81,12 @@ export interface SubAgentIndicator {
   startedAt: number;
 }
 
+/** Ein Task der aktiven mehrstufigen Task-Liste. */
+export interface TaskIndicator {
+  title: string;
+  status: "open" | "active" | "done";
+}
+
 export interface SidebarInfo {
   stats: SessionStats;
   title: string;
@@ -91,6 +98,8 @@ export interface SidebarInfo {
   baseBranch?: string | null;
   /** Aktive Sub-Agents (▸ SUB-AGENTS). */
   subAgents?: SubAgentIndicator[];
+  /** Erkannte Task-Liste (▸ TASKS). */
+  tasks?: TaskIndicator[];
 }
 
 /**
@@ -112,12 +121,12 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
     rule(width),
   ];
 
-  // ── Kontext
+  // ── Kontext: CTX: 34% [▪▪▪▫▫▫▫▫] – live aus den Step-Usages
   const percent = stats.contextPercent;
   const contextBlock: string[] = [
     sectionLabel(" ▸ KONTEXT"),
     padAnsi(
-      ` ${contextColor(percent)(contextBar(percent, Math.max(8, inner - 9)))} ${bold(brand.white(`${Math.round(percent)}%`))} ${chalk.gray("used")}`,
+      ` ${chalk.gray("CTX:")} ${bold(brand.white(`${Math.round(percent)}%`))} ${contextColor(percent)(`[${contextBar(percent, 8)}]`)}`,
       width,
     ),
     statRow(
@@ -177,6 +186,40 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
       ),
     );
     progressBlock.push(rule(width));
+  }
+
+  // ── TASKS: erkannte mehrstufige Task-Liste mit Fortschritt
+  const tasks = info.tasks ?? [];
+  const taskBlock: string[] = [];
+  if (tasks.length > 0) {
+    const done = tasks.filter((task) => task.status === "done").length;
+    const total = tasks.length;
+    const percent = Math.round((done / total) * 100);
+    taskBlock.push(
+      sectionLabel(
+        done === total ? ` ▸ TASKS ${chalk.green("✓")} ${done}/${total} erledigt` : ` ▸ TASKS (${done}/${total})`,
+      ),
+    );
+    taskBlock.push(
+      padAnsi(
+        ` ${brand.amber(`[${taskBar(done, total, Math.min(14, Math.max(6, inner - 10)))}]`)} ${bold(brand.white(`${percent}%`))}`,
+        width,
+      ),
+    );
+    const maxRows = compact ? 2 : 5;
+    for (const task of tasks.slice(0, maxRows)) {
+      const icon =
+        task.status === "done" ? chalk.green("✓") : task.status === "active" ? brand.amber("▸") : chalk.gray("•");
+      const label =
+        task.status === "done"
+          ? chalk.gray(task.title)
+          : task.status === "active"
+            ? bold(brand.white(task.title))
+            : brand.label(task.title);
+      taskBlock.push(padAnsi(` ${icon} ${truncateAnsi(label, Math.max(8, inner - 4))}`, width));
+    }
+    if (tasks.length > maxRows) taskBlock.push(` ${chalk.gray(`+${tasks.length - maxRows} weitere`)}`);
+    taskBlock.push(rule(width));
   }
 
   // ── Sub-Agents: laufende Worker (flexibel – darf DIENSTE nie verdrängen)
@@ -272,6 +315,7 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
   take(contextBlock);
   take(speedBlock);
   take(progressBlock);
+  take(taskBlock);
   const servicesReserve = Math.min(servicesBlock.length, remaining);
   // Änderungen bekommen mindestens zwei Zeilen, wenn danach noch Platz für
   // einen Sub-Agent-Eintrag bleibt – so verdrängt beides nie die Dienste.

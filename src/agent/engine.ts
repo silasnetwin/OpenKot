@@ -10,6 +10,7 @@ import {
   type UserContent,
 } from "ai";
 import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
+import { compactContext } from "./contextCompactor.js";
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import { repairJsonToolCall } from "./toolRepair.js";
@@ -151,12 +152,22 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     stopWhen: isStepCount(maxSteps),
     abortSignal,
     experimental_steering: steering,
-    // Ab Step 2 fliegt aus dem Request, was der Agent nicht mehr braucht:
-    // altes Reasoning, alte Tool-Ausgaben und notfalls ganze alte Turns.
-    prepareStep: ({ messages: stepMessages, stepNumber }) =>
-      stepNumber === 0
-        ? undefined
-        : { messages: pruneStepMessages(stepMessages, contextWindow ?? 0, compressThreshold) },
+    // Ab Step 2 läuft die rollierende Kontext-Diät: alte Tool-Ausgaben werden
+    // zusammengefasst, notfalls alte Turns verdichtet – letzte Turns, System-
+    // Prompt und aktive Task-Liste bleiben unberührt.
+    prepareStep: ({ messages: stepMessages, stepNumber }) => {
+      if (stepNumber === 0) return undefined;
+      const compacted = compactContext(stepMessages, {
+        contextWindow: contextWindow ?? 0,
+        threshold: compressThreshold,
+      });
+      // Erst wenn die Zusammenfassungen nicht reichen: harte Diät als Notbremse.
+      const next =
+        contextWindow && estimateMessageTokens(compacted.messages) >= contextWindow * 0.9
+          ? pruneStepMessages(compacted.messages, contextWindow, 0.9)
+          : compacted.messages;
+      return { messages: next };
+    },
     // JSON-Tool-Call-Fallback: kaputte Argumente oder halluzinierte Toolnamen retten.
     repairToolCall: async ({ toolCall, tools: available }) =>
       repairJsonToolCall({ toolCall, tools: available }) as typeof toolCall | null,

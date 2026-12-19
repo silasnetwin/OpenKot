@@ -177,8 +177,79 @@ try {
     const autoTools = createAgentTools("full", autoRuntime);
     await runWithTool(autoTools, "writeFile", { path: "auto.txt", content: "automatisch\n" });
     check(readFileSync(join(dir, "auto.txt"), "utf8") === "automatisch\n", "autoApprove schreibt ohne Bestätigung");
+    check(
+      notifications.some((entry) => entry.includes("Erstellt: auto.txt")),
+      "Auto-Accept protokolliert kompakt (✓ Erstellt: …)",
+    );
     await runWithTool(autoTools, "deleteFile", { path: "auto.txt" });
     check(!existsSync(join(dir, "auto.txt")), "autoApprove löscht ohne Bestätigung");
+  }
+
+  // 2b3) autoApprove gilt nur im Projektordner – außerhalb wird gefragt.
+  {
+    let asked = 0;
+    const outsideRuntime: ToolRuntime = {
+      ...runtime,
+      autoApprove: true,
+      confirm: async () => {
+        asked++;
+        return "yes";
+      },
+    };
+    const outsideTools = createAgentTools("full", outsideRuntime);
+    const outsidePath = join(dir, "..", `aussen-${process.pid}.txt`);
+    try {
+      await runWithTool(outsideTools, "writeFile", { path: outsidePath, content: "draußen\n" });
+      check(asked === 1, "Außerhalb des Projekts wird trotz Auto-Accept gefragt");
+      check(existsSync(outsidePath), "Nach Bestätigung wird auch außerhalb geschrieben");
+    } finally {
+      rmSync(outsidePath, { force: true });
+    }
+  }
+
+  // 2b4) updatePlan meldet die Task-Liste an die Sidebar.
+  {
+    const planUpdates: Array<Array<{ title: string; status?: string }>> = [];
+    const planRuntime: ToolRuntime = { ...runtime, onPlanUpdate: (tasks) => planUpdates.push(tasks) };
+    const planTools = createAgentTools("full", planRuntime);
+    await runWithTool(planTools, "updatePlan", {
+      tasks: [
+        { title: "Analyse", status: "done" },
+        { title: "Umsetzung", status: "active" },
+        { title: "Test", status: "open" },
+      ],
+    });
+    check(planUpdates.length === 1 && planUpdates[0].length === 3, "updatePlan reicht die Tasks weiter");
+  }
+
+  // 2b5) readFile: große Datei wird gechunkt mit Struktur-Vorschau geliefert.
+  {
+    const bigLines: string[] = [];
+    for (let i = 1; i <= 400; i++) {
+      if (i === 10) bigLines.push("export function wichtigeFunktion(): void {");
+      else if (i === 120) bigLines.push("export class WichtigeKlasse {");
+      else bigLines.push(`filler(${i});`);
+    }
+    writeFileSync("gross.ts", `${bigLines.join("\n")}\n`, "utf8");
+
+    const full = await runWithTool(tools, "readFile", { path: "gross.ts" });
+    check(full.prompt.includes("Struktur (Auszug)"), "Große Datei zeigt eine Struktur-Vorschau");
+    check(full.prompt.includes("wichtigeFunktion"), "Struktur zeigt Funktions-Signaturen");
+    check(full.prompt.includes("WichtigeKlasse"), "Struktur zeigt Klassen-Signaturen");
+    check(full.prompt.includes("Ausschnitt Zeilen 1–150"), "Ohne Bereich kommt der Standard-Chunk (150 Zeilen)");
+    check(!full.prompt.includes("zeile400"), "Große Datei wird nie komplett geladen");
+    check(/2\d\d weitere Zeilen/.test(full.prompt), "Rest wird als Hinweis angezeigt");
+
+    const targeted = await runWithTool(tools, "readFile", { path: "gross.ts", startLine: 118, endLine: 124 });
+    check(
+      targeted.prompt.includes("filler(121)") && targeted.prompt.includes("WichtigeKlasse"),
+      "Gezielter Bereich liefert die gewünschten Zeilen",
+    );
+    check(!targeted.prompt.includes("    1  filler(1);"), "Gezielter Bereich lädt nicht den Dateianfang");
+
+    const huge = await runWithTool(tools, "readFile", { path: "gross.ts", startLine: 1, endLine: 401 });
+    check(huge.prompt.includes("Ausschnitt Zeilen 1–400"), "Riesen-Bereich wird auf das Chunk-Limit (400) gekappt");
+    check(huge.prompt.includes("1 weitere Zeilen"), "Gekappter Bereich verweist auf den Rest");
   }
 
   // 2c) remember: global/projekt merken und wieder vergessen

@@ -145,9 +145,9 @@ function check(condition: boolean, label: string): void {
 
 // 3) Kontext-Balken & Sparkline.
 {
-  check(contextBar(0, 10) === "▱▱▱▱▱▱▱▱▱▱", "Balken 0%");
-  check(contextBar(50, 10) === "▰▰▰▰▰▱▱▱▱▱", "Balken 50%");
-  check(contextBar(150, 10) === "▰▰▰▰▰▰▰▰▰▰", "Balken clamped bei >100%");
+  check(contextBar(0, 10) === "▫▫▫▫▫▫▫▫▫▫", "Balken 0%");
+  check(contextBar(50, 10) === "▪▪▪▪▪▫▫▫▫▫", "Balken 50%");
+  check(contextBar(150, 10) === "▪▪▪▪▪▪▪▪▪▪", "Balken clamped bei >100%");
 
   check(stepBar(0, 10, 10) === "▱▱▱▱▱▱▱▱▱▱", "Step-Balken startet leer");
   check(stepBar(5, 10, 10) === "▰▰▰▰▰▱▱▱▱▱", "Step-Balken halb gefüllt");

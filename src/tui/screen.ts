@@ -13,6 +13,7 @@ import {
   SIDEBAR_MIN_COLUMNS,
   SIDEBAR_WIDTH,
   type SubAgentIndicator,
+  type TaskIndicator,
 } from "./sidebar.js";
 import { formatTokens, type AgentStatus, type SessionStats } from "./stats.js";
 import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT, type TabHit } from "./tabs.js";
@@ -192,6 +193,7 @@ export class Screen {
   private queueState: QueueBarState | null = null;
   /** Laufende Sub-Agents für die Sidebar. */
   private subAgents: SubAgentIndicator[] = [];
+  private taskState: TaskIndicator[] = [];
   /**
    * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
    * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
@@ -472,6 +474,11 @@ export class Screen {
   /** Laufende Sub-Agents für die Sidebar setzen. */
   setSubAgents(agents: SubAgentIndicator[]): void {
     this.subAgents = agents;
+  }
+
+  /** Erkannte Task-Liste für die Sidebar setzen (leer = Block ausblenden). */
+  setTasks(tasks: TaskIndicator[]): void {
+    this.taskState = tasks;
   }
 
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
@@ -1146,6 +1153,7 @@ export class Screen {
             branch: this.branch,
             baseBranch: this.changesBase,
             subAgents: this.subAgents,
+            tasks: this.taskState,
           },
           sidebarWidth,
           bodyHeight,

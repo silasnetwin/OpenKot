@@ -95,7 +95,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
         {
           id: "auto-approve",
           label: "Auto-Accept Dateien",
-          detail: values.autoApprove ? "ohne Rückfrage ausführen" : "immer fragen",
+          detail: values.autoApprove ? "im Projektordner ohne Rückfrage" : "immer fragen",
           value: values.autoApprove ? "AN" : "AUS",
           current: values.autoApprove,
           kind: "option",

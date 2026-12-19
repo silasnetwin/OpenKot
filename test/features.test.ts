@@ -43,6 +43,9 @@ import {
 } from "../src/agent/contextFile.js";
 import { syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession, capOldToolResults, pruneStepMessages, stripBinaryContent } from "../src/agent/engine.js";
+import { compactContext, latestPlanLines, topicOfFileContent } from "../src/agent/contextCompactor.js";
+import { advancePlan, createPlan, detectPlanInText, mergeDetectedPlan, planFromTool } from "../src/agent/plan.js";
+import { structureOutline } from "../src/agent/tools.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
 import { pickAnalysisFallback, supportsModality } from "../src/media/capabilities.js";
@@ -154,7 +157,7 @@ import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "..
 import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
 import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { Screen } from "../src/tui/screen.js";
-import { SessionStats } from "../src/tui/stats.js";
+import { SessionStats, taskBar } from "../src/tui/stats.js";
 import { renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
@@ -2009,6 +2012,148 @@ try {
     } finally {
       rmSync(memHome, { recursive: true, force: true });
     }
+  }
+
+  // ── Rollierende Kontext-Diät (contextCompactor) ───────────────────
+  {
+    const big = Array.from(
+      { length: 200 },
+      (_, i) => `${String(i + 1).padStart(5)}  const wert${i + 1} = "${"x".repeat(16)}";`,
+    ).join("\n");
+    const messages: ModelMessage[] = [
+      { role: "user", content: "turn 1" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "r1", toolName: "readFile", input: { path: "src/tui.ts", startLine: 1, endLine: 120 } }],
+      },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "r1", toolName: "readFile", output: { type: "text", value: big } }] },
+      { role: "user", content: "turn 2" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "r2", toolName: "readFile", input: { path: "src/app.ts", startLine: 1, endLine: 4 } }],
+      },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "r2", toolName: "readFile", output: { type: "text", value: "    1  import chalk from \"chalk\";" } }] },
+      { role: "user", content: "turn 3" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "r3", toolName: "runCommand", input: { command: "npm test" } }],
+      },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "r3", toolName: "runCommand", output: { type: "text", value: `Exit-Code: 0\n${"ok\n".repeat(400)}` } }] },
+    ];
+
+    const idle = compactContext(messages, { contextWindow: 1_000_000 });
+    check(!idle.triggered && idle.compacted === 0, "Unter der Schwelle bleibt der Kontext unangetastet");
+
+    const diet = compactContext(messages, { contextWindow: 1200, keepTurns: 1 });
+    check(diet.triggered && diet.compacted >= 1, "Über der Schwelle werden Tool-Ausgaben zusammengefasst");
+    check(diet.after < diet.before, "Kontext-Diät senkt die Token-Schätzung");
+    const json = JSON.stringify(diet.messages);
+    check(
+      json.includes("[Bereits gelesen: src/tui.ts Zeilen 1–120 ->"),
+      "Ältere Datei-Ausgabe wird zu einer 1–2-Zeilen-Zusammenfassung",
+    );
+    check(!json.includes("x".repeat(100)), "Der große Datei-Inhalt ist wirklich raus");
+    check(json.includes("turn 3"), "Der letzte Turn bleibt unberührt");
+    check(json.includes("npm test"), "Der neuere Tool-Call bleibt erhalten");
+
+    const planMessages: ModelMessage[] = [
+      { role: "user", content: "bau um" },
+      {
+        role: "assistant",
+        content: [
+          {
+            type: "tool-call",
+            toolCallId: "p1",
+            toolName: "updatePlan",
+            input: { tasks: [{ title: "Analyse", status: "done" }, { title: "Umbau", status: "active" }] },
+          },
+        ],
+      },
+      { role: "tool", content: [{ type: "tool-result", toolCallId: "p1", toolName: "updatePlan", output: { type: "text", value: "Plan aktualisiert" } }] },
+      { role: "user", content: "weiter" },
+      { role: "assistant", content: "ok" },
+    ];
+    const planLines = latestPlanLines(planMessages);
+    check(planLines?.lines.length === 2 && planLines.lines[0].includes("Analyse"), "Task-Liste wird aus updatePlan gelesen");
+    check(topicOfFileContent("    1  import { x } from \"./themes.js\";").startsWith("Imports"), "Thema einer Datei wird erkannt");
+  }
+
+  // ── Task-Erkennung & TASKS-Block ───────────────────────────────────
+  {
+    const detected = detectPlanInText("Plan:\n1. Datei lesen\n2. Umbauen\n3. Testen\n");
+    check(detected?.length === 3, "Nummerierte Schritte werden als Plan erkannt");
+    check(detectPlanInText("nur ein satz") === null, "Ohne Liste gibt es keinen Plan");
+    check(detectPlanInText("- [x] fertig\n- [ ] offen")?.length === 2, "Checkboxen werden erkannt");
+
+    const plan = createPlan([{ title: "A" }, { title: "B" }, { title: "C" }], "stream", 1);
+    check(plan.tasks[0].status === "active", "Erster Task ist aktiv");
+    const advanced = advancePlan(plan, 2);
+    check(
+      advanced.tasks[0].status === "done" && advanced.tasks[1].status === "active",
+      "advancePlan schaltet einen Task weiter",
+    );
+    const donePlan = advancePlan(advancePlan(advanced, 3), 4);
+    check(donePlan.finishedAt !== null, "Fertiger Plan hat finishedAt");
+    const merged = mergeDetectedPlan(plan, "1. A\n2. B\n3. C", 5);
+    check(merged?.tasks.length === 3, "Gleiche Liste aktualisiert den Plan");
+    const toolPlan = planFromTool([{ title: "X", status: "active" }], 6);
+    check(mergeDetectedPlan(toolPlan, "1. ganz\n2. anders", 7) === toolPlan, "updatePlan hat Vorrang vor Stream-Erkennung");
+
+    check(taskBar(0, 3, 10) === "░".repeat(10), "Task-Balken startet leer");
+    check(taskBar(1, 3, 10) === "███░░░░░░░", "Task-Balken zeigt den Anteil");
+    check(taskBar(3, 3, 10) === "█".repeat(10), "Task-Balken ist bei 100% voll");
+
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const sidebarText = renderSidebarPanel(
+      {
+        stats,
+        title: "Tasks",
+        services: [],
+        tasks: [
+          { title: "Analyse", status: "done" },
+          { title: "Umsetzung", status: "active" },
+          { title: "Test", status: "open" },
+        ],
+      },
+      SIDEBAR_WIDTH,
+    ).join("\n");
+    check(sidebarText.includes("TASKS (1/3)"), "Sidebar zeigt TASKS mit Zähler");
+    check(sidebarText.includes("33%"), "Sidebar zeigt den Fortschritt in Prozent");
+    check(
+      sidebarText.includes("✓ Analyse") && sidebarText.includes("▸ Umsetzung") && sidebarText.includes("• Test"),
+      "Task-Zeilen haben Status-Symbole",
+    );
+    const finishedText = renderSidebarPanel(
+      {
+        stats,
+        title: "Tasks",
+        services: [],
+        tasks: [
+          { title: "A", status: "done" },
+          { title: "B", status: "done" },
+        ],
+      },
+      SIDEBAR_WIDTH,
+    ).join("\n");
+    check(finishedText.includes("2/2 erledigt"), "Fertige Liste bleibt als ✓ n/n sichtbar");
+  }
+
+  // ── Struktur-Vorschau für große Dateien ────────────────────────────
+  {
+    const outline = structureOutline([
+      "import x from \"y\";",
+      "export async function runAgentTurn(options: TurnOptions) {",
+      "  if (x) {",
+      "  }",
+      "export class Foo {",
+      "  private bar(): void {",
+      "## Markdown-Titel",
+    ]);
+    check(outline.some((line) => line.includes("runAgentTurn")), "Struktur zeigt Funktions-Signaturen");
+    check(outline.some((line) => line.includes("class Foo")), "Struktur zeigt Klassen");
+    check(outline.some((line) => line.includes("Markdown-Titel")), "Struktur zeigt Markdown-Überschriften");
+    check(!outline.some((line) => line.includes("if (x)")), "Kontrollfluss zählt nicht als Struktur");
+    check(outline.every((line) => /^\s*\d+ │ /.test(line)), "Jede Struktur-Zeile hat eine Zeilennummer");
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────
