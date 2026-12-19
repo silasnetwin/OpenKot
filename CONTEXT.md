@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Voller Shell-Zugriff dauerhaft speicherbar ([A] im Prompt / Settings) und Datei-Öffnen ohne Ordner (v0.38.0)
+- 3-stufiges Zugriffs-System (permissionMode) mit klickbarem Pill und Popup an der Eingabebox (v0.39.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -138,6 +138,11 @@
 - Neue Config/Option autoApproveCommands (Default aus) in Ctrl+P → Automatik & Gedächtnis („Befehle direkt ausführen“) und als ToolRuntime-Getter
 - isCatastrophicCommand (format, rm -rf /, del /s /q C:\, rd /s /q C:\, PowerShell Remove-Item -Recurse -Force C:\, mkfs, dd auf Geräte, Fork-Bomb) fragt auch bei Vollzugriff immer nach (ohne „immer erlauben“)
 - System-Prompt + runCommand-Beschreibung: Beim Datei-Öffnen nur die Datei selbst öffnen (code <datei>/start "" <datei>), nie zusätzlich den Ordner – explorer.exe nur für Ordner oder auf ausdrücklichen Wunsch
+- permissionMode (ask/auto/full) ersetzt autoApprove + autoApproveCommands; Migration der alten Werte (autoApproveCommands=true → full, autoApprove=false → ask), Default auto
+- Zugriffs-Pill unter der Eingabebox (permissionView.ts) mit Popup (3 Optionen, Erklärungen, ✓), Alt+A und Mausklick; Pill in full in der Akzentfarbe
+- Ctrl+P → Automatik & Gedächtnis zeigt dieselben drei Zugriffsstufen (synchron über config.permissionMode)
+- [A] „voller Zugriff speichern“ in Bestätigungs-Dialogen setzt permissionMode dauerhaft auf full (onPermissionEscalate)
+- ask: Löschungen + Shell + externe Pfade fragen · auto: Projektdateien direkt, Shell/extern fragen · full: alles direkt (außer extrem destruktive Befehle)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

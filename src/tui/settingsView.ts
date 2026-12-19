@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
 import { THEMES, THEME_NAMES, type ThemeName } from "../ui/themes.js";
-import type { MemoryScopeMode, ToneMode } from "../agent/config.js";
+import type { MemoryScopeMode, PermissionMode, ToneMode } from "../agent/config.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 import type { Key } from "./term.js";
@@ -21,8 +21,8 @@ export interface SettingsModelOption {
 export interface SettingsValues {
   theme: ThemeName;
   tone: ToneMode;
-  autoApprove: boolean;
-  autoApproveCommands: boolean;
+  /** Zugriffsstufe: ask, auto oder full. */
+  permissionMode: PermissionMode;
   autoCompress: boolean;
   memoryScope: MemoryScopeMode;
   provider: string;
@@ -143,22 +143,19 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
       }));
     case "automation":
       return [
-        {
-          id: "auto-approve",
-          label: "Dateien direkt bearbeiten",
-          detail: values.autoApprove ? "ändert Dateien ohne Rückfrage" : "fragt vor jeder Änderung",
-          value: values.autoApprove ? "An" : "Aus",
-          current: values.autoApprove,
-          kind: "option",
-        },
-        {
-          id: "auto-approve-commands",
-          label: "Befehle direkt ausführen",
-          detail: values.autoApproveCommands ? "voller Shell-Zugriff ohne Rückfrage" : "fragt vor jedem Shell-Befehl",
-          value: values.autoApproveCommands ? "An" : "Aus",
-          current: values.autoApproveCommands,
-          kind: "option",
-        },
+        ...(
+          [
+            { id: "ask", label: "Genehmigung anfordern", detail: "fragt bei Löschungen, Shell und externen Pfaden" },
+            { id: "auto", label: "Für mich genehmigen", detail: "Projektdateien direkt · Shell fragt (Standard)" },
+            { id: "full", label: "Uneingeschränkter Zugriff", detail: "Datei- und Shell-Aktionen sofort (dauerhaft)" },
+          ] as const
+        ).map((option) => ({
+          id: `permission-${option.id}`,
+          label: option.label,
+          detail: option.detail,
+          current: values.permissionMode === option.id,
+          kind: "option" as const,
+        })),
         {
           id: "auto-compress",
           label: "Chat automatisch kürzen",
@@ -194,10 +191,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
 }
 
 export type SettingsPatch = Partial<
-  Pick<
-    SettingsValues,
-    "theme" | "tone" | "autoApprove" | "autoApproveCommands" | "autoCompress" | "memoryScope"
-  >
+  Pick<SettingsValues, "theme" | "tone" | "permissionMode" | "autoCompress" | "memoryScope">
 >;
 
 export type SettingsAction =
@@ -231,9 +225,8 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
       if (row.id.startsWith("memory-")) {
         return [{ type: "apply", patch: { memoryScope: row.id.slice(7) as MemoryScopeMode } }];
       }
-      if (row.id === "auto-approve") return [{ type: "apply", patch: { autoApprove: !values.autoApprove } }];
-      if (row.id === "auto-approve-commands") {
-        return [{ type: "apply", patch: { autoApproveCommands: !values.autoApproveCommands } }];
+      if (row.id.startsWith("permission-")) {
+        return [{ type: "apply", patch: { permissionMode: row.id.slice("permission-".length) as PermissionMode } }];
       }
       if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
       return [];

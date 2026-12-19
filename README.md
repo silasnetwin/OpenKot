@@ -50,7 +50,8 @@
 - **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.openkot/config.json`.
 - **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
-- **Echte lokale Tools** – `readFile`, `writeFile`, `deleteFile`, `searchCode`, `gitInfo`, `runCommand`, `updatePlan` – Datei-Änderungen laufen innerhalb des Projektordners direkt durch (`autoApprove`, per `Ctrl+P` abschaltbar) und werden kompakt geloggt (`✓ Bearbeitet: src/tui.ts (+14/-3)`); außerhalb des Projekts und für Shell-Befehle bleibt die Sicherheitsabfrage.
+- **Echte lokale Tools** – `readFile`, `writeFile`, `deleteFile`, `searchCode`, `gitInfo`, `runCommand`, `updatePlan` – Datei-Änderungen laufen innerhalb des Projektordners direkt durch und werden kompakt geloggt (`✓ Bearbeitet: src/tui.ts (+14/-3)`); außerhalb des Projekts und für Shell-Befehle entscheidet die Zugriffsstufe.
+- **3-stufiger Zugriffsmodus** – `ask` (Genehmigung anfordern), `auto` (Für mich genehmigen, Standard) und `full` (Uneingeschränkter Zugriff) als klickbarer Pill direkt unter der Eingabebox (`Alt+A` öffnet das Popup mit Erklärungen und ✓ am aktiven Modus) und synchron in `Ctrl+P` → Automatik & Gedächtnis. Der Modus liegt dauerhaft als `permissionMode` in `~/.openkot/config.json`; `[a]lle (voller Zugriff speichern)` in einem Bestätigungs-Dialog stellt ihn sofort auf `full`.
 - **Step-Fortschritt & TASKS** – während der Agent arbeitet, zeigt die Sidebar unter `▸ FORTSCHRITT` einen Balken `▰▰▱▱ 3/15` mit dem laufenden Tool. Mehrstufige Pläne (updatePlan-Tool oder automatisch aus nummerierten Schritten erkannt) erscheinen als `▸ TASKS (2/5)` mit `[████░░░░░░] 40%` und Status-Symbolen (✓ erledigt, ▸ aktiv, • offen); fertige Listen bleiben kurz als `✓ 5/5 erledigt` sichtbar. Schritte, deren Zieldatei im Turn bearbeitet wird, hakt openKot automatisch ab – und am Ende eines erfolgreichen Runs werden vergessene Rest-Schritte final auf `done` gesetzt (100 %).
 - **Kontext-Diät (rollierend)** – `src/agent/contextCompactor.ts` arbeitet während des Runs vor jedem Step: ab der konfigurierbaren Schwelle (Default 65 % des Kontextfensters) werden ältere Tool-Ausgaben (Datei-Inhalte, Terminal-Logs, Diffs) sofort zu kompakten 1–2-Zeilen-Zusammenfassungen wie `[Bereits gelesen: src/tui.ts Zeilen 1–120 -> Imports themes]`, notfalls werden alte Turns verdichtet. Die letzten Turns, der System-Prompt und die aktive Task-Liste bleiben unberührt. `/compact` löst das manuell aus, die Sidebar zeigt live `CTX: 34% [▪▪▪▫▫▫▫▫]`.
 - **Gezieltes Datei-Lesen** – `readFile` lädt große Dateien (> 200 Zeilen / 8 KB) nie mehr komplett: es gibt automatisch eine Struktur-Vorschau (Zeilenzahl, Funktions-/Klassen-Signaturen mit Zeilennummern) plus einen Chunk (Default 150, max. 400 Zeilen). Mit `startLine`/`endLine` (oder `offset`/`limit`) lädt das Modell nur die relevanten Stellen nach.
@@ -187,11 +188,11 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | Tool | Was es tut |
 | --- | --- |
 | `readFile` | Liest gezielte Zeilenbereiche (`startLine`/`endLine`). Große Dateien (> 200 Zeilen / 8 KB) liefern Struktur-Vorschau + Chunk statt des ganzen Inhalts. Unvollständige Pfade werden automatisch per `git ls-files` gefunden. |
-| `writeFile` | Erstellt/schreibt/editiert Dateien (fehlende Unterordner werden angelegt, `~`/absolute Pfade gehen): farbiger Unified-Diff, dann direkt geschrieben – im TUI ohne Rückfrage (`autoApprove`, default an). |
+| `writeFile` | Erstellt/schreibt/editiert Dateien (fehlende Unterordner werden angelegt, `~`/absolute Pfade gehen): im Projekt direkt geschrieben, außerhalb je nach Zugriffsstufe mit Diff-Bestätigung (`ask`/`auto` fragen, `full` nicht). |
 | `deleteFile` | Löscht Dateien nach farbiger Warn-Vorschau – im TUI ohne Rückfrage (journalisiert für `/undo`). |
 | `searchCode` | Text/Regex-Suche: `ripgrep` → `git grep` → Node-Fallback. Ignoriert `.git`, `node_modules`, `.tools`, `bin`, `obj`. |
 | `gitInfo` | Lesende Git-Befehle: `status`, `diff`, `diff-staged`, `log -n 10`. |
-| `runCommand` | Führt Shell-Befehle aus (Builds, Tests, Dateien öffnen …) – mit farbigem Befehl und Timeout. Bestätigung `[j]a` / `[a]lle (voller Zugriff speichern)` / `[n]ein`; nach `[a]` oder `autoApproveCommands` läuft es ohne Rückfrage, außer bei extrem destruktiven Befehlen (format, rm -rf /, del /s /q C:\ …). |
+| `runCommand` | Führt Shell-Befehle aus (Builds, Tests, Dateien öffnen …) – mit farbigem Befehl und Timeout. Bestätigung `[j]a` / `[a]lle (voller Zugriff speichern)` / `[n]ein`; bei `permissionMode: full` (oder nach `[a]`) läuft es ohne Rückfrage, außer bei extrem destruktiven Befehlen (format, rm -rf /, del /s /q C:\ …). |
 | `remember` | Merkt Fakten in `MEMORY.md` (global/projekt) oder vergisst sie wieder. |
 | `updateContext` | Pflegt `CONTEXT.md`: Sektion (`focus`, `done`, `decisions`, `next`, `files`) ergänzen/ersetzen oder kompletten Inhalt übernehmen. |
 | `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
@@ -216,8 +217,7 @@ Alle Einstellungen liegen in `~/.openkot/config.json` (vorhandene Inhalte aus `~
     "google": { "apiKey": "…" },
     "ollama": { "baseURL": "http://localhost:11434" }
   },
-  "autoApprove": true,
-  "autoApproveCommands": false,
+  "permissionMode": "auto",
   "tone": "pro",
   "theme": "amber",
   "autoCompress": true,
@@ -226,7 +226,7 @@ Alle Einstellungen liegen in `~/.openkot/config.json` (vorhandene Inhalte aus `~
 }
 ```
 
-`autoApprove` (default `true`) lässt Datei-Tools im Projektordner ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `autoApproveCommands` (default `false`) gibt der Shell vollen Zugriff ohne Rückfrage (auch über `[A]` im Bestätigungs-Prompt oder `Ctrl+P` → Automatik & Gedächtnis); extrem destruktive Befehle fragen trotzdem. `tone` steuert den Umgangston: `pro` (default, sachlich), `balanced` (freundlich) oder `wurst` (Hardcore-Wurst-Koter); live umschaltbar mit `/tone`. `theme` wählt das Farbschema, `autoCompress`/`compressThreshold` (default `0.65`) steuern die rollierende Kontext-Kompression, `memoryScope` die Memory-Isolation (`hybrid`, `project-only`, `global-only`) – alles auch im Settings-Modal (`Ctrl+P`).
+`permissionMode` (default `auto`) steuert den Zugriff: `ask` fragt bei Löschungen, Shell und externen Pfaden nach, `auto` bearbeitet Projektdateien direkt und fragt nur bei Shell/externen Pfaden, `full` führt alles sofort aus (auch über `[A]` im Bestätigungs-Prompt, `Alt+A` oder `Ctrl+P` → Automatik & Gedächtnis); extrem destruktive Befehle fragen trotzdem. `tone` steuert den Umgangston: `pro` (default, sachlich), `balanced` (freundlich) oder `wurst` (Hardcore-Wurst-Koter); live umschaltbar mit `/tone`. `theme` wählt das Farbschema, `autoCompress`/`compressThreshold` (default `0.65`) steuern die rollierende Kontext-Kompression, `memoryScope` die Memory-Isolation (`hybrid`, `project-only`, `global-only`) – alles auch im Settings-Modal (`Ctrl+P`).
 
 Ollama läuft über den nativen `/api/chat`-Provider (Kontextfenster, Thinking und `keep_alive` pro Request steuerbar) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 

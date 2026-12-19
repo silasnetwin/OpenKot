@@ -5,6 +5,8 @@ import type { FileChange } from "../lib/git.js";
 import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
 import { activeTheme } from "../ui/themes.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
+import type { PermissionMode } from "../agent/config.js";
+import { renderPermissionPill } from "./permissionView.js";
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
 import {
@@ -196,6 +198,10 @@ export class Screen {
   /** Laufende Sub-Agents für die Sidebar. */
   private subAgents: SubAgentIndicator[] = [];
   private taskState: TaskIndicator[] = [];
+  /** Zugriffsstufe für den klickbaren Pill an der Eingabebox. */
+  private permissionMode: PermissionMode = "auto";
+  /** Klickbereich des Zugriffs-Pills (absolute Frame-Zeile/Spalten). */
+  private permissionHit: { row: number; start: number; end: number } | null = null;
   /**
    * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
    * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
@@ -483,6 +489,23 @@ export class Screen {
     this.taskState = tasks;
   }
 
+  /** Zugriffsstufe für den Pill an der Eingabebox setzen. */
+  setPermissionMode(mode: PermissionMode): void {
+    this.permissionMode = mode;
+  }
+
+  /** Klick auf den Zugriffs-Pill? (x/y 0-basiert) */
+  permissionAt(x: number, y: number): boolean {
+    const hit = this.permissionHit;
+    return !!hit && y === hit.row && x >= hit.start && x < hit.end;
+  }
+
+  /** Position des Zugriffs-Pills – Anker für das Popup. */
+  permissionAnchor(): { x: number; y: number } | null {
+    const hit = this.permissionHit;
+    return hit ? { x: hit.start, y: hit.row } : null;
+  }
+
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
   setGhost(text: string | null): void {
     this.ghostText = text;
@@ -643,6 +666,8 @@ export class Screen {
     inputHeight: number;
     hintHeight: number;
     cursor: { row: number; col: number } | null;
+    /** Klickbereich des Zugriffs-Pills, relativ zu rows. */
+    permission: { row: number; start: number; end: number } | null;
   } {
     const textWidth = leftWidth - 3;
 
@@ -651,11 +676,19 @@ export class Screen {
       content: string[],
       cursor: { row: number; col: number } | null = null,
       hintRows: string[] = [],
-    ): { rows: string[]; inputHeight: number; hintHeight: number; cursor: { row: number; col: number } | null } => ({
+      permission: { row: number; start: number; end: number } | null = null,
+    ): {
+      rows: string[];
+      inputHeight: number;
+      hintHeight: number;
+      cursor: { row: number; col: number } | null;
+      permission: { row: number; start: number; end: number } | null;
+    } => ({
       rows: [this.cardBlank(leftWidth), ...content, this.cardBlank(leftWidth), ...hintRows],
       inputHeight: content.length + 2,
       hintHeight: hintRows.length,
       cursor: cursor ? { row: cursor.row + 1, col: cursor.col } : null,
+      permission,
     });
 
     if (this.confirmState) {
@@ -663,7 +696,7 @@ export class Screen {
         ? "[j]a  [n]ein  [a]lle (voller Zugriff speichern)"
         : "[j]a  [n]ein";
       const question = `${brand.amber("?")} ${this.confirmState.message}  ${chalk.gray(choices)}`;
-      return card([this.cardLine(question, leftWidth)]);
+      return card([this.cardLine(question, leftWidth)], null, [], null);
     }
 
     const visual = this.inputVisualLines(textWidth);
@@ -704,8 +737,15 @@ export class Screen {
       ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter steer  ·  Esc/Ctrl+C bricht ab")}`
       : null;
     const hintText = this.inputHint ?? busyHint;
-    const hintRows = hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [];
-    return card(rows, cursorPosition, hintRows);
+    // Zugriffs-Pill direkt unter der Eingabebox (klickbar, Alt+A).
+    const permissionText = renderPermissionPill(this.permissionMode);
+    const permissionLine = padAnsi(` ${permissionText} ${chalk.gray("· Alt+A")}`, leftWidth);
+    const hintRows = [permissionLine, ...(hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [])];
+    return card(rows, cursorPosition, hintRows, {
+      row: rows.length + 2,
+      start: 1,
+      end: 1 + visibleWidth(permissionText),
+    });
   }
 
   /**
@@ -957,6 +997,7 @@ export class Screen {
     this.logHits = [];
     this.contextHits = [];
     this.changesHit = null;
+    this.permissionHit = null;
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -1034,6 +1075,14 @@ export class Screen {
       if (row < height) frame[row] = `${" ".repeat(cardOffset)}${line}`;
       row++;
     }
+    // Zugriffs-Pill auch im Startscreen klickbar halten.
+    this.permissionHit = input.permission
+      ? {
+          row: inputTop + input.permission.row,
+          start: cardOffset + input.permission.start,
+          end: cardOffset + input.permission.end,
+        }
+      : null;
     row += EMPTY_GAP;
 
     if (row < height) {
@@ -1131,7 +1180,12 @@ export class Screen {
     });
     // Warteschlange direkt über der Eingabe-Card.
     left.push(...queueLines);
+    const inputTop = left.length;
     left.push(...input.rows);
+    // Zugriffs-Pill als Klickregion merken (absolute Frame-Zeile).
+    this.permissionHit = input.permission
+      ? { row: tabHeight + inputTop + input.permission.row, start: input.permission.start, end: input.permission.end }
+      : null;
     left.push(
       renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth),
     );

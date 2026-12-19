@@ -57,10 +57,12 @@ export interface CkConfig {
   think?: boolean;
   /** Kontextfenster für Ollama im Haupt-Chat (Default 32768; Sub-Agents immer 8192). */
   ollamaNumCtx?: number;
-  /** Datei-Tools ohne Rückfrage ausführen (Default true; false = wieder nachfragen). */
-  autoApprove?: boolean;
-  /** Shell-Befehle ohne Rückfrage ausführen („voller Zugriff“, Default aus). */
-  autoApproveCommands?: boolean;
+  /**
+   * Zugriffsstufe (dauerhaft gespeichert):
+   * ask = immer nachfragen · auto = Projektdateien direkt (Default) ·
+   * full = uneingeschränkter Zugriff inkl. Shell.
+   */
+  permissionMode?: PermissionMode;
   /** Umgangston: "pro" (Default), "balanced" oder "wurst" (Hardcore-Wurst-Koter). */
   tone?: ToneMode;
   /** Farb-Theme der TUI (Default "amber"). */
@@ -79,20 +81,19 @@ export type ToneMode = (typeof TONE_MODES)[number];
 export const MEMORY_SCOPE_MODES = ["hybrid", "project-only", "global-only"] as const;
 export type MemoryScopeMode = (typeof MEMORY_SCOPE_MODES)[number];
 
+export const PERMISSION_MODES = ["ask", "auto", "full"] as const;
+export type PermissionMode = (typeof PERMISSION_MODES)[number];
+
+/** Aktive Zugriffsstufe – Default "auto" (Projektdateien direkt, Shell fragt). */
+export function permissionMode(config: CkConfig): PermissionMode {
+  const mode = config.permissionMode;
+  return mode === "ask" || mode === "full" ? mode : "auto";
+}
+
 /** Tonfall aus der Config – Default ist bewusst der seriöse Modus. */
 export function toneMode(config: CkConfig): ToneMode {
   const tone = config.tone;
   return tone === "wurst" || tone === "balanced" ? tone : "pro";
-}
-
-/** Datei-Tools ohne Rückfrage? Default an – der User will, dass der Agent einfach macht. */
-export function autoApproveEnabled(config: CkConfig): boolean {
-  return config.autoApprove !== false;
-}
-
-/** Shell-Befehle ohne Rückfrage? Default aus – bewusst nur auf Wunsch. */
-export function autoApproveCommandsEnabled(config: CkConfig): boolean {
-  return config.autoApproveCommands === true;
 }
 
 /** Auto-Komprimierung des Verlaufs? Default an. */
@@ -389,6 +390,24 @@ function isProvider(value: string | undefined): value is ProviderName {
   return value !== undefined && (PROVIDERS as readonly string[]).includes(value);
 }
 
+/**
+ * Zugriffsstufe aus der config.json – migriert die alten Einzel-Schalter:
+ * autoApproveCommands=true → full, autoApprove=false → ask, sonst auto.
+ */
+function normalizePermissionMode(raw: {
+  permissionMode?: unknown;
+  autoApprove?: unknown;
+  autoApproveCommands?: unknown;
+}): PermissionMode | undefined {
+  if (raw.permissionMode === "ask" || raw.permissionMode === "auto" || raw.permissionMode === "full") {
+    return raw.permissionMode;
+  }
+  if (raw.autoApproveCommands === true) return "full";
+  if (raw.autoApprove === false) return "ask";
+  if (raw.autoApprove === true) return "auto";
+  return undefined;
+}
+
 /** Roh-Wert aus der config.json → MemoryScopeMode (inkl. Alt-Werten). */
 function normalizeMemoryScope(value: unknown): MemoryScopeMode | undefined {
   if (value === "hybrid" || value === "project-only" || value === "global-only") return value;
@@ -409,8 +428,7 @@ function readStoredConfig(): CkConfig | null {
       media: parsed.media && typeof parsed.media === "object" ? parsed.media : undefined,
       think: parsed.think === true,
       ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
-      autoApprove: typeof parsed.autoApprove === "boolean" ? parsed.autoApprove : undefined,
-      autoApproveCommands: parsed.autoApproveCommands === true ? true : undefined,
+      permissionMode: normalizePermissionMode(parsed as { permissionMode?: unknown; autoApprove?: unknown; autoApproveCommands?: unknown }),
       tone:
         parsed.tone === "wurst" || parsed.tone === "balanced" || parsed.tone === "pro"
           ? parsed.tone
@@ -490,8 +508,7 @@ export function loadConfig(): CkConfig {
     media: stored?.media,
     think: stored?.think,
     ollamaNumCtx: stored?.ollamaNumCtx,
-    autoApprove: stored?.autoApprove,
-    autoApproveCommands: stored?.autoApproveCommands,
+    permissionMode: stored?.permissionMode,
     tone: stored?.tone,
     theme: stored?.theme,
     autoCompress: stored?.autoCompress,

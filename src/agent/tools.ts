@@ -18,15 +18,12 @@ export interface ToolRuntime {
   /** Home-Verzeichnis für MEMORY.md (Tests setzen hier ein Temp-Verzeichnis). */
   home?: string;
   /**
-   * true = Datei-Tools (writeFile/deleteFile) laufen ohne Rückfrage durch.
-   * In der TUI standardmäßig an (config.autoApprove, Default true); die
-   * klassischen CLI-Kommandos lassen es aus und fragen weiter nach.
+   * Zugriffsstufe der Session: ask (immer fragen), auto (Projektdateien direkt,
+   * Default) oder full (alles ohne Rückfrage). Fehlt sie, fragen die Tools nach.
    */
-  autoApprove?: boolean;
-  /** true = Shell-Befehle laufen ohne Rückfrage (voller Zugriff, dauerhaft erlaubt). */
-  autoApproveCommands?: boolean;
-  /** Nach „Immer erlauben“ im Befehls-Prompt: dauerhaft in der Config speichern. */
-  onCommandAutoApprove?(): void;
+  permissionMode?: "ask" | "auto" | "full";
+  /** Nach „Immer erlauben“ in einem Prompt: dauerhaft auf Vollzugriff stellen. */
+  onPermissionEscalate?(): void;
   /** Memory-Modus der Session – project-only/global-only erzwingen den Scope. */
   memoryScopeMode?: "hybrid" | "project-only" | "global-only";
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
@@ -346,8 +343,9 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       const before = exists ? readFileSync(abs, "utf8") : null;
       if (before === content) return `Keine Änderung: ${path} hat bereits diesen Inhalt.`;
 
-      // Auto-Accept nur innerhalb des Projektordners; außerhalb wird gefragt.
-      const auto = Boolean(runtime.autoApprove) && isInsideProject(runtime.cwd, abs);
+      // Vollzugriff = nie fragen; ask/auto fragen nur außerhalb des Projektordners.
+      const mode = runtime.permissionMode ?? "auto";
+      const auto = mode === "full" || isInsideProject(runtime.cwd, abs);
       if (!auto) runtime.notify(renderDiff(displayPath(runtime.cwd, abs), before, content));
       if (!alwaysApprove && !auto) {
         const choice = await runtime.confirm(
@@ -355,7 +353,10 @@ function makeWriteFileTool(runtime: ToolRuntime) {
           { allowAlways: true },
         );
         if (choice === "no") return "Abgelehnt: Der Nutzer hat das Speichern nicht bestätigt.";
-        if (choice === "always") alwaysApprove = true;
+        if (choice === "always") {
+          alwaysApprove = true;
+          runtime.onPermissionEscalate?.();
+        }
       }
 
       mkdirSync(dirname(abs), { recursive: true });
@@ -405,7 +406,9 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
         // Binär oder gesperrt: Vorschau ohne Inhalt, Löschen bleibt möglich.
       }
 
-      const auto = Boolean(runtime.autoApprove) && isInsideProject(runtime.cwd, abs);
+      // Löschen: full nie, auto nur im Projekt, ask immer fragen.
+      const mode = runtime.permissionMode ?? "auto";
+      const auto = mode === "full" || (mode === "auto" && isInsideProject(runtime.cwd, abs));
       if (!auto) {
         runtime.notify(
           `${fail("  ⚠ LÖSCHEN:")} ${bold(displayPath(runtime.cwd, abs))} ${hint(
@@ -418,7 +421,10 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
           allowAlways: true,
         });
         if (choice === "no") return "Abgelehnt: Die Datei wurde nicht gelöscht.";
-        if (choice === "always") alwaysApprove = true;
+        if (choice === "always") {
+          alwaysApprove = true;
+          runtime.onPermissionEscalate?.();
+        }
       }
 
       try {
@@ -818,7 +824,8 @@ function makeRunCommandTool(runtime: ToolRuntime) {
       runtime.notify(`${accent("$")} ${bold(command)}${subdir ? hint(`  (in ${subdir})`) : ""}`);
       // Extrem destruktive Befehle fragen immer – auch bei vollem Zugriff.
       const catastrophic = isCatastrophicCommand(command);
-      if (catastrophic || (!runtime.autoApproveCommands && !alwaysAllow)) {
+      const mode = runtime.permissionMode ?? "auto";
+      if (catastrophic || (mode !== "full" && !alwaysAllow)) {
         const choice = await runtime.confirm(
           catastrophic ? "Extrem destruktiver Befehl – wirklich ausführen?" : "Diesen Befehl ausführen?",
           { allowAlways: !catastrophic },
@@ -826,8 +833,8 @@ function makeRunCommandTool(runtime: ToolRuntime) {
         if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";
         if (choice === "always") {
           alwaysAllow = true;
-          // Dauerhaft in ~/.openkot/config.json speichern (voller Shell-Zugriff).
-          runtime.onCommandAutoApprove?.();
+          // [A] Immer erlauben = dauerhaft Vollzugriff in config.json.
+          runtime.onPermissionEscalate?.();
         }
       }
 

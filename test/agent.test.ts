@@ -122,50 +122,58 @@ try {
     check(prompt.includes("tief versteckt"), "readFile findet unvollständigen Pfad über git ls-files");
   }
 
-  // 2) writeFile: Ja / Nein / Alle in dieser Session
+  // 2) writeFile außerhalb des Projekts: Ja / Nein / Alle in dieser Session
   {
-    choice = "yes";
-    const before = confirmCalls;
-    await runWithTool(tools, "writeFile", { path: "neu.txt", content: "hallo\nwelt\n" });
-    check(readFileSync(join(dir, "neu.txt"), "utf8") === "hallo\nwelt\n", "writeFile speichert nach Ja");
-    check(confirmCalls === before + 1, "writeFile fragt nach Bestätigung");
-    check(writes.length === 1 && writes[0].before === null, "onFileWrite meldet neue Datei");
-    check(notifications.some((n) => n.includes("+welt")), "Diff-Vorschau wird angezeigt");
+    const outside = join(dir, "..", `confirm-${process.pid}`);
+    const outsideFile = join(outside, "neu.txt");
+    mkdirSync(outside, { recursive: true });
+    try {
+      choice = "yes";
+      const before = confirmCalls;
+      await runWithTool(tools, "writeFile", { path: outsideFile, content: "hallo\nwelt\n" });
+      check(readFileSync(outsideFile, "utf8") === "hallo\nwelt\n", "writeFile speichert nach Ja");
+      check(confirmCalls === before + 1, "Außerhalb des Projekts fragt writeFile nach");
+      check(writes.length === 1 && writes[0].before === null, "onFileWrite meldet neue Datei");
+      check(notifications.some((n) => n.includes("+welt")), "Diff-Vorschau wird angezeigt");
 
-    choice = "no";
-    writeFileSync("neu.txt", "alt", "utf8");
-    await runWithTool(tools, "writeFile", { path: "neu.txt", content: "neu" });
-    check(readFileSync(join(dir, "neu.txt"), "utf8") === "alt", "writeFile respektiert Nein");
+      choice = "no";
+      writeFileSync(outsideFile, "alt", "utf8");
+      await runWithTool(tools, "writeFile", { path: outsideFile, content: "neu" });
+      check(readFileSync(outsideFile, "utf8") === "alt", "writeFile respektiert Nein");
 
-    choice = "always";
-    await runWithTool(tools, "writeFile", { path: "immer.txt", content: "eins\n" });
-    check(readFileSync(join(dir, "immer.txt"), "utf8") === "eins\n", "writeFile speichert nach 'Alle'");
+      choice = "always";
+      await runWithTool(tools, "writeFile", { path: join(outside, "immer.txt"), content: "eins\n" });
+      check(existsSync(join(outside, "immer.txt")), "writeFile speichert nach 'Alle'");
 
-    choice = "no";
-    const beforeAlways = confirmCalls;
-    await runWithTool(tools, "writeFile", { path: "immer2.txt", content: "zwei\n" });
-    check(readFileSync(join(dir, "immer2.txt"), "utf8") === "zwei\n", "Session-Erlaubnis gilt weiter");
-    check(confirmCalls === beforeAlways, "keine erneute Nachfrage nach Session-Erlaubnis");
+      choice = "no";
+      const beforeAlways = confirmCalls;
+      await runWithTool(tools, "writeFile", { path: join(outside, "immer2.txt"), content: "zwei\n" });
+      check(existsSync(join(outside, "immer2.txt")), "Session-Erlaubnis gilt weiter");
+      check(confirmCalls === beforeAlways, "keine erneute Nachfrage nach Session-Erlaubnis");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   }
 
-  // 2b) writeFile legt Unterordner an; deleteFile löscht nach Bestätigung
+  // 2b) writeFile legt Unterordner an; deleteFile fragt im ask-Modus nach
   {
+    const askTools = createAgentTools("full", { ...runtime, permissionMode: "ask" });
     choice = "yes";
-    await runWithTool(tools, "writeFile", { path: "tief/neu/ordner/datei.txt", content: "x\n" });
+    await runWithTool(askTools, "writeFile", { path: "tief/neu/ordner/datei.txt", content: "x\n" });
     check(
       readFileSync(join(dir, "tief", "neu", "ordner", "datei.txt"), "utf8") === "x\n",
       "writeFile legt fehlende Unterordner automatisch an",
     );
 
     const beforeDelete = confirmCalls;
-    await runWithTool(tools, "deleteFile", { path: "tief/neu/ordner/datei.txt" });
+    await runWithTool(askTools, "deleteFile", { path: "tief/neu/ordner/datei.txt" });
     check(!existsSync(join(dir, "tief", "neu", "ordner", "datei.txt")), "deleteFile löscht die Datei nach Ja");
-    check(confirmCalls === beforeDelete + 1, "deleteFile fragt nach Bestätigung");
+    check(confirmCalls === beforeDelete + 1, "Im ask-Modus fragt deleteFile nach");
     check(notifications.some((n) => n.includes("LÖSCHEN")), "deleteFile zeigt eine Warn-Vorschau");
 
     writeFileSync("behalten.txt", "bleibt", "utf8");
     choice = "no";
-    await runWithTool(tools, "deleteFile", { path: "behalten.txt" });
+    await runWithTool(askTools, "deleteFile", { path: "behalten.txt" });
     check(existsSync("behalten.txt"), "deleteFile respektiert Nein");
     choice = "yes";
   }
@@ -174,9 +182,9 @@ try {
   {
     const autoRuntime: ToolRuntime = {
       ...runtime,
-      autoApprove: true,
+      permissionMode: "auto",
       confirm: async () => {
-        throw new Error("autoApprove darf nicht nachfragen");
+        throw new Error("Auto-Modus darf im Projekt nicht nachfragen");
       },
     };
     const autoTools = createAgentTools("full", autoRuntime);
@@ -195,7 +203,7 @@ try {
     let asked = 0;
     const outsideRuntime: ToolRuntime = {
       ...runtime,
-      autoApprove: true,
+      permissionMode: "auto",
       confirm: async () => {
         asked++;
         return "yes";
@@ -312,7 +320,7 @@ try {
         confirms++;
         return options?.allowAlways ? "always" : "yes";
       },
-      onCommandAutoApprove: () => {
+      onPermissionEscalate: () => {
         persisted++;
       },
     };
@@ -331,7 +339,7 @@ try {
     let guardConfirms = 0;
     const guardedRuntime: ToolRuntime = {
       ...runtime,
-      autoApproveCommands: true,
+      permissionMode: "full",
       confirm: async () => {
         guardConfirms++;
         return "no";
@@ -344,7 +352,7 @@ try {
       "Destruktiver Befehl fragt trotz Vollzugriff nach",
     );
     await runWithTool(guardedTools, "runCommand", { command: "node --version" });
-    check(guardConfirms === 1, "Harmlose Befehle laufen bei autoApproveCommands ohne Rückfrage");
+    check(guardConfirms === 1, "Harmlose Befehle laufen im Vollzugriff ohne Rückfrage");
   }
 
   // 5) gitInfo

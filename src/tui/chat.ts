@@ -29,8 +29,7 @@ import {
   bestOpenCodeFreeModel,
   thinkEnabled,
   toneMode,
-  autoApproveEnabled,
-  autoApproveCommandsEnabled,
+  permissionMode,
   autoCompressEnabled,
   compressThreshold,
   ensureProjectStore,
@@ -38,6 +37,7 @@ import {
   memoryScopeText,
   PROVIDERS,
   type CkConfig,
+  type PermissionMode,
   type ProviderName,
   type ToneMode,
 } from "../agent/config.js";
@@ -53,6 +53,15 @@ import {
   type SettingsState,
   type SettingsValues,
 } from "./settingsView.js";
+import {
+  createPermissionMenu,
+  PERMISSION_OPTIONS,
+  permissionMenuHitTest,
+  permissionMenuLineCount,
+  permissionMenuWidth,
+  renderPermissionMenu,
+  type PermissionMenuState,
+} from "./permissionView.js";
 import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import {
   addMemory,
@@ -456,6 +465,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let newTabPrompt: { value: string; index: number; error: string | null; initProfile: boolean } | null = null;
   /** Offenes /init-Menü: Profil oder AGENTS.md im Projekt anlegen. */
   let initPrompt: { index: number; status: string | null } | null = null;
+  /** Offenes Zugriffs-Popup (Klick auf den Pill oder Alt+A). */
+  let permissionMenu: PermissionMenuState | null = null;
   /** Kurzes In-App-Feld für einen echten OpenCode-Zen-Key (nur wenn nötig). */
   let keyPrompt: { model: string; value: string } | null = null;
   let lastActivationError: string | null = null;
@@ -575,6 +586,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       hub ||
       palette ||
       settingsView ||
+      permissionMenu ||
       messagePicker ||
       sessionPicker ||
       newTabPrompt !== null ||
@@ -693,23 +705,18 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
       cwd: folder,
-      // Getter statt fester Wert: /config-Änderungen greifen sofort, auch in alten Tabs.
-      get autoApprove() {
-        return autoApproveEnabled(config);
+      // Getter statt fester Wert: Settings-Änderungen greifen sofort, auch in alten Tabs.
+      get permissionMode() {
+        return permissionMode(config);
       },
       get memoryScopeMode() {
         return memoryScopeMode(config);
       },
-      get autoApproveCommands() {
-        return autoApproveCommandsEnabled(config);
-      },
-      // [A] „Immer erlauben“ im Befehls-Prompt: voller Zugriff bleibt gespeichert.
-      onCommandAutoApprove: () => {
-        config = { ...config, autoApproveCommands: true };
+      // [A] „Immer erlauben“ in einem Prompt: dauerhaft auf Vollzugriff.
+      onPermissionEscalate: () => {
+        config = { ...config, permissionMode: "full" };
         saveConfig(config);
-        tab.recorder.line(
-          kot("Voller Shell-Zugriff gespeichert – Befehle laufen ab jetzt ohne Rückfrage."),
-        );
+        tab.recorder.line(kot("Vollzugriff gespeichert – keine Rückfragen mehr."));
       },
       confirm: (message, options) => askConfirm(tab, message, options),
       notify: (message) => {
@@ -1074,6 +1081,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       folder: cwd,
       sidebar: true,
     });
+    screen.setPermissionMode(permissionMode(config));
     screen.setServices([...services, ...contextServiceEntries()]);
     screen.setChanges(repoChanges, changesBase);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
@@ -1175,8 +1183,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const settingsValues = (): SettingsValues => ({
     theme: isThemeName(config.theme ?? "") ? (config.theme as ThemeName) : activeThemeName(),
     tone: toneMode(config),
-    autoApprove: autoApproveEnabled(config),
-    autoApproveCommands: autoApproveCommandsEnabled(config),
+    permissionMode: permissionMode(config),
     autoCompress: autoCompressEnabled(config),
     memoryScope: memoryScopeMode(config),
     provider: config.provider,
@@ -1195,9 +1202,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       config = { ...config, theme: patch.theme };
     }
     if (patch.tone) config = { ...config, tone: patch.tone };
-    if (patch.autoApprove !== undefined) config = { ...config, autoApprove: patch.autoApprove };
-    if (patch.autoApproveCommands !== undefined) {
-      config = { ...config, autoApproveCommands: patch.autoApproveCommands };
+    if (patch.permissionMode) {
+      config = { ...config, permissionMode: patch.permissionMode };
+      // Zugriffs-Pill an der Eingabebox im gleichen Moment aktualisieren.
+      screen.setPermissionMode(patch.permissionMode);
     }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
@@ -1262,6 +1270,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   tabs = [firstTab];
   installTab(firstTab);
   screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
+  screen.setPermissionMode(permissionMode(config));
   syncTabBar();
   syncContextNotice();
   refreshChanges();
@@ -4503,6 +4512,71 @@ Bei Konflikten gilt diese Datei.
     void runSettingsActions(result.actions);
   };
 
+  // ── Zugriffs-Pill & Popup (Alt+A / Klick auf den Pill) ─────────────
+  const refreshPermissionOverlay = (): void => {
+    if (!permissionMenu) return;
+    screen.setOverlay(
+      (width) => renderPermissionMenu(permissionMenu!, permissionMode(config), width),
+      { x: permissionMenu.x, y: permissionMenu.y },
+    );
+    screen.renderNow();
+  };
+
+  const openPermissionMenu = (): void => {
+    const size = term.size();
+    const anchor = screen.permissionAnchor() ?? { x: 2, y: size.rows - 4 };
+    const boxWidth = permissionMenuWidth(size.columns);
+    const lines = permissionMenuLineCount();
+    const x = Math.max(0, Math.min(anchor.x, size.columns - boxWidth));
+    // Popup sitzt direkt über dem Pill, geklemmt auf den Screen.
+    const y = Math.max(0, Math.min(anchor.y - lines, size.rows - lines));
+    permissionMenu = createPermissionMenu(permissionMode(config), x, y);
+    refreshPermissionOverlay();
+  };
+
+  const closePermissionMenu = (): void => {
+    permissionMenu = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const choosePermission = (mode: PermissionMode): void => {
+    applySettings({ permissionMode: mode });
+    closePermissionMenu();
+  };
+
+  const handlePermissionMenuKey = (key: Key): void => {
+    if (!permissionMenu) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closePermissionMenu();
+        return;
+      case "up":
+        permissionMenu.index =
+          (permissionMenu.index - 1 + PERMISSION_OPTIONS.length) % PERMISSION_OPTIONS.length;
+        break;
+      case "down":
+        permissionMenu.index = (permissionMenu.index + 1) % PERMISSION_OPTIONS.length;
+        break;
+      case "enter":
+        choosePermission(PERMISSION_OPTIONS[permissionMenu.index].id);
+        return;
+      case "char": {
+        const number = Number.parseInt(key.text ?? "", 10);
+        if (number >= 1 && number <= PERMISSION_OPTIONS.length) {
+          choosePermission(PERMISSION_OPTIONS[number - 1].id);
+          return;
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    refreshPermissionOverlay();
+  };
+
   // ── Neuer Tab: Projektordner wählen oder anlegen (In-App-Prompt) ───
   /** Bekannte Projektordner: offene Tabs zuerst, dann cwd und Home. */
   const projectSuggestions = (): string[] => {
@@ -5989,6 +6063,11 @@ Bei Konflikten gilt diese Datei.
           pasteFromClipboard();
           break;
         }
+        // Alt+A: Zugriffs-Popup (ask/auto/full) direkt an der Eingabe öffnen.
+        if (altText.toLowerCase() === "a") {
+          openPermissionMenu();
+          break;
+        }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
         if ((altText === "\x7f" || altText === "\b" || altText === "\x08") && cursor === 0 && attachments.length > 0) {
           detachContext(attachments[attachments.length - 1].id);
@@ -6359,6 +6438,22 @@ Bei Konflikten gilt diese Datei.
       return;
     }
 
+    // Offenes Zugriffs-Popup: Klick auf eine Option übernimmt sie.
+    if (permissionMenu) {
+      if (mouse.button !== 0) return;
+      const index = permissionMenuHitTest(mouse.x - 1, mouse.y - 1, term.size().columns, permissionMenu);
+      if (index === null) return;
+      permissionMenu.index = index;
+      choosePermission(PERMISSION_OPTIONS[index].id);
+      return;
+    }
+
+    // Zugriffs-Pill an der Eingabebox öffnet das Popup.
+    if (mouse.button === 0 && screen.permissionAt(mouse.x - 1, mouse.y - 1)) {
+      openPermissionMenu();
+      return;
+    }
+
     // Offenes Einstellungs-Modal: Klick auf Reiter, Option, Footer oder daneben.
     // Die Auswertung nutzt exakt das Layout des Renderings (settingsMouseClick).
     if (settingsView) {
@@ -6545,6 +6640,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (hub) {
         await handleHubKey(key);
+        continue;
+      }
+      if (permissionMenu && key.name !== "mouse") {
+        handlePermissionMenuKey(key);
         continue;
       }
       // Maus-Events müssen zum Klick-Handler durch – nur Tasten gehen ans Modal.

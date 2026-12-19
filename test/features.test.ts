@@ -139,6 +139,7 @@ import {
   bestOpenCodeFreeModel,
   ensureProjectStore,
   memoryScopeText,
+  permissionMode,
   OPENCODE_FREE_MODELS,
   openCodeRequestHeaders,
   projectSlug,
@@ -170,6 +171,13 @@ import {
 import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
+import {
+  createPermissionMenu,
+  permissionLabel,
+  permissionMenuHitTest,
+  renderPermissionMenu,
+  renderPermissionPill,
+} from "../src/tui/permissionView.js";
 import { pickContextItems, renderContextMenu } from "../src/tui/contextPicker.js";
 import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "../src/tui/diffView.js";
 import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
@@ -2252,6 +2260,39 @@ try {
     check(outline.every((line) => /^\s*\d+ │ /.test(line)), "Jede Struktur-Zeile hat eine Zeilennummer");
   }
 
+  // ── Zugriffs-Pill & Popup (ask/auto/full) ─────────────────────────
+  {
+    const cfg = (mode?: "ask" | "auto" | "full"): CkConfig => ({
+      provider: "ollama",
+      model: "x",
+      providers: {},
+      permissionMode: mode,
+    });
+    check(permissionMode(cfg()) === "auto", "Default-Zugriffsstufe ist auto");
+    check(
+      permissionMode(cfg("ask")) === "ask" && permissionMode(cfg("full")) === "full",
+      "Zugriffsstufe kommt aus der Config",
+    );
+    check(permissionLabel("ask") === "Genehmigung anfordern", "Ask ist verständlich beschriftet");
+    check(permissionLabel("auto") === "Für mich genehmigen", "Auto ist verständlich beschriftet");
+    check(permissionLabel("full") === "Uneingeschränkter Zugriff", "Full ist verständlich beschriftet");
+    check(
+      stripAnsi(renderPermissionPill("full")).includes("Uneingeschränkter Zugriff"),
+      "Pill zeigt den Modus",
+    );
+
+    const state = createPermissionMenu("auto", 2, 10);
+    check(state.index === 1, "Menü startet auf dem aktiven Modus");
+    const lines = renderPermissionMenu(state, "auto", 120);
+    const text = stripAnsi(lines.join("\n"));
+    check(text.includes("ZUGRIFF") && text.includes("✓"), "Menü zeigt Titel und aktive Option");
+    check(text.includes("fragt bei Löschungen"), "Optionen haben Erklärungen");
+    check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Menü-Zeilen sind gleich breit");
+    check(permissionMenuHitTest(5, state.y + 1, 120, state) === 0, "Klick trifft die erste Option");
+    check(permissionMenuHitTest(5, state.y + 3, 120, state) === 1, "Klick trifft die zweite Option");
+    check(permissionMenuHitTest(5, state.y + 20, 120, state) === null, "Klick außerhalb trifft nichts");
+  }
+
   // ── Eingabe-Undo/Redo ─────────────────────────────────────────────
   {
     const stack = new InputUndoStack(3);
@@ -2341,8 +2382,7 @@ try {
     const values: SettingsValues = {
       theme: "amber",
       tone: "pro",
-      autoApprove: true,
-      autoApproveCommands: false,
+      permissionMode: "auto",
       autoCompress: true,
       memoryScope: "hybrid",
       provider: "ollama",
@@ -2395,9 +2435,14 @@ try {
       "Gedächtnis-Optionen sind menschlich beschriftet (kein Memory-Scope)",
     );
     check(
-      automationText.includes("ändert Dateien ohne Rückfrage") &&
+      automationText.includes("Projektdateien direkt") &&
         automationText.includes("hält lange Chats klein"),
       "Jede Automatik-Option hat eine kurze Erklärung",
+    );
+    check(
+      automationText.includes("Genehmigung anfordern") &&
+        automationText.includes("Uneingeschränkter Zugriff"),
+      "Alle drei Zugriffsstufen stehen in den Einstellungen",
     );
     check(text.includes("Speichern & Schließen"), "Settings hat einen klaren Footer");
     check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Settings-Zeilen sind gleich breit");
@@ -2435,27 +2480,27 @@ try {
     check(connectAction.actions[0]?.type === "open-connect", "C öffnet /connect");
 
     const automationState = createSettingsState("automation");
-    const toggle = handleSettingsKey(automationState, { name: "enter" }, values);
+    const accessPick = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
-      toggle.actions[0]?.type === "apply" &&
-        (toggle.actions[0] as { patch: SettingsPatch }).patch.autoApprove === false,
-      "Dateien direkt bearbeiten lässt sich umschalten",
-    );
-    automationState.row = 1;
-    const commandsToggle = handleSettingsKey(automationState, { name: "enter" }, values);
-    check(
-      commandsToggle.actions[0]?.type === "apply" &&
-        (commandsToggle.actions[0] as { patch: SettingsPatch }).patch.autoApproveCommands === true,
-      "Befehle direkt ausführen (voller Zugriff) lässt sich umschalten",
+      accessPick.actions[0]?.type === "apply" &&
+        (accessPick.actions[0] as { patch: SettingsPatch }).patch.permissionMode === "ask",
+      "Zugriffsstufe Genehmigung anfordern ist wählbar",
     );
     automationState.row = 2;
+    const fullPick = handleSettingsKey(automationState, { name: "enter" }, values);
+    check(
+      fullPick.actions[0]?.type === "apply" &&
+        (fullPick.actions[0] as { patch: SettingsPatch }).patch.permissionMode === "full",
+      "Vollzugriff ist in den Einstellungen wählbar",
+    );
+    automationState.row = 3;
     const compressToggle = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
       compressToggle.actions[0]?.type === "apply" &&
         (compressToggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
       "Chat automatisch kürzen lässt sich umschalten",
     );
-    automationState.row = 3;
+    automationState.row = 4;
     const memoryPick = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
       memoryPick.actions[0]?.type === "apply" &&
