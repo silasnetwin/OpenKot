@@ -13,8 +13,8 @@ export type { Key, KeyName, MouseInfo, ParsedKey } from "./keys.js";
 const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
 const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
 
-/** Verlässt den Alt-Screen, schaltet Maus & Bracketed Paste ab, zeigt den Cursor. */
-const RESTORE_SEQUENCE = `${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
+/** Verlässt den Alt-Screen, schaltet Maus (inkl. Motion) & Bracketed Paste ab, zeigt den Cursor. */
+const RESTORE_SEQUENCE = `\x1b[?1002l${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
 
 /** Kurze Wartezeit für echtes alleiniges Esc (danach ist es ein Escape-Druck). */
 const ESCAPE_TIMEOUT_MS = 15;
@@ -101,6 +101,8 @@ export class Terminal {
   private queue: Key[] = [];
   private waiters: Array<(key: Key | null) => void> = [];
   private escapeTimer: NodeJS.Timeout | null = null;
+  /** Motion-Meldungen sind nur während eines Thumb-Zugs aktiv. */
+  private mouseMotion = false;
   private entered = false;
   private closed = false;
   private readonly resizeHandlers = new Set<() => void>();
@@ -166,6 +168,7 @@ export class Terminal {
   suspend(): void {
     if (!this.entered) return;
     this.entered = false;
+    this.mouseMotion = false;
     altScreenActive = false;
     process.stdout.write(RESTORE_SEQUENCE);
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
@@ -224,6 +227,16 @@ export class Terminal {
   onResizeEvent(handler: () => void): () => void {
     this.resizeHandlers.add(handler);
     return () => this.resizeHandlers.delete(handler);
+  }
+
+  /**
+   * Maus-Bewegungsmeldungen (1002) nur während eines Thumb-Zugs an-/ausschalten.
+   * Dauerhaft bleiben sie aus – sonst flutet jede Mausbewegung die TUI.
+   */
+  setMouseMotion(on: boolean): void {
+    if (this.mouseMotion === on) return;
+    this.mouseMotion = on;
+    process.stdout.write(on ? "\x1b[?1002h" : "\x1b[?1002l");
   }
 
   nextKey(): Promise<Key | null> {

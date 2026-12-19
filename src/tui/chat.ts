@@ -6462,7 +6462,19 @@ Bei Konflikten gilt diese Datei.
       screen.scrollLines(wheel * 3);
       return;
     }
-    if (mouse.release) return;
+    // Motion-Events (nur während eines Thumb-Zugs aktiv): Thumb folgt dem Zeiger.
+    if ((mouse.button & 32) !== 0 && (mouse.button & 64) === 0) {
+      screen.scrollbarDragTo(mouse.x - 1, mouse.y - 1);
+      return;
+    }
+    if (mouse.release) {
+      // Thumb losgelassen: Motion-Meldungen wieder abschalten.
+      if (screen.scrollbarDragging) {
+        screen.scrollbarRelease();
+        term.setMouseMotion(false);
+      }
+      return;
+    }
 
     // Offenes Zugriffs-Popup: Klick auf eine Option übernimmt sie.
     if (permissionMenu) {
@@ -6517,14 +6529,12 @@ Bei Konflikten gilt diese Datei.
     }
 
     // Scrollbar am rechten Chat-Rand und ↓ Zum Neuesten (nur ohne Overlay).
-    if (!screen.overlayOpen) {
-      // Ziehen auf der Schiene (Terminals mit Motion-Events): direkt positionieren.
-      if (!mouse.release && (mouse.button & 32) !== 0 && (mouse.button & 64) === 0) {
-        if (screen.scrollbarSeekAt(mouse.x - 1, mouse.y - 1)) return;
-      }
-      if (mouse.button === 0) {
-        if (screen.latestClick(mouse.x - 1, mouse.y - 1)) return;
-        if (screen.scrollbarClick(mouse.x - 1, mouse.y - 1)) return;
+    if (!screen.overlayOpen && mouse.button === 0) {
+      if (screen.latestClick(mouse.x - 1, mouse.y - 1)) return;
+      if (screen.scrollbarClick(mouse.x - 1, mouse.y - 1)) {
+        // Thumb gedrückt: Motion-Meldungen bis zum Loslassen einschalten.
+        if (screen.scrollbarDragging) term.setMouseMotion(true);
+        return;
       }
     }
 

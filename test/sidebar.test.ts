@@ -998,36 +998,46 @@ function check(condition: boolean, label: string): void {
   check(screen.scrolledBack === 0, "PageDown bis unten aktiviert Auto-Scroll wieder");
   check(screen.compose().map((line) => stripAnsi(line)).join("\n").includes("Zeile 99"), "Unten ist die neueste Zeile sichtbar");
 
-  // Scrollbar: Pfeile, Schiene, Thumb und ↓ Zum Neuesten sind klickbar.
+  // Scrollbar: Pfeile, Schiene, Thumb-Zug und ↓ Zum Neuesten sind klickbar.
+  screen.scrollBy(1000);
+  const maxOffset = screen.scrolledBack;
+  screen.scrollLines(-1000);
   screen.scrollLines(40);
   const ui = screen.compose().map((line) => stripAnsi(line));
   const barColumn = ui[ui.findIndex((row) => row.includes("▲"))].indexOf("▲");
   const upRow = ui.findIndex((row) => row[barColumn] === "▲");
   const downRow = ui.findIndex((row) => row[barColumn] === "▼");
   check(upRow >= 0 && downRow > upRow, "Scrollbar zeigt Hoch- und Runter-Pfeil");
-  const chatHeight = downRow - upRow + 1;
+  check(ui.some((row) => row[barColumn] === "│"), "Scroll-Schiene nutzt │");
 
   const beforeUp = screen.scrolledBack;
   check(screen.scrollbarClick(barColumn, upRow), "Klick auf ▲ wird behandelt");
-  check(screen.scrolledBack === beforeUp + 5, "▲ scrollt 5 Zeilen nach oben");
+  check(screen.scrolledBack === beforeUp + 3, "▲ scrollt 3 Zeilen nach oben");
   check(screen.scrollbarClick(barColumn, downRow), "Klick auf ▼ wird behandelt");
-  check(screen.scrolledBack === beforeUp, "▼ scrollt 5 Zeilen nach unten");
+  check(screen.scrolledBack === beforeUp, "▼ scrollt 3 Zeilen nach unten");
 
   const track = screen.compose().map((line) => stripAnsi(line));
   const thumbRows = track.map((row, index) => (row[barColumn] === "█" ? index : -1)).filter((index) => index >= 0);
   check(thumbRows.length > 0 && thumbRows[0] > upRow && thumbRows.at(-1)! < downRow, "Thumb sitzt zwischen den Pfeilen");
-  const beforePage = screen.scrolledBack;
-  screen.scrollbarClick(barColumn, thumbRows[0] - 1);
-  check(screen.scrolledBack === beforePage + (chatHeight - 4), "Klick über dem Thumb blättert eine Seite hoch");
-  screen.scrollbarClick(barColumn, thumbRows.at(-1)! + 1);
-  check(screen.scrolledBack === beforePage, "Klick unter dem Thumb blättert eine Seite runter");
+  screen.scrollbarClick(barColumn, upRow + 1);
+  check(screen.scrolledBack === maxOffset, "Klick oben auf der Schiene springt an den Anfang");
+  screen.scrollbarClick(barColumn, downRow - 1);
+  check(screen.scrolledBack === 0, "Klick unten auf der Schiene springt ans Ende");
+  check(screen.scrollbarActionAt(barColumn, upRow + 1) === "seek", "Schienen-Klick ist ein direkter Sprung");
 
-  screen.scrollBy(1000);
-  const maxOffset = screen.scrolledBack;
-  check(screen.scrollbarSeekAt(barColumn, upRow + 1), "Klick auf die Schiene positioniert direkt");
-  check(screen.scrolledBack === maxOffset, "Schiene ganz oben springt an den Anfang");
-  screen.scrollbarSeekAt(barColumn, downRow - 1);
-  check(screen.scrolledBack === 0, "Schiene ganz unten springt ans Ende");
+  // Thumb-Ziehen: Klick greift den Thumb, Motion-Events verschieben ihn.
+  screen.scrollLines(40);
+  screen.compose();
+  const grabRow = screen
+    .compose()
+    .map((line) => stripAnsi(line))
+    .findIndex((row) => row[barColumn] === "█");
+  check(screen.scrollbarClick(barColumn, grabRow), "Klick auf den Thumb startet das Ziehen");
+  check(screen.scrollbarDragging, "Ziehen ist aktiv");
+  check(screen.scrollbarDragTo(barColumn, upRow + 1), "Ziehen auf der Schiene wird verarbeitet");
+  check(screen.scrolledBack === maxOffset, "Ziehen nach oben springt an den Anfang");
+  screen.scrollbarRelease();
+  check(!screen.scrollbarDragging, "Loslassen beendet das Ziehen");
 
   // ↓ Zum Neuesten: sichtbar nur beim Hochscrollen, Klick setzt Offset auf 0.
   screen.setBusy(true);
@@ -1047,7 +1057,7 @@ function check(condition: boolean, label: string): void {
   const small = new Screen(fakeTerm(60, 20), stats, { title: "Klein" });
   small.writeLine("nur eine Zeile");
   const smallRows = small.compose().map((line) => stripAnsi(line));
-  check(!smallRows.some((row) => /[▲▼░█]/.test(row)), "Ohne Überlauf gibt es keine Scrollbar");
+  check(!smallRows.some((row) => /[▲▼│█]/.test(row)), "Ohne Überlauf gibt es keine Scrollbar");
 }
 
 // 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.
@@ -1409,6 +1419,16 @@ function check(condition: boolean, label: string): void {
     check((await feed("\x1b[1;5C"))?.name === "ctrl-right", "Ctrl+Right");
     check((await feed("\x1b[3;5~"))?.name === "ctrl-delete", "Ctrl+Delete");
     check((await feed("\x1b[6;5~"))?.name === "ctrl-page-down", "Ctrl+PageDown");
+    check((await feed("\x1b[1;2A"))?.name === "shift-up", "Shift+Up markiert");
+    check((await feed("\x1b[1;2B"))?.name === "shift-down", "Shift+Down markiert");
+    check((await feed("\x1b[1;2H"))?.name === "shift-home", "Shift+Pos1 markiert bis zum Zeilenanfang");
+    check((await feed("\x1b[1;2F"))?.name === "shift-end", "Shift+Ende markiert bis zum Zeilenende");
+    check((await feed("\x1b[1;6D"))?.name === "ctrl-shift-left", "Ctrl+Shift+Left markiert wortweise");
+    check((await feed("\x1b[1;6C"))?.name === "ctrl-shift-right", "Ctrl+Shift+Right markiert wortweise");
+    term.setMouseMotion(true);
+    check(written.join("").includes("\x1b[?1002h"), "Motion-Meldungen lassen sich für den Thumb-Zug einschalten");
+    term.setMouseMotion(false);
+    check(written.join("").includes("\x1b[?1002l"), "Motion-Meldungen werden danach wieder abgeschaltet");
     const altOne = await feed("\x1b1");
     check(altOne?.name === "alt" && altOne.text === "1", "Alt+1 kommt als Alt-Key an");
     const mouseKey = await feed("\x1b[<0;5;1M");

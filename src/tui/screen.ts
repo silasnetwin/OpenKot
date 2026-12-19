@@ -28,6 +28,16 @@ export interface ConfirmState {
   allowAlways: boolean;
 }
 
+/** Geometrie der zuletzt gezeichneten Chat-Scrollbar (Frame-Koordinaten). */
+interface ScrollbarHit {
+  column: number;
+  topRow: number;
+  height: number;
+  arrows: boolean;
+  thumbTop: number;
+  thumbSize: number;
+}
+
 /** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
 export interface ScreenPill {
   action:
@@ -175,14 +185,9 @@ export class Screen {
   /** Klick-Regionen der Pills im zuletzt gezeichneten Frame. */
   private contextHits: Array<{ row: number; start: number; end: number; id: number }> = [];
   /** Klick-Region der Chat-Scrollbar im zuletzt gezeichneten Frame. */
-  private scrollbarHit: {
-    column: number;
-    topRow: number;
-    height: number;
-    arrows: boolean;
-    thumbTop: number;
-    thumbSize: number;
-  } | null = null;
+  private scrollbarHit: ScrollbarHit | null = null;
+  /** Aktiver Thumb-Zug: Abstand zwischen Griffpunkt und Thumb-Oberkante. */
+  private scrollDrag: { grab: number } | null = null;
   /** Klick-Region der ↓ Zum Neuesten-Pill. */
   private latestHit: { row: number; start: number; end: number } | null = null;
   /** Klick-Region für den Änderungen-Block in der Sidebar. */
@@ -636,17 +641,25 @@ export class Screen {
     const offset = this.effectiveScrollOffset();
     const topRow = tabHeight + 2; // Tab-Leiste + Top-Bar + eine Zeile Luft
 
-    // ↓ Zum Neuesten: schwebt unten rechts auf der letzten Chat-Zeile, endet
-    // vor der Scrollbar-Spalte und überdeckt nie die Eingabebox.
+    // ↓ Zum Neuesten: schwebt unten rechts im Chat, endet vor der Scrollbar-
+    // Spalte und sucht sich die unterste Zeile, deren Bereich frei ist –
+    // vorhandener Text wird dabei nicht verdeckt.
     if (offset > 0) {
       const count = this.busy ? offset : 0;
       const label = ` ↓ Zum Neuesten${count > 0 ? ` (+${count})` : ""} `;
       const pill = chalk.bgHex(colors.surfaceActive).hex(colors.amber).bold(label);
       const pillWidth = visibleWidth(pill);
       const start = Math.max(0, leftWidth - 2 - pillWidth);
-      const row = 2 + chatHeight - 1;
+      let row = 2 + chatHeight - 1;
+      for (let candidate = row; candidate >= 2; candidate--) {
+        // Zeile frei genug? (Zellenbreite statt Zeichenindex – auch bei Emoji/CJK)
+        if (visibleWidth(left[candidate] ?? "") <= start) {
+          row = candidate;
+          break;
+        }
+      }
       left[row] = `${padAnsi(truncateAnsi(left[row] ?? "", start), start)}${pill}`;
-      this.latestHit = { row: topRow + chatHeight - 1, start, end: start + pillWidth };
+      this.latestHit = { row: row + tabHeight, start, end: start + pillWidth };
     }
 
     const total = this.totalLogLines(leftWidth);
@@ -671,7 +684,7 @@ export class Screen {
         cell =
           trackRow >= thumbTop && trackRow < thumbTop + thumbSize
             ? chalk.hex(colors.amber)("█")
-            : chalk.hex(colors.warmGray)("░");
+            : chalk.hex(colors.warmGray)("│");
       }
       const index = 2 + row;
       left[index] = `${padAnsi(truncateAnsi(left[index] ?? "", column), column)}${cell}`;
@@ -694,8 +707,13 @@ export class Screen {
     return true;
   }
 
+  /** Höhe der Schiene (ohne Pfeile). */
+  private trackHeight(hit: ScrollbarHit): number {
+    return Math.max(1, hit.height - (hit.arrows ? 2 : 0));
+  }
+
   /** Aktion eines Klicks auf die Scrollbar (0-basierte Frame-Koordinaten). */
-  scrollbarActionAt(x: number, y: number): "up" | "down" | "page-up" | "page-down" | "seek" | null {
+  scrollbarActionAt(x: number, y: number): "up" | "down" | "seek" | "thumb" | null {
     const hit = this.scrollbarHit;
     if (!hit || x !== hit.column) return null;
     const row = y - hit.topRow;
@@ -703,42 +721,73 @@ export class Screen {
     if (hit.arrows && row === 0) return "up";
     if (hit.arrows && row === hit.height - 1) return "down";
     const trackRow = hit.arrows ? row - 1 : row;
-    if (trackRow < hit.thumbTop) return "page-up";
-    if (trackRow >= hit.thumbTop + hit.thumbSize) return "page-down";
-    return "seek";
+    return trackRow >= hit.thumbTop && trackRow < hit.thumbTop + hit.thumbSize ? "thumb" : "seek";
   }
 
   /** Linksklick auf die Scrollbar ausführen; true = Klick wurde behandelt. */
   scrollbarClick(x: number, y: number): boolean {
     const action = this.scrollbarActionAt(x, y);
     if (!action) return false;
-    if (action === "up") this.scrollLines(5);
-    else if (action === "down") this.scrollLines(-5);
-    else if (action === "page-up") this.scrollBy(1);
-    else if (action === "page-down") this.scrollBy(-1);
+    if (action === "up") this.scrollLines(3);
+    else if (action === "down") this.scrollLines(-3);
+    else if (action === "thumb") this.scrollbarBeginDrag(x, y);
     else this.scrollbarSeekAt(x, y);
     return true;
   }
 
   /**
-   * Direkt an die Position der Schiene springen (Thumb-Klick bzw. Ziehen).
-   * Ohne Motion-Tracking sendet das Terminal keine Bewegungen – wiederholte
-   * Klicks auf die Schiene positionieren dann direkt.
+   * Klick auf die Schiene: Der Thumb springt an die geklickte relative
+   * Position (oben = älteste Zeile, unten = neueste).
    */
   scrollbarSeekAt(x: number, y: number): boolean {
     const hit = this.scrollbarHit;
     if (!hit || x !== hit.column) return false;
     const row = y - hit.topRow;
     if (row < 0 || row >= hit.height) return false;
-    const trackHeight = hit.arrows ? Math.max(1, hit.height - 2) : hit.height;
-    const trackRow = Math.max(0, Math.min(trackHeight - 1, row - (hit.arrows ? 1 : 0)));
-    const max = this.maxScroll();
-    const fraction = trackHeight <= 1 ? 1 : trackRow / (trackHeight - 1);
-    // Oben = älteste Zeile (max), unten = neueste (0).
-    this.setScrollOffset(Math.round((1 - fraction) * max));
+    const trackRow = Math.max(0, Math.min(this.trackHeight(hit) - 1, row - (hit.arrows ? 1 : 0)));
+    const travel = Math.max(1, this.trackHeight(hit) - hit.thumbSize);
+    const target = Math.max(0, Math.min(travel, trackRow));
+    this.setScrollOffset(Math.round(this.maxScroll() * (1 - target / travel)));
     this.invalidate();
     this.renderNow();
     return true;
+  }
+
+  /** Ziehen am Thumb starten; true = der Klick sitzt auf dem Thumb. */
+  private scrollbarBeginDrag(x: number, y: number): boolean {
+    const hit = this.scrollbarHit;
+    if (!hit || x !== hit.column) return false;
+    const trackRow = y - hit.topRow - (hit.arrows ? 1 : 0);
+    if (trackRow < hit.thumbTop || trackRow >= hit.thumbTop + hit.thumbSize) return false;
+    this.scrollDrag = { grab: trackRow - hit.thumbTop };
+    return true;
+  }
+
+  /** Ziehen fortsetzen (Motion-Event): Der Thumb folgt dem Zeiger. */
+  scrollbarDragTo(x: number, y: number): boolean {
+    const hit = this.scrollbarHit;
+    const drag = this.scrollDrag;
+    if (!hit || !drag || x !== hit.column) return false;
+    const trackRow = Math.max(
+      0,
+      Math.min(this.trackHeight(hit) - 1, y - hit.topRow - (hit.arrows ? 1 : 0)),
+    );
+    const travel = Math.max(1, this.trackHeight(hit) - hit.thumbSize);
+    const target = Math.max(0, Math.min(travel, trackRow - drag.grab));
+    this.setScrollOffset(Math.round(this.maxScroll() * (1 - target / travel)));
+    this.invalidate();
+    this.renderNow();
+    return true;
+  }
+
+  /** Ziehen beenden (Maus losgelassen). */
+  scrollbarRelease(): void {
+    this.scrollDrag = null;
+  }
+
+  /** Wird der Thumb gerade gezogen? (chat.ts schaltet dafür Motion-Events ein.) */
+  get scrollbarDragging(): boolean {
+    return this.scrollDrag !== null;
   }
 
   /** Liegt die Spalte x im linken Chat-/Eingabe-Bereich (nicht Sidebar)? */
