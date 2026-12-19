@@ -278,6 +278,18 @@ function check(condition: boolean, label: string): void {
   const placeholderIndex = rows.findIndex((row) => row.includes("Frage, Aufgabe"));
   check(placeholderIndex > 0 && rows[placeholderIndex - 1].startsWith("┃"), "Eingabe-Card hat Padding oben");
   check(rows[placeholderIndex + 1].startsWith("┃"), "Eingabe-Card hat Padding unten");
+
+  // Footer: der [Auswahl]-Button ist klickbar.
+  const footerRow = rows.findIndex((row) => row.includes("[Auswahl: AUS]"));
+  check(footerRow > 0, "Footer zeigt den Auswahl-Button");
+  const footerCol = rows[footerRow].indexOf("[Auswahl: AUS]");
+  check(screen.selectAt(footerCol, footerRow), "Klick auf den Auswahl-Button wird erkannt");
+  check(!screen.selectAt(footerCol - 3, footerRow), "Klick daneben trifft nichts");
+  screen.setSelectMode(true);
+  check(
+    screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("[Auswahl: AN]")),
+    "Select-Mode wird im Footer angezeigt",
+  );
 }
 
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.

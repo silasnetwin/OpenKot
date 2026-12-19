@@ -2,7 +2,7 @@ import chalk from "chalk";
 import { homedir } from "node:os";
 import type { FileChange } from "../lib/git.js";
 import { brand } from "../lib/ui.js";
-import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
+import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox, statRow } from "./box.js";
 import type { ServiceStatus } from "./services.js";
 import {
@@ -359,28 +359,48 @@ export interface FooterInfo {
   selectMode?: boolean;
 }
 
-/** Einzeilige Footer-Bar unter der Eingabe: Pfad:Branch links, Tokens + Keybinds rechts. */
-export function renderFooterBar(info: FooterInfo, width: number): string {
+/** Footer-Zeile plus Klickbereich des [Auswahl]-Buttons (0-basierte Spalten). */
+export interface FooterRender {
+  line: string;
+  selectRange: { start: number; end: number } | null;
+}
+
+/**
+ * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Der
+ * [Auswahl: AUS/AN]-Button ist Teil der Zeile und wird per Hit-Test klickbar.
+ */
+export function renderFooterBarWithHits(info: FooterInfo, width: number): FooterRender {
   const path = shortenHome(info.folder);
   const left = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const select = info.selectMode
-    ? `${brand.amber("Alt+M")} ${chalk.gray("Text-Auswahl AN")}`
-    : `${chalk.gray("Alt+M")} ${chalk.gray("Auswahl")}`;
-  const keys = [
-    `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")}`,
-    `${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")}`,
+  const selectLabel = info.selectMode ? "[Auswahl: AN]" : "[Auswahl: AUS]";
+  const select = info.selectMode ? brand.amber(selectLabel) : chalk.gray(selectLabel);
+  const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
+  const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
+  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Auswahl-Button bleibt.
+  const candidates = [
+    `${tokens}  ${chalk.gray("·")}  ${fullKeys}`,
+    `${tokens}  ${chalk.gray("·")}  ${shortKeys}`,
     select,
-  ].join(` ${chalk.gray("·")} `);
-  // Bei schmalen Terminals zuerst die Keybinds kürzen, Tokens bleiben.
+  ];
   const right =
-    visibleWidth(keys) + visibleWidth(tokens) + 4 <= width - visibleWidth(left) - 2
-      ? `${tokens}  ${chalk.gray("·")}  ${keys}`
-      : `${tokens}  ${chalk.gray("·")}  ${brand.amber("Ctrl+P")}`;
+    candidates.find((candidate) => visibleWidth(candidate) + visibleWidth(left) + 3 <= width) ??
+    select;
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
-  return ` ${left}${" ".repeat(gap)}${right} `;
+  const line = ` ${left}${" ".repeat(gap)}${right} `;
+  // Position des Buttons in der sichtbaren Zeile – Grundlage für Mausklicks.
+  const start = stripAnsi(line).lastIndexOf(selectLabel);
+  return {
+    line,
+    selectRange: start >= 0 ? { start, end: start + selectLabel.length } : null,
+  };
+}
+
+/** Einzeilige Footer-Bar (ohne Klick-Metadaten) – für Tests und einfache Aufrufer. */
+export function renderFooterBar(info: FooterInfo, width: number): string {
+  return renderFooterBarWithHits(info, width).line;
 }
 
 /** Ausführliche Session-Statistik für /stats – als Kästchen im Chat-Log. */

@@ -1603,6 +1603,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         turnRecorder.actions(`  ${meta}`, [
           { action: "copy-answer", ref: turn.id, label: "Kopieren" },
           { action: "regen-answer", ref: turn.id, label: "Neu" },
+          { action: "delete-answer", ref: turn.id, label: "Löschen" },
         ]);
         turnRecorder.line("");
       }
@@ -5527,28 +5528,21 @@ Bei Konflikten gilt diese Datei.
   };
 
   // ── Checkpoints: Datei-Snapshots exakt zurückrollen ────────────────
-  const reportRevert = (summary: RevertSummary): void => {
-    if (summary.checkpoints === 0) {
-      recorder.line(hint("Kein Datei-Snapshot betroffen – nichts zurückzusetzen."));
-    } else if (summary.reverted > 0) {
-      recorder.line(
-        kot(`${summary.files} Datei(en) aus ${summary.checkpoints} Checkpoint(s) wiederhergestellt.`),
-      );
-    }
-    if (summary.failed.length > 0) {
-      recorder.line(hint(`Nicht zurückgesetzt: ${summary.failed.join(", ")}`));
-    }
+  /** Status-Zusatz: " und 3 Datei-Änderungen rückgängig gemacht". */
+  const revertSuffix = (summary: RevertSummary): string =>
+    summary.files > 0
+      ? ` und ${summary.files} Datei-Änderung${summary.files === 1 ? "" : "en"} rückgängig gemacht`
+      : "";
+
+  const reportFailedRevert = (summary: RevertSummary): void => {
+    if (summary.failed.length > 0) recorder.line(hint(`Nicht zurückgesetzt: ${summary.failed.join(", ")}`));
   };
 
   /** Alle Datei-Änderungen ab (inkl.) diesem Turn zurückrollen. */
-  const revertFromTurn = (turn: TurnRecord): void => {
-    reportRevert(activeTab.checkpoints.revertFrom(turn.id));
-  };
+  const revertFromTurn = (turn: TurnRecord): RevertSummary => activeTab.checkpoints.revertFrom(turn.id);
 
   /** Nur die Datei-Änderungen eines Turns zurückrollen (Neu generieren). */
-  const revertTurnFiles = (turn: TurnRecord): void => {
-    reportRevert(activeTab.checkpoints.revertTurn(turn.id));
-  };
+  const revertTurnFiles = (turn: TurnRecord): RevertSummary => activeTab.checkpoints.revertTurn(turn.id);
 
   const regenerateTurn = (turn: TurnRecord): void => {
     if (busy) {
@@ -5560,8 +5554,16 @@ Bei Konflikten gilt diese Datei.
       return;
     }
     // Änderungen der letzten Antwort zurücknehmen, dann dieselbe Frage neu.
-    revertTurnFiles(turn);
+    const summary = revertTurnFiles(turn);
     cutTurnsFrom(turn);
+    reportFailedRevert(summary);
+    recorder.line(
+      kot(
+        summary.files > 0
+          ? `${summary.files} Datei-Änderung${summary.files === 1 ? "" : "en"} zurückgesetzt – Antwort wird neu generiert …`
+          : "Antwort wird neu generiert …",
+      ),
+    );
     setInput(turn.text);
     submit();
   };
@@ -5572,10 +5574,18 @@ Bei Konflikten gilt diese Datei.
       return;
     }
     // Ab dieser Nachricht wird alles rückgängig gemacht – exakt vorheriger Stand.
-    revertFromTurn(turn);
+    const summary = revertFromTurn(turn);
     cutTurnsFrom(turn);
+    reportFailedRevert(summary);
     setInput(turn.text);
     updateCompletions();
+    recorder.line(
+      kot(
+        summary.files > 0
+          ? `${summary.files} Datei-Änderung${summary.files === 1 ? "" : "en"} rückgängig gemacht – Nachricht in der Eingabe.`
+          : "Nachricht in die Eingabe geladen.",
+      ),
+    );
     screen.renderNow();
   };
 
@@ -5584,8 +5594,10 @@ Bei Konflikten gilt diese Datei.
       flash("Warte, bis die Antwort fertig ist");
       return;
     }
-    revertFromTurn(turn);
+    const summary = revertFromTurn(turn);
     cutTurnsFrom(turn);
+    reportFailedRevert(summary);
+    recorder.line(kot(`Turn gelöscht${revertSuffix(summary)}.`));
     screen.renderNow();
   };
 
@@ -5649,8 +5661,11 @@ Bei Konflikten gilt diese Datei.
       case "enter":
         if (turn) {
           closeMessagePicker();
-          revertFromTurn(turn);
+          const summary = revertFromTurn(turn);
           cutTurnsFrom(turn);
+          reportFailedRevert(summary);
+          recorder.line(kot(`Turn zurückgesetzt${revertSuffix(summary)}.`));
+          screen.renderNow();
         }
         return;
       case "char": {
@@ -5774,6 +5789,7 @@ Bei Konflikten gilt diese Datei.
       return;
     }
     if (pill.action === "regen-answer") regenerateTurn(turn);
+    else if (pill.action === "delete-answer") deleteTurn(turn);
   };
 
   // ── Tasten ─────────────────────────────────────────────────────────
@@ -6173,6 +6189,12 @@ Bei Konflikten gilt diese Datei.
         settingsView.row = hit.index;
         void runSettingsActions(activateSettingsRow(settingsView, settingsValues()));
       }
+      return;
+    }
+
+    // Footer: Klick auf [Auswahl: AUS/AN] schaltet den Text-Auswahl-Modus.
+    if (mouse.button === 0 && screen.selectAt(mouse.x - 1, mouse.y - 1)) {
+      toggleSelectMode();
       return;
     }
 

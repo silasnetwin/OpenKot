@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Verständliche UI-Texte und vereinfachtes Settings-Modal mit Modellwahl (v0.26.0)
+- Datei-Rollback bei Nachrichten-Aktionen und klickbarer Text-Auswahl-Button im Footer (v0.27.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -102,6 +102,9 @@
 - Einstellungen komplett vereinfacht in vier Bereiche: [1 Modell & KI-Anbieter] (aktives Modell, lokale Ollama-Modelle per Enter, [M] alle Modelle, [C] API-Key), [2 Aussehen] (Bernstein/Blau/Schwarz-Weiß/Grün mit Live-Vorschau), [3 Schreibstil] (Sachlich & Direkt/Freundlich/Locker mit Humor), [4 Automatik & Gedächtnis] (Dateien direkt bearbeiten, Chat automatisch kürzen, Gedächtnis-Speicherort, Maus-Bedienung)
 - Jede Einstellung hat eine 1-Satz-Erklärung; /memory ort (Alias scope) beschreibt den Speicherort in Alltagssprache
 - Tab-Leiste ist auf allen drei Zeilen klickbar (nicht nur der Beschriftungszeile) – isTabBarRow in tabs.ts
+- Footer-Button [Auswahl: AUS/AN] ist per Maus klickbar (renderFooterBarWithHits liefert den exakten Klickbereich, Screen.selectAt prüft ihn)
+- Nachrichten-Aktionen melden jetzt kombinierte Statuszeilen: ✓ Turn gelöscht und N Datei-Änderungen rückgängig gemacht (Delete/Edit/Rewind/Neu)
+- [Löschen]-Pill unter jeder Antwort ergänzt den direkten Turn-Abbau inkl. Checkpoint-Rollback
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
