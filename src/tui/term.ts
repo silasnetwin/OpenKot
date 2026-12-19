@@ -59,7 +59,8 @@ export type KeyName =
   | "shift-home"
   | "shift-end"
   | "ctrl-shift-left"
-  | "ctrl-shift-right";
+  | "ctrl-shift-right"
+  | "f1";
 
 export interface MouseInfo {
   /** Roher Button-Code (0 = links, 64/65 = Wheel). */
@@ -142,6 +143,9 @@ const CSI_KEYS: Record<string, KeyName> = {
   "1;6D": "ctrl-shift-left",
   // Shift+Tab (Rückwärts-Tab, kommt als ESC [ Z).
   Z: "backtab",
+  // F1 als sicherer Alternativ-Trigger für die Befehlspalette.
+  "11~": "f1",
+  P: "f1",
 };
 
 const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;

@@ -178,6 +178,7 @@ import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
 import { checkForUpdate, resolveUpdateDir, runUpdate } from "../lib/updater.js";
 import {
   createSession,
+  deleteSession,
   listSessions,
   loadSession,
   saveSession,
@@ -1898,14 +1899,22 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   const providerOf = (record: SessionRecord): ProviderName =>
     (PROVIDERS as readonly string[]).includes(record.provider) ? (record.provider as ProviderName) : config.provider;
 
-  /** In-App Session-Auswahl (blickdichtes Overlay statt clack-Prompt). */
-  let sessionPicker: { items: SessionRecord[]; index: number } | null = null;
+  /** In-App Session-Auswahl: laden, löschen, umbenennen – ohne clack-Prompt. */
+  let sessionPicker: {
+    items: SessionRecord[];
+    index: number;
+    /** Projektordner-Session-Dir, aus der die Liste stammt. */
+    dir: string;
+    /** Aktiver Inline-Umbenennen-Modus (null = Liste). */
+    rename: { value: string } | null;
+    status: string | null;
+  } | null = null;
 
   const renderSessionPicker = (width: number): string[] => {
     const boxWidth = Math.min(84, Math.max(52, width - 12));
     const inner = boxWidth - 2;
-    const picker = sessionPicker ?? { items: [], index: 0 };
-    const budget = Math.max(4, term.size().rows - 10);
+    const picker = sessionPicker ?? { items: [], index: 0, dir: "", rename: null, status: null };
+    const budget = Math.max(4, term.size().rows - 12);
     const start = Math.max(0, Math.min(picker.index - Math.floor(budget / 2), Math.max(0, picker.items.length - budget)));
     const rows: string[] = [];
     for (const [offset, record] of picker.items.slice(start, start + budget).entries()) {
@@ -1922,13 +1931,39 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         ),
       );
     }
+    if (picker.items.length === 0) rows.push(padAnsi(chalk.gray(" Keine Sessions mehr – Esc schließt."), inner));
+
+    if (picker.rename) {
+      rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+      rows.push(
+        padAnsi(
+          ` ${brand.amber("›")} ${brand.white(picker.rename.value)}${brand.amber("▏")} ${chalk.gray("Enter speichert · Esc bricht ab")}`,
+          inner,
+        ),
+      );
+    }
+    if (picker.status) {
+      rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+      rows.push(padAnsi(` ${brand.amber("✓")} ${brand.sand(picker.status)}`, inner));
+    }
+
     rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
-    rows.push(padAnsi(chalk.gray(" ↑↓ wählen · Enter lädt die Session · Esc schließt"), inner));
+    rows.push(
+      padAnsi(
+        chalk.gray(" ↑↓ wählen · Enter laden · d löschen · r umbenennen · Esc schließt"),
+        inner,
+      ),
+    );
     return renderBox(" SESSIONS ", rows, boxWidth);
   };
 
   const refreshSessionPicker = (): void => {
-    screen.setOverlay((width) => (sessionPicker ? renderSessionPicker(width) : []));
+    screen.setOverlay(
+      (width) => (sessionPicker ? renderSessionPicker(width) : []),
+      null,
+      // Nur die Karte ist deckend – der Chat bleibt dahinter sichtbar.
+      { background: null },
+    );
     screen.renderNow();
   };
 
@@ -1941,35 +1976,114 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 
   const openSession = (): void => {
     // Sessions sind projektisoliert – der aktive Tab bestimmt das Projekt.
-    const all = listSessions(sessionsDir(activeTab.cwd));
+    const dir = sessionsDir(activeTab.cwd);
+    const all = listSessions(dir);
     if (all.length === 0) {
       recorder.line(hint("Noch keine gespeicherten Sessions – starte einfach einen Chat."));
       screen.renderNow();
       return;
     }
-    sessionPicker = { items: all.slice(0, 40), index: 0 };
+    sessionPicker = { items: all.slice(0, 40), index: 0, dir, rename: null, status: null };
     refreshSessionPicker();
+  };
+
+  /** Löscht die ausgewählte Session inklusive JSON-Datei und aktualisiert die Liste. */
+  const deletePickedSession = (): void => {
+    if (!sessionPicker) return;
+    const record = sessionPicker.items[sessionPicker.index];
+    if (!record) return;
+    const removed = deleteSession(record.id, sessionPicker.dir);
+    sessionPicker.items.splice(sessionPicker.index, 1);
+    if (sessionPicker.index >= sessionPicker.items.length) {
+      sessionPicker.index = Math.max(0, sessionPicker.items.length - 1);
+    }
+    sessionPicker.status = removed
+      ? `Session gelöscht: ${record.title}`
+      : `Session konnte nicht gelöscht werden: ${record.title}`;
+    if (sessionPicker.items.length === 0) sessionPicker.status += " – Esc schließt.";
   };
 
   const handleSessionPickerKey = (key: Key): void => {
     if (!sessionPicker) return;
+
+    // Inline-Umbenennen: Textfeld mit Enter/Esc.
+    if (sessionPicker.rename) {
+      switch (key.name) {
+        case "escape":
+        case "ctrl-c":
+          sessionPicker.rename = null;
+          break;
+        case "enter": {
+          const record = sessionPicker.items[sessionPicker.index];
+          const title = sessionPicker.rename.value.trim();
+          sessionPicker.rename = null;
+          if (record && title) {
+            record.title = title;
+            record.updatedAt = Date.now();
+            try {
+              saveSession(record, sessionPicker.dir);
+              sessionPicker.status = `Umbenannt: ${title}`;
+            } catch {
+              sessionPicker.status = "Umbenennen fehlgeschlagen.";
+            }
+          }
+          break;
+        }
+        case "char":
+          sessionPicker.rename.value += key.text ?? "";
+          break;
+        case "paste":
+          sessionPicker.rename.value += (key.text ?? "").replace(/\r\n|\r|\n/g, " ");
+          break;
+        case "backspace":
+          sessionPicker.rename.value = sessionPicker.rename.value.slice(0, -1);
+          break;
+        case "ctrl-u":
+          sessionPicker.rename.value = "";
+          break;
+        default:
+          return;
+      }
+      refreshSessionPicker();
+      return;
+    }
+
     switch (key.name) {
       case "escape":
       case "ctrl-c":
         closeSessionPicker();
         return;
       case "up":
+        if (sessionPicker.items.length === 0) return;
         sessionPicker.index =
           (sessionPicker.index - 1 + sessionPicker.items.length) % sessionPicker.items.length;
+        sessionPicker.status = null;
         break;
       case "down":
+        if (sessionPicker.items.length === 0) return;
         sessionPicker.index = (sessionPicker.index + 1) % sessionPicker.items.length;
+        sessionPicker.status = null;
+        break;
+      case "delete":
+        deletePickedSession();
         break;
       case "enter": {
         const record = sessionPicker.items[sessionPicker.index];
         closeSessionPicker();
         if (record) void loadSessionRecord(record);
         return;
+      }
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "d") deletePickedSession();
+        else if (text === "r") {
+          const record = sessionPicker.items[sessionPicker.index];
+          if (record) {
+            sessionPicker.rename = { value: record.title };
+            sessionPicker.status = null;
+          }
+        } else return;
+        break;
       }
       default:
         return;
@@ -4301,8 +4415,8 @@ Bei Konflikten gilt diese Datei.
     showNextConfirm();
   };
 
-  const openPalette = (): void => {
-    palette = { query: "", selected: 0 };
+  const openPalette = (query = ""): void => {
+    palette = { query, selected: 0 };
     screen.setOverlay((width) =>
       renderPaletteBox({ query: palette?.query ?? "", selected: palette?.selected ?? 0, width }),
     );
@@ -4326,9 +4440,13 @@ Bei Konflikten gilt diese Datei.
         palette.selected = items.length === 0 ? 0 : (palette.selected + 1) % items.length;
         break;
       case "enter": {
+        // Beginnt die Eingabe mit "/", ist die Palette ein Slash-Command-Feld:
+        // Enter führt den getippten Befehl aus (alle Befehle bleiben erreichbar).
+        const query = palette.query.trim();
         const pick = items[palette.selected];
         closePalette();
-        if (pick) await runAction(pick.value);
+        if (query.startsWith("/")) await handleSlash(query);
+        else if (pick) await runAction(pick.value);
         return;
       }
       case "char":
@@ -5902,7 +6020,17 @@ Bei Konflikten gilt diese Datei.
     }
 
     switch (key.name) {
+      case "f1":
+        // Sicherer Alternativ-Trigger zur Befehlspalette (falls Ctrl+K lokal hängt).
+        openPalette();
+        break;
       case "char":
+        // "/" auf leerer Eingabe öffnet die Palette als Slash-Command-Feld –
+        // alle Befehle bleiben über die Filterzeile erreichbar.
+        if (key.text === "/" && !inputValue && !selectionRange()) {
+          openPalette("/");
+          break;
+        }
         insertText(key.text ?? "");
         historyIndex = -1;
         break;

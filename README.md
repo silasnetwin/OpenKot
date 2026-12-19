@@ -117,7 +117,7 @@ ok check        # oder direkt: Änderungen prüfen
 | Command | Bedeutung |
 | --- | --- |
 | `/new` | Neuen leeren Chat starten |
-| `/sessions` | Gespeicherte Chats laden (interaktive Liste) |
+| `/sessions` | Gespeicherte Chats des Projekts verwalten: `Enter` laden, `d`/`Entf` löschen, `r` inline umbenennen |
 | `/rename <titel>` | Session umbenennen |
 | `/commands` | Command-Palette öffnen (auch `Ctrl+K`) |
 | `/settings` | Einstellungen öffnen: Theme, Tonfall, Kontext, Rechte, Memory (auch `Ctrl+P`) |
@@ -156,7 +156,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
 
-Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Context-Dropdown (Dateien/Ordner + `@diff`, `@staged`, `@log`, `@tree`, `@memory`; `↑↓` wählt, `Tab`/`Enter` hängt an), angehängte Pills lassen sich per Klick auf `[× …]` oder `Backspace` bei leerer Eingabe entfernen. `Ctrl+K` öffnet die Palette, `Ctrl+P` die Einstellungen, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9`, `Ctrl+Tab`, `Ctrl+PageUp/Down`, `Alt+←/→`, `Shift+Tab` und `/tab 1..9` wechseln (Windows Terminal fängt `Ctrl+Tab` oft selbst ab – die Alternativen funktionieren immer), `Alt+M` pausiert das Maus-Tracking für native Textauswahl (der Footer zeigt `[Auswahl: AN]`), `Ctrl+E` (leere Eingabe) öffnet die Nachrichten-Auswahl, `Esc Esc` ebenso. In der Eingabe: `Shift+←/→/↑/↓/Pos1/Ende` markiert, `Ctrl+Shift+←/→` markiert wortweise, `Ctrl+A` alles, `Ctrl+C/X/V` kopieren/ausschneiden/einfügen (mit Auswahl kopiert `Ctrl+C` nur, ohne Auswahl bricht es den laufenden Turn ab), `Ctrl+Z/Y` rückgängig/wiederholen, `Ctrl+Backspace/Entf` löscht Wörter, `Ctrl+U` leert die Zeile, `PageUp/PageDown` scrollt im Verlauf.
+Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Context-Dropdown (Dateien/Ordner + `@diff`, `@staged`, `@log`, `@tree`, `@memory`; `↑↓` wählt, `Tab`/`Enter` hängt an), angehängte Pills lassen sich per Klick auf `[× …]` oder `Backspace` bei leerer Eingabe entfernen. `Ctrl+K` (oder `F1`, oder `/` bei leerer Eingabe) öffnet die Palette, `Ctrl+P` die Einstellungen, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9`, `Ctrl+Tab`, `Ctrl+PageUp/Down`, `Alt+←/→`, `Shift+Tab` und `/tab 1..9` wechseln (Windows Terminal fängt `Ctrl+Tab` oft selbst ab – die Alternativen funktionieren immer), `Alt+M` pausiert das Maus-Tracking für native Textauswahl (der Footer zeigt `[Auswahl: AN]`), `Ctrl+E` (leere Eingabe) öffnet die Nachrichten-Auswahl, `Esc Esc` ebenso. In der Eingabe: `Shift+←/→/↑/↓/Pos1/Ende` markiert, `Ctrl+Shift+←/→` markiert wortweise, `Ctrl+A` alles, `Ctrl+C/X/V` kopieren/ausschneiden/einfügen (mit Auswahl kopiert `Ctrl+C` nur, ohne Auswahl bricht es den laufenden Turn ab), `Ctrl+Z/Y` rückgängig/wiederholen, `Ctrl+Backspace/Entf` löscht Wörter, `Ctrl+U` leert die Zeile, `PageUp/PageDown` scrollt im Verlauf.
 
 ## TUI-Workspace
 

@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Alt+M-Doppelbelegung behoben: nur noch Text-Auswahl, Mikrofon auf Alt+R (v0.31.0)
+- Ctrl+K-Alternativen und /sessions-Modal mit Löschen/Umbenennen (v0.32.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -118,6 +118,8 @@
 - NACHRICHTEN-Overlay (/rewind, Ctrl+E) rendert ohne Vollbild-Maske (background:null) nur als zentrierte Karte
 - Alt+M ist jetzt ausschließlich Text-Auswahl-Modus (Mouse-Tracking aus/an, Footer-Indikator live); Mikrofon-Aufnahme läuft über Alt+R (Start/Stopp), /mic bleibt
 - Alt+M wird vor der Mic-State-Logik behandelt, damit auch während einer Aufnahme nie das Mikrofon statt der Auswahl reagiert
+- Palette-Trigger: Ctrl+K, F1 (neuer KeyName, CSI 11~/P) und "/" auf leerer Eingabe; in der Palette führt Enter bei "/"-Query den Slash-Befehl aus, damit alle Befehle erreichbar bleiben
+- /sessions-Overlay: ohne Vollbild-Maske (background:null), Aktionen Enter laden · d/Entf löschen (Datei + Live-Liste) · r inline umbenennen, Footer zeigt die Shortcuts
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
