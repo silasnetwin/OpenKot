@@ -77,37 +77,74 @@ export interface VisualLine {
 }
 
 /**
+ * Bricht einen Abschnitt (ohne \n) an Wortgrenzen auf höchstens max Zellen um.
+ * Wörter bleiben ganz; nur ein einzelnes Wort, das breiter als die Zeile ist,
+ * wird hart getrennt. Das Leerzeichen am Umbruch bleibt am Zeilenende.
+ */
+function wrapParagraph(
+  value: string,
+  start: number,
+  end: number,
+  max: number,
+): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let lineStart = start;
+  while (lineStart < end) {
+    let width = 0;
+    let breakAt = -1;
+    let hardAt = -1;
+    for (const part of segmenter.segment(value.slice(lineStart, end))) {
+      const index = lineStart + part.index;
+      const cellWidth = stringWidth(part.segment);
+      if (width > 0 && width + cellWidth > max) {
+        hardAt = index;
+        break;
+      }
+      width += cellWidth;
+      if (part.segment === " ") breakAt = index + 1;
+    }
+    if (hardAt === -1) {
+      // Rest passt komplett.
+      spans.push({ start: lineStart, end });
+      break;
+    }
+    if (breakAt > lineStart) {
+      // An der letzten Wortgrenze umbrechen.
+      spans.push({ start: lineStart, end: breakAt });
+      lineStart = breakAt;
+    } else if (value[hardAt] === " ") {
+      // Genau auf einem Leerzeichen umgebrochen: nicht in die nächste Zeile ziehen.
+      spans.push({ start: lineStart, end: hardAt });
+      lineStart = hardAt + 1;
+    } else {
+      // Einzelnes überlanges Wort: hart trennen.
+      spans.push({ start: lineStart, end: hardAt });
+      lineStart = hardAt;
+    }
+  }
+  if (spans.length === 0) spans.push({ start, end });
+  return spans;
+}
+
+/**
  * Visuelle Zeilen eines Textes bei gegebener Breite – exakt wie die
- * Eingabebox rendert: explizite \n bleiben, lange Zeilen brechen hart
- * an der Breite (Graphem für Graphem, breite Zeichen zählen doppelt).
+ * Eingabebox rendert: explizite \n bleiben, lange Zeilen brechen bevorzugt
+ * an Wortgrenzen (nur überlange Wörter hart), breite Zeichen zählen doppelt.
+ * Cursor, Pfeil-Bewegung und Auswahl-Highlighting arbeiten auf denselben
+ * start/end-Bereichen.
  */
 export function visualLines(value: string, width: number): VisualLine[] {
   const max = Math.max(4, width);
   if (!value) return [{ text: "", start: 0, end: 0 }];
   const lines: VisualLine[] = [];
-  let line = "";
-  let lineStart = 0;
-  let lineWidth = 0;
-  for (const part of segmenter.segment(value)) {
-    const { segment, index } = part as { segment: string; index: number };
-    if (segment === "\n") {
-      lines.push({ text: line, start: lineStart, end: index });
-      line = "";
-      lineWidth = 0;
-      lineStart = index + 1;
-      continue;
+  let paragraphStart = 0;
+  for (let index = 0; index <= value.length; index++) {
+    if (index < value.length && value[index] !== "\n") continue;
+    for (const span of wrapParagraph(value, paragraphStart, index, max)) {
+      lines.push({ text: value.slice(span.start, span.end), start: span.start, end: span.end });
     }
-    const cellWidth = stringWidth(segment);
-    if (lineWidth > 0 && lineWidth + cellWidth > max) {
-      lines.push({ text: line, start: lineStart, end: index });
-      line = "";
-      lineWidth = 0;
-      lineStart = index;
-    }
-    line += segment;
-    lineWidth += cellWidth;
+    paragraphStart = index + 1;
   }
-  lines.push({ text: line, start: lineStart, end: value.length });
   return lines;
 }
 

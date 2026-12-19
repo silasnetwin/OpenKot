@@ -648,6 +648,26 @@ function check(condition: boolean, label: string): void {
   const clampedDown = visualVerticalTarget(long, 19, 1, 10, 9);
   check(clampedDown?.index === 26, "Untere kurze Zeile wird auf ihr Ende geklemmt");
 
+  // 7g3) Wortumbruch in der Eingabe: Wörter bleiben ganz.
+  const wrappedWords = visualLines("lange Chat-History Zeile", 12);
+  check(
+    wrappedWords.map((line) => line.text).join("|") === "lange |Chat-History|Zeile",
+    "Wortumbruch trennt keine Wörter",
+  );
+  const splitLong = visualLines("Chat-History", 6);
+  check(
+    splitLong.length === 2 && splitLong[0].text === "Chat-H" && splitLong[1].text === "istory",
+    "Überlanges Einzelwort wird notfalls hart getrennt",
+  );
+  const wordCursor = visualCursor("lange Chat-History Zeile", 8, 12);
+  check(wordCursor.row === 1 && wordCursor.col === 2, "Cursor-Spalte zählt auf der wortweise umbrochenen Zeile");
+  const wordUp = visualVerticalTarget("lange Chat-History Zeile", 8, -1, 12, null);
+  check(wordUp?.index === 2 && wordUp?.desiredCol === 2, "Hoch bewegt sich auf wortweise umbrochenen Zeilen");
+  const wordDown = visualVerticalTarget("lange Chat-History Zeile", wordUp?.index ?? 0, 1, 12, wordUp?.desiredCol ?? null);
+  check(wordDown?.index === 8, "Runter kehrt zur Ausgangsstelle zurück");
+  const wordLine = visualLines("lange Chat-History Zeile", 12)[1];
+  check(wordLine.start === 6 && wordLine.end === 18, "Auswahl-Bereich deckt das ganze Wort");
+
   // Shift-Bewegungen: Anker bleibt am Startpunkt der Auswahl.
   const first = extendSelection(5, null, 8);
   check(first.anchor === 5 && first.cursor === 8, "Erste Shift-Bewegung setzt den Anker am Start");
@@ -1129,6 +1149,13 @@ function check(condition: boolean, label: string): void {
   check(stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich aktualisieren");
   screen.clearBtw();
   check(!stripAnsi(screen.compose().join("\n")).includes("Neue Antwort"), "BTW-Karte lässt sich schließen");
+
+  // Wortumbruch in der Eingabebox: kein zerschnittenes Wort.
+  const narrow = new Screen(fakeTerm(40, 24), stats, { title: "Umbruch" });
+  narrow.setInput("Chat-History ist wirklich sehr interessant", 12);
+  const narrowRows = narrow.compose().map((line) => stripAnsi(line));
+  check(narrowRows.some((row) => row.includes("Chat-History")), "Eingabe bricht an Wortgrenzen um (Chat-History bleibt ganz)");
+  check(!narrowRows.some((row) => /Chat-Hist(?!ory)/.test(row)), "Kein abgeschnittenes Chat-Hist am Zeilenende");
 }
 
 // 7n) SOUL.md: globale Datei, lokale Ergänzung, getrennte Prompt-Blöcke & Vorschau.

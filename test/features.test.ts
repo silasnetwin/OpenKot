@@ -2438,6 +2438,61 @@ try {
     check(wheelDirection(68) === 1 && wheelDirection(69) === -1, "Shift/Ctrl-Bits ändern die Rad-Richtung nicht");
     check(wheelDirection(0) === 0 && wheelDirection(35) === 0, "Normale Klicks sind kein Rad");
 
+    // Alle Pfeil-/Modifier-Kombinationen: bekannter Key oder still geschluckt,
+    // aber niemals Geister-Text in der Eingabe.
+    const combos: Array<[string, string | null]> = [
+      ["\x1b[A", "up"],
+      ["\x1b[B", "down"],
+      ["\x1b[C", "right"],
+      ["\x1b[D", "left"],
+      ["\x1bOA", "up"],
+      ["\x1bOD", "left"],
+      ["\x1b[1;2A", "shift-up"],
+      ["\x1b[1;2B", "shift-down"],
+      ["\x1b[1;2C", "shift-right"],
+      ["\x1b[1;2D", "shift-left"],
+      ["\x1b[1;5C", "ctrl-right"],
+      ["\x1b[1;5D", "ctrl-left"],
+      ["\x1b[1;5A", null],
+      ["\x1b[1;5B", null],
+      ["\x1b[1;6C", "ctrl-shift-right"],
+      ["\x1b[1;6D", "ctrl-shift-left"],
+      ["\x1b[1;6A", null],
+      ["\x1b[1;6B", null],
+      ["\x1b[H", "home"],
+      ["\x1b[F", "end"],
+      ["\x1b[1~", "home"],
+      ["\x1b[4~", "end"],
+      ["\x1b[1;2H", "shift-home"],
+      ["\x1b[1;2F", "shift-end"],
+    ];
+    for (const [sequence, expected] of combos) {
+      const keys = parseAll(sequence);
+      const label = sequence.replace(/\x1b/g, "ESC");
+      check(keys.every((key) => key.name !== "char"), `${label} erzeugt keinen Geister-Text`);
+      if (expected) check(keys[0]?.name === expected, `${label} wird als ${expected} geparst`);
+    }
+
+    // Windows-Terminal-Erweiterungen (win32-input-mode, CSI-u) werden geschluckt.
+    check(parseAll("\x1b[38;0;65;1;0;0;0;0_").length === 0, "win32-input-mode-Sequenz erzeugt keinen Text");
+    check(parseAll("\x1b[65;1u").length === 0, "CSI-u-Sequenz erzeugt keinen Text");
+
+    // Fragmentierte Chunks werden gepuffert und vollständig geparst.
+    const fragmented = new KeyStream();
+    check(fragmented.feed("\x1b[1;2").length === 0, "Unvollständige CSI wird gepuffert");
+    const completed = fragmented.feed("A");
+    check(completed.length === 1 && completed[0].name === "shift-up", "Geteilte CSI wird als Shift+Up erkannt");
+    const win32 = new KeyStream();
+    check(win32.feed("\x1b[38;0;65").length === 0, "Unvollständige win32-Sequenz wird gepuffert");
+    check(win32.feed(";1;0_").length === 0, "Vollständige win32-Sequenz bleibt stumm");
+
+    // Nach dem Esc-Timeout wird eine Fortsetzung rekonstruiert statt getippt.
+    const loneSplit = new KeyStream();
+    loneSplit.feed("\x1b");
+    check(loneSplit.expire()[0]?.name === "escape", "Alleiniges Esc kommt nach Timeout");
+    const recovered = loneSplit.feed("[1;5D");
+    check(recovered.length === 1 && recovered[0].name === "ctrl-left", "Fortsetzung nach Esc-Timeout wird als Sequenz gelesen");
+
     // In Chunks zerrissene Mausrad-Salve: kein einziges Zeichen darf als Text landen.
     const chunked = new KeyStream();
     const splitKeys = [...chunked.feed("\x1b[<64;22"), ...chunked.feed(";43M")];

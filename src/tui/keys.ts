@@ -230,14 +230,18 @@ export function parseKeySequence(input: string): ParsedKey | null {
     if (buffer[0] === "\x1b") {
       if (buffer.length === 1) return null; // entscheidet der Escape-Timer
       if (buffer[1] === "[") {
-        const match = /^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(buffer);
+        // Volle CSI-Grammatik: Parameter, Intermediate und Finalbyte (@-~).
+        // So werden auch Windows-Terminal-Sequenzen wie \x1b[38;0;65;1;..._
+        // oder CSI-u (\x1b[65;1u) komplett geschluckt statt als Text zu enden.
+        const match = /^\x1b\[([0-9;:?<=>]*)([ -/]*)([@-~])/.exec(buffer);
         if (!match) {
-          // Unbekannte/abgeschnittene Sequenz: bei Überlänge verwerfen, sonst warten.
-          if (buffer.length > 12) return { key: { name: "escape" }, rest: buffer.slice(2) };
+          // Abgeschnittene Sequenz: warten. Bei Überlänge ohne Finalbyte
+          // komplett verwerfen – niemals den Rest als Text ausgeben.
+          if (buffer.length > 64) return { key: { name: "escape" }, rest: "" };
           return null;
         }
         buffer = buffer.slice(match[0].length);
-        const name = CSI_KEYS[`${match[1]}${match[2]}`];
+        const name = CSI_KEYS[`${match[1]}${match[3]}`];
         if (name) return { key: { name }, rest: buffer };
         continue; // unbekannte Sequenz still überspringen
       }
@@ -281,6 +285,8 @@ export function parseKeySequence(input: string): ParsedKey | null {
  */
 export class KeyStream {
   private buffer = "";
+  /** Nach einem alleinigen/verworfenen ESC: nächster Chunk könnte der Rest sein. */
+  private afterEscape = false;
 
   /** Noch nicht entschiedener Rest (wartet auf den nächsten Chunk oder Timeout). */
   get pending(): string {
@@ -289,6 +295,12 @@ export class KeyStream {
 
   /** Füttert den nächsten dekodierten Chunk und liefert alle fertigen Keys. */
   feed(chunk: string): Key[] {
+    // Kam der Rest einer abgebrochenen Sequenz? Dann als Sequenz rekonstruieren –
+    // nie als Text tippen. Nur CSI-artige Fortsetzungen (Zahl, <, ?, ;) zählen.
+    if (this.afterEscape) {
+      this.afterEscape = false;
+      if (/^\[[\d;:?<=>]/.test(chunk)) chunk = `\x1b${chunk}`;
+    }
     this.buffer += chunk;
     return this.drain(true);
   }
@@ -300,10 +312,12 @@ export class KeyStream {
   expire(): Key[] {
     if (this.buffer === "\x1b") {
       this.buffer = "";
+      this.afterEscape = true;
       return [{ name: "escape" }];
     }
     if (this.buffer.startsWith("\x1b")) {
       this.buffer = "";
+      this.afterEscape = true;
       return [];
     }
     return this.drain(false);
