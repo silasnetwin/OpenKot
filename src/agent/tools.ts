@@ -780,7 +780,8 @@ function makeGitInfoTool(runtime: ToolRuntime) {
 
 function makeRunCommandTool(runtime: ToolRuntime) {
   return tool({
-    description: "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git).",
+    description:
+      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Auch zum lokalen Öffnen von Dateien/Ordnern/URLs nutzen (Windows: code <datei> oder start \"\" \"<pfad>\", explorer.exe \"<ordner>\"; macOS: open; Linux: xdg-open).",
     inputSchema: z.object({
       command: z.string().describe("Befehl, z. B. 'npm test'"),
       cwd: z.string().optional().describe("Unterverzeichnis, default: cwd"),

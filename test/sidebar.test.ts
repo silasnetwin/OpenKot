@@ -867,6 +867,10 @@ function check(condition: boolean, label: string): void {
     "Ausgewogener Ton ist freundlich",
   );
   check(prompt.includes("niemals") && prompt.includes("Wie kann ich Ihnen helfen?"), "System-Prompt verbietet das Siezen konkret");
+  check(
+    prompt.includes("runCommand") && prompt.includes("explorer.exe") && prompt.includes("xdg-open"),
+    "System-Prompt erklärt das lokale Öffnen von Dateien/Ordnern über runCommand",
+  );
 }
 
 // 7k) Action-Pills & Code-Box: klickbare Regionen mit stabilen Referenzen.
