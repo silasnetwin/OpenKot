@@ -2512,6 +2512,16 @@ try {
     check(fragmented.feed("\x1b[1;2").length === 0, "Unvollständige CSI wird gepuffert");
     const completed = fragmented.feed("A");
     check(completed.length === 1 && completed[0].name === "shift-up", "Geteilte CSI wird als Shift+Up erkannt");
+
+    // Chunk-Batching: ein stdin-Chunk = ein Batch, Renders erst am Ende.
+    const batchLog: string[] = [];
+    const batchStream = new KeyStream({
+      onBatchStart: () => batchLog.push(`start:${batchStream.isBatching}`),
+      onBatchEnd: (keys) => batchLog.push(`end:${batchStream.isBatching}:${keys.length}`),
+    });
+    const batchKeys = batchStream.feed("\x1b[A\x1b[B");
+    check(batchKeys.length === 2, "Ein Chunk mit zwei Sequenzen liefert zwei Keys");
+    check(batchLog.join(",") === "start:true,end:false:2", "Ein stdin-Chunk ergibt genau einen Batch");
     const win32 = new KeyStream();
     check(win32.feed("\x1b[38;0;65").length === 0, "Unvollständige win32-Sequenz wird gepuffert");
     check(win32.feed(";1;0_").length === 0, "Vollständige win32-Sequenz bleibt stumm");

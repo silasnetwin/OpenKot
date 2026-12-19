@@ -6080,8 +6080,8 @@ Bei Konflikten gilt diese Datei.
     if (!inputValue && historyIndex === -1) {
       if (burst) {
         cancelEdgeArrow();
-        // Auch das erste, zurückgehaltene Event scrollen (2 Rasten).
-        screen.scrollLines(direction === -1 ? 6 : -6, true);
+        // Auch das erste, zurückgehaltene Event scrollen (2 Rasten à 6 Zeilen).
+        screen.scrollLines(direction === -1 ? 12 : -12, true);
         return;
       }
       // Einzeldruck: nach kurzer Prüfpause entscheiden, ob ein Burst folgt.
@@ -6526,9 +6526,9 @@ Bei Konflikten gilt diese Datei.
       if (screen.isEmptyState) return;
       // Nur im linken Chat-Bereich scrollen, nicht über der Sidebar.
       if (!screen.inChatArea(mouse.x - 1)) return;
-      // 3 Zeilen pro Raste; hält die Position, wenn gerade gestreamt wird.
+      // 6 Zeilen pro Raste (feiner geht es über die Scrollbar-Pfeile);
       // deferred: mehrere Wheel-Events desselben Fensters ergeben einen Frame.
-      screen.scrollLines(wheel * 3, true);
+      screen.scrollLines(wheel * 6, true);
       return;
     }
     // Motion-Events (nur während eines Thumb-Zugs aktiv): Thumb folgt dem Zeiger.

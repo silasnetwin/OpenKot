@@ -1139,6 +1139,27 @@ function check(condition: boolean, label: string): void {
   const nearThumb = nearRows.filter((row) => row[nearColumn] === "█").length;
   const nearTrack = nearRows.filter((row) => row[nearColumn] === "│").length + nearThumb;
   check(nearThumb >= 1 && nearThumb <= Math.max(1, Math.round(nearTrack * 0.6)), "Thumb hat eine saubere Maximalproportion");
+
+  // Chat-Zeilen-Cache: reines Scrollen rendert keine Nachricht neu.
+  const cached = new Screen(fakeTerm(80, 24), stats, { title: "Cache" });
+  for (let i = 0; i < 40; i++) cached.writeLine(`Zeile ${i}`);
+  cached.writeCard("Karte", 3);
+  cached.compose(); // Cache füllen
+  let entryRenders = 0;
+  const cacheAccess = cached as unknown as {
+    renderEntryCached: (entry: unknown, width: number) => unknown;
+  };
+  const originalRender = cacheAccess.renderEntryCached.bind(cached);
+  cacheAccess.renderEntryCached = (entry, width) => {
+    entryRenders++;
+    return originalRender(entry, width);
+  };
+  cached.scrollLines(6);
+  cached.compose();
+  check(entryRenders === 0, "Scrollen rendert keine Nachricht neu (Chat-Zeilen-Cache)");
+  cached.writeLine("neue Zeile");
+  cached.compose();
+  check(entryRenders > 0, "Neuer Log-Inhalt baut den Cache neu");
 }
 
 // 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.

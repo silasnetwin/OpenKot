@@ -305,10 +305,25 @@ export function parseKeySequence(input: string): ParsedKey | null {
  * zurück, bis der Rest da ist. So wird eine mitten im \x1b[...-Stream
  * zerrissene Mausrad-Salve nie teilweise als Text interpretiert.
  */
+export interface KeyStreamBatch {
+  /** Wird vor dem Parsen eines stdin-Chunks gerufen (Batch beginnt). */
+  onBatchStart?: () => void;
+  /** Wird nach dem Parsen gerufen – hier genau ein Render anstoßen, nicht pro Key. */
+  onBatchEnd?: (keys: Key[]) => void;
+}
+
 export class KeyStream {
   private buffer = "";
   /** Nach einem alleinigen/verworfenen ESC: nächster Chunk könnte der Rest sein. */
   private afterEscape = false;
+  private batching = false;
+
+  constructor(private readonly batch: KeyStreamBatch = {}) {}
+
+  /** Wird gerade ein stdin-Chunk geparst? Dann keine Zwischen-Renders. */
+  get isBatching(): boolean {
+    return this.batching;
+  }
 
   /** Noch nicht entschiedener Rest (wartet auf den nächsten Chunk oder Timeout). */
   get pending(): string {
@@ -324,7 +339,16 @@ export class KeyStream {
       if (/^\[[\d;:?<=>]/.test(chunk)) chunk = `\x1b${chunk}`;
     }
     this.buffer += chunk;
-    return this.drain(true);
+    this.batching = true;
+    this.batch.onBatchStart?.();
+    let keys: Key[] = [];
+    try {
+      keys = this.drain(true);
+    } finally {
+      this.batching = false;
+    }
+    this.batch.onBatchEnd?.(keys);
+    return keys;
   }
 
   /**

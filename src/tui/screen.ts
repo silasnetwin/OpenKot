@@ -115,6 +115,17 @@ interface EntryRender {
   hits: Array<{ row: number; start: number; end: number; action: ScreenPill["action"]; ref: number; label: string }>;
 }
 
+/** Fertig gerenderte Chat-Zeilen des gesamten Logs (Chat-Panel-Cache). */
+interface ChatLinesCache {
+  width: number;
+  version: number;
+  theme: ThemeName;
+  lines: string[];
+  /** Zeilen-Startindex pro Log-Eintrag (für Klick-Regionen). */
+  entryStarts: number[];
+  renders: EntryRender[];
+}
+
 const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MAX_LOG_LINES = 4000;
 const MAX_INPUT_LINES = 5;
@@ -174,8 +185,8 @@ export class Screen {
   private folder: string;
   private services: ServiceStatus[] = [];
   private renderTimer: NodeJS.Timeout | null = null;
-  /** Laufender setImmediate-Frame für Scroll-Events. */
-  private scrollImmediate: NodeJS.Immediate | null = null;
+  /** Laufender 16-ms-Frame für Scroll-Events (max. 60 FPS). */
+  private scrollTimer: NodeJS.Timeout | null = null;
   /** Reentrancy-Schutz: nie zwei Frames gleichzeitig schreiben. */
   private rendering = false;
   private renderAgain = false;
@@ -186,13 +197,18 @@ export class Screen {
    * gestreamt wird, wächst der Offset mit, damit die Ansicht nicht wegreißt.
    */
   private scrollPin: number | null = null;
-  /** Zählt Log-Änderungen für den Zeilen-Cache (Scroll-Klemmung). */
-  private logVersion = 0;
+  /** Zählt Log-Änderungen für den Zeilen-Cache (Teil-Updates zählen mit). */
+  private logContentVersion = 0;
   private codeRefCounter = 0;
   private codePayloads = new Map<number, string>();
   /** Klick-Regionen des zuletzt gezeichneten Frames (Pills, User-Karten). */
   private logHits: LogHit[] = [];
-  private totalCache: { width: number; version: number; total: number } | null = null;
+  /**
+   * Fertig gerenderte Chat-Zeilen des gesamten Logs. Wird nur neu gebaut, wenn
+   * sich Log-Inhalt, Chatbreite oder Theme ändern – reines Scrollen schneidet
+   * daraus nur noch den sichtbaren Ausschnitt.
+   */
+  private linesCache: ChatLinesCache | null = null;
   /** Zuletzt gezeichnetes Chat-Viewport – Basis für exaktes Scrollen. */
   private lastChatHeight = 20;
   private lastLeftWidth = 80;
@@ -268,7 +284,7 @@ export class Screen {
 
   private pushLog(entry: LogEntry): void {
     this.logLines.push(entry);
-    this.logVersion++;
+    this.logContentVersion++;
     if (this.logLines.length > MAX_LOG_LINES) {
       this.logLines.splice(0, this.logLines.length - MAX_LOG_LINES);
     }
@@ -278,7 +294,7 @@ export class Screen {
     const text = this.partial + chunk;
     const parts = text.split("\n");
     this.partial = parts.pop() ?? "";
-    this.logVersion++;
+    // Nur komplette Zeilen ändern den Inhalt; der Partial wird live gerendert.
     for (const part of parts) this.pushLog(part);
   }
 
@@ -366,7 +382,7 @@ export class Screen {
       if (typeof entry !== "object" || !("race" in entry) || entry.race.id !== id) continue;
       entry.race[side].text = text;
       entry.race[side].done = done;
-      this.logVersion++;
+      this.logContentVersion++;
       return;
     }
   }
@@ -377,7 +393,7 @@ export class Screen {
       if (typeof entry !== "object" || !("btw" in entry) || entry.btw.id !== id) continue;
       entry.btw.text = text;
       entry.btw.pending = pending;
-      this.logVersion++;
+      this.logContentVersion++;
       return;
     }
   }
@@ -386,7 +402,7 @@ export class Screen {
   clearBtw(): void {
     const before = this.logLines.length;
     this.logLines = this.logLines.filter((entry) => typeof entry === "string" || !("btw" in entry));
-    if (this.logLines.length !== before) this.logVersion++;
+    if (this.logLines.length !== before) this.logContentVersion++;
   }
 
   /** Schneidet das Log auf `length` Einträge zurück (Edit/Löschen/Regenerate). */
@@ -395,7 +411,7 @@ export class Screen {
     if (next === this.logLines.length) return;
     this.logLines.length = next;
     this.partial = "";
-    this.logVersion++;
+    this.logContentVersion++;
     this.scrollOffset = 0;
     this.scrollPin = null;
   }
@@ -405,10 +421,9 @@ export class Screen {
     this.partial = "";
     this.scrollOffset = 0;
     this.scrollPin = null;
-    this.logVersion++;
+    this.logContentVersion++;
     this.logHits = [];
     this.codePayloads.clear();
-    this.totalCache = null;
     this.entryCache.clear();
     this.textCache.clear();
   }
@@ -1162,46 +1177,73 @@ export class Screen {
   }
 
   /**
-   * Fenster auf das Log: zeigt die letzten `height` Zeilen, um `offset` Zeilen
-   * nach oben verschoben. Liefert Klick-Regionen relativ zum Fenster.
+   * Alle fertig gerenderten Chat-Zeilen (inkl. Startindex pro Log-Eintrag).
+   * Der Cache hängt nur an Log-Inhalt, Chatbreite und Theme – Scrollen ändert
+   * nichts davon, also kostet ein Scroll-Frame nur noch ein slice().
    */
-  private visibleLog(width: number, height: number, offset = 0): { lines: string[]; hits: LogHit[] } {
-    const all: LogEntry[] = [...this.logLines, ...(this.partial ? [this.partial] : [])];
-    const want = height + Math.max(0, offset);
-    const rendered: EntryRender[] = [];
-    let total = 0;
-    for (let index = all.length - 1; index >= 0 && total < want; index--) {
-      const entry = this.renderEntryCached(all[index], width);
-      rendered.unshift(entry);
-      total += entry.lines.length;
+  private chatLines(width: number): ChatLinesCache {
+    const theme = activeThemeName();
+    const cache = this.linesCache;
+    if (cache && cache.width === width && cache.version === this.logContentVersion && cache.theme === theme) {
+      return cache;
     }
-    const overflow = Math.max(0, total - want);
     const lines: string[] = [];
-    const hits: LogHit[] = [];
-    let row = 0;
-    for (const entry of rendered) {
-      for (let index = 0; index < entry.lines.length; index++) {
-        const at = row + index - overflow;
-        if (at < 0) continue;
-        if (at >= want) break;
-        lines.push(entry.lines[index]);
-        for (const hit of entry.hits) if (hit.row === index) hits.push({ ...hit, row: at });
-      }
-      row += entry.lines.length;
+    const entryStarts: number[] = [];
+    const renders: EntryRender[] = [];
+    for (const entry of this.logLines) {
+      const render = this.renderEntryCached(entry, width);
+      entryStarts.push(lines.length);
+      renders.push(render);
+      for (const line of render.lines) lines.push(line);
     }
-    return { lines: lines.slice(0, height), hits: hits.filter((hit) => hit.row < height) };
+    this.linesCache = { width, version: this.logContentVersion, theme, lines, entryStarts, renders };
+    return this.linesCache;
+  }
+
+  /** Partial (noch offene Streaming-Zeile) als visuelle Zeilen. */
+  private partialLines(width: number): string[] {
+    return this.partial ? wrapAnsi(this.partial, width) : [];
   }
 
   /** Alle gerenderten Zeilen des Logs – Basis für die exakte Scroll-Klemmung. */
   private totalLogLines(width: number): number {
-    if (this.totalCache && this.totalCache.width === width && this.totalCache.version === this.logVersion) {
-      return this.totalCache.total;
+    return this.chatLines(width).lines.length + this.partialLines(width).length;
+  }
+
+  /**
+   * Fenster auf das Log: zeigt die letzten `height` Zeilen, um `offset` Zeilen
+   * nach oben verschoben. Liefert Klick-Regionen relativ zum Fenster.
+   */
+  private visibleLog(width: number, height: number, offset = 0): { lines: string[]; hits: LogHit[] } {
+    const cache = this.chatLines(width);
+    const partial = this.partialLines(width);
+    const total = cache.lines.length + partial.length;
+    const want = height + Math.max(0, offset);
+    const start = Math.max(0, total - want);
+    const end = Math.min(total, start + height);
+
+    // Nur den sichtbaren Ausschnitt aus dem gecachten Zeilen-Array schneiden.
+    const lines: string[] = [];
+    if (start < cache.lines.length) {
+      lines.push(...cache.lines.slice(start, Math.min(end, cache.lines.length)));
     }
-    let total = 0;
-    for (const entry of this.logLines) total += this.renderEntryCached(entry, width).lines.length;
-    if (this.partial) total += wrapAnsi(this.partial, width).length;
-    this.totalCache = { width, version: this.logVersion, total };
-    return total;
+    if (end > cache.lines.length) {
+      lines.push(...partial.slice(Math.max(0, start - cache.lines.length), Math.max(0, end - cache.lines.length)));
+    }
+
+    // Klick-Regionen nur der sichtbaren Einträge einsammeln.
+    const hits: LogHit[] = [];
+    for (let index = 0; index < cache.entryStarts.length; index++) {
+      const entryStart = cache.entryStarts[index];
+      if (entryStart >= end) break;
+      const render = cache.renders[index];
+      if (entryStart + render.lines.length <= start) continue;
+      for (const hit of render.hits) {
+        const row = entryStart + hit.row - start;
+        if (row >= 0 && row < height) hits.push({ ...hit, row });
+      }
+    }
+    return { lines: lines.slice(0, height), hits };
   }
 
   compose(): string[] {
@@ -1598,15 +1640,16 @@ export class Screen {
   }
 
   /**
-   * Scroll-Frame: genau ein Render pro Event-Loop-Turn (setImmediate). Alle
-   * Wheel-Deltas eines Batches sind dann schon im Offset summiert.
+   * Scroll-Frame: höchstens ein Render pro 16 ms (60 FPS). Alle Wheel-Deltas
+   * eines Fensters sind dann schon im Offset summiert, und es baut sich keine
+   * Render-Warteschlange auf.
    */
   private scheduleScrollRender(): void {
-    if (this.suspended || this.scrollImmediate) return;
-    this.scrollImmediate = setImmediate(() => {
-      this.scrollImmediate = null;
+    if (this.suspended || this.scrollTimer) return;
+    this.scrollTimer = setTimeout(() => {
+      this.scrollTimer = null;
       this.renderNow();
-    });
+    }, 16);
   }
 
   /**
@@ -1630,9 +1673,9 @@ export class Screen {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
     }
-    if (this.scrollImmediate) {
-      clearImmediate(this.scrollImmediate);
-      this.scrollImmediate = null;
+    if (this.scrollTimer) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = null;
     }
     this.suspended = true;
     // Während der Prompt-Phase schreibt alles direkt ins normale Terminal.
@@ -1666,9 +1709,9 @@ export class Screen {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
     }
-    if (this.scrollImmediate) {
-      clearImmediate(this.scrollImmediate);
-      this.scrollImmediate = null;
+    if (this.scrollTimer) {
+      clearTimeout(this.scrollTimer);
+      this.scrollTimer = null;
     }
     this.frame = null;
   }
