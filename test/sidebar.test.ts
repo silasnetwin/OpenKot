@@ -993,6 +993,57 @@ function check(condition: boolean, label: string): void {
   screen.scrollBy(-1000);
   check(screen.scrolledBack === 0, "PageDown bis unten aktiviert Auto-Scroll wieder");
   check(screen.compose().map((line) => stripAnsi(line)).join("\n").includes("Zeile 99"), "Unten ist die neueste Zeile sichtbar");
+
+  // Scrollbar: Pfeile, Schiene, Thumb und ↓ Zum Neuesten sind klickbar.
+  screen.scrollLines(40);
+  const ui = screen.compose().map((line) => stripAnsi(line));
+  const barColumn = ui[ui.findIndex((row) => row.includes("▲"))].indexOf("▲");
+  const upRow = ui.findIndex((row) => row[barColumn] === "▲");
+  const downRow = ui.findIndex((row) => row[barColumn] === "▼");
+  check(upRow >= 0 && downRow > upRow, "Scrollbar zeigt Hoch- und Runter-Pfeil");
+  const chatHeight = downRow - upRow + 1;
+
+  const beforeUp = screen.scrolledBack;
+  check(screen.scrollbarClick(barColumn, upRow), "Klick auf ▲ wird behandelt");
+  check(screen.scrolledBack === beforeUp + 5, "▲ scrollt 5 Zeilen nach oben");
+  check(screen.scrollbarClick(barColumn, downRow), "Klick auf ▼ wird behandelt");
+  check(screen.scrolledBack === beforeUp, "▼ scrollt 5 Zeilen nach unten");
+
+  const track = screen.compose().map((line) => stripAnsi(line));
+  const thumbRows = track.map((row, index) => (row[barColumn] === "█" ? index : -1)).filter((index) => index >= 0);
+  check(thumbRows.length > 0 && thumbRows[0] > upRow && thumbRows.at(-1)! < downRow, "Thumb sitzt zwischen den Pfeilen");
+  const beforePage = screen.scrolledBack;
+  screen.scrollbarClick(barColumn, thumbRows[0] - 1);
+  check(screen.scrolledBack === beforePage + (chatHeight - 4), "Klick über dem Thumb blättert eine Seite hoch");
+  screen.scrollbarClick(barColumn, thumbRows.at(-1)! + 1);
+  check(screen.scrolledBack === beforePage, "Klick unter dem Thumb blättert eine Seite runter");
+
+  screen.scrollBy(1000);
+  const maxOffset = screen.scrolledBack;
+  check(screen.scrollbarSeekAt(barColumn, upRow + 1), "Klick auf die Schiene positioniert direkt");
+  check(screen.scrolledBack === maxOffset, "Schiene ganz oben springt an den Anfang");
+  screen.scrollbarSeekAt(barColumn, downRow - 1);
+  check(screen.scrolledBack === 0, "Schiene ganz unten springt ans Ende");
+
+  // ↓ Zum Neuesten: sichtbar nur beim Hochscrollen, Klick setzt Offset auf 0.
+  screen.setBusy(true);
+  screen.scrollLines(20);
+  const withPill = screen.compose().map((line) => stripAnsi(line));
+  const pillRow = withPill.findIndex((row) => row.includes("Zum Neuesten"));
+  check(pillRow >= 0, "↓ Zum Neuesten erscheint beim Hochscrollen");
+  check(/\(\+\d+\)/.test(withPill[pillRow]), "Pill zeigt beim Streamen die Anzahl der Zeilen");
+  const pillX = withPill[pillRow].indexOf("↓");
+  check(screen.latestClick(pillX, pillRow), "Klick auf ↓ Zum Neuesten wird behandelt");
+  check(screen.scrolledBack === 0, "↓ Zum Neuesten setzt den Scroll-Offset sofort auf 0");
+  check(
+    !screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("Zum Neuesten")),
+    "Pill verschwindet ganz unten wieder",
+  );
+
+  const small = new Screen(fakeTerm(60, 20), stats, { title: "Klein" });
+  small.writeLine("nur eine Zeile");
+  const smallRows = small.compose().map((line) => stripAnsi(line));
+  check(!smallRows.some((row) => /[▲▼░█]/.test(row)), "Ohne Überlauf gibt es keine Scrollbar");
 }
 
 // 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.

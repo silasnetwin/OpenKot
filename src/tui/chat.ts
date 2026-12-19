@@ -6154,6 +6154,12 @@ Bei Konflikten gilt diese Datei.
         moveCursor(lineStart(inputValue, cursor));
         break;
       case "end":
+        // Leere Eingabe + hochgescrollter Chat: zurück zum Neuesten.
+        if (!inputValue && screen.scrolledBack > 0) {
+          screen.resetScroll();
+          screen.renderNow();
+          break;
+        }
         moveCursor(lineEnd(inputValue, cursor));
         break;
       // ── Shift+…: Auswahl erweitern (Anker bleibt am Startpunkt) ──
@@ -6508,6 +6514,18 @@ Bei Konflikten gilt diese Datei.
       settingsView.row = result.index;
       void runSettingsActions(result.actions);
       return;
+    }
+
+    // Scrollbar am rechten Chat-Rand und ↓ Zum Neuesten (nur ohne Overlay).
+    if (!screen.overlayOpen) {
+      // Ziehen auf der Schiene (Terminals mit Motion-Events): direkt positionieren.
+      if (!mouse.release && (mouse.button & 32) !== 0 && (mouse.button & 64) === 0) {
+        if (screen.scrollbarSeekAt(mouse.x - 1, mouse.y - 1)) return;
+      }
+      if (mouse.button === 0) {
+        if (screen.latestClick(mouse.x - 1, mouse.y - 1)) return;
+        if (screen.scrollbarClick(mouse.x - 1, mouse.y - 1)) return;
+      }
     }
 
     // Linksklick auf eine Kontext-Pill ([× @datei · 1.2k tok]) entfernt sie.
