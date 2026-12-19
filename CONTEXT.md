@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Ctrl+K-Alternativen und /sessions-Modal mit Löschen/Umbenennen (v0.32.0)
+- Maus-Tracking bleibt standardmäßig an, [Auswahl]-Sperrbutton entfernt (v0.33.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -120,6 +120,10 @@
 - Alt+M wird vor der Mic-State-Logik behandelt, damit auch während einer Aufnahme nie das Mikrofon statt der Auswahl reagiert
 - Palette-Trigger: Ctrl+K, F1 (neuer KeyName, CSI 11~/P) und "/" auf leerer Eingabe; in der Palette führt Enter bei "/"-Query den Slash-Befehl aus, damit alle Befehle erreichbar bleiben
 - /sessions-Overlay: ohne Vollbild-Maske (background:null), Aktionen Enter laden · d/Entf löschen (Datei + Live-Liste) · r inline umbenennen, Footer zeigt die Shortcuts
+- Maus-Tracking startet immer AN (selectMode startet false) – Buttons, Tabs und Settings bleiben jederzeit klickbar
+- Footer zeigt ohne Select-Mode „Shift+Maus markiert“; im Modus „[Auswahl: AN · Alt+M zum Beenden]“ (fett/amber) – der klickbare [Auswahl: AUS]-Button und die zugehörige Hitbox-Mechanik wurden entfernt
+- Settings-Zeile „Text markieren“ erklärt Shift+Maus/Rechtsklick statt eines Maus-Modus-Toggles; config.mouseMode ist entfernt
+- Alt+M bleibt als temporärer Umschalter erhalten (Mouse 1000h/1006h aus/an)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

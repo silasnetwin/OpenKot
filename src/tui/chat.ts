@@ -430,10 +430,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const term = new Terminal();
   /**
    * true = Maus-Reporting pausiert, das Terminal übernimmt Markieren/Kopieren
-   * nativ. Alt+M schaltet temporär, die Settings-Zeile persistiert.
+   * nativ. Standard ist IMMER AN (Buttons klickbar); Alt+M schaltet nur
+   * temporär um, wenn man wirklich den Text-Auswahl-Modus will.
    */
-  let selectMode = config.mouseMode === "text";
-  term.setMouse(!selectMode);
+  let selectMode = false;
+  term.setMouse(true);
 
   // ── Multi-Tab-Workspaces ────────────────────────────────────────────
   // Der restliche Code arbeitet auf den Bindings des aktiven Tabs –
@@ -1173,7 +1174,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     theme: isThemeName(config.theme ?? "") ? (config.theme as ThemeName) : activeThemeName(),
     tone: toneMode(config),
     autoApprove: autoApproveEnabled(config),
-    mouseMode: config.mouseMode === "text" ? "text" : "click",
     autoCompress: autoCompressEnabled(config),
     memoryScope: memoryScopeMode(config),
     provider: config.provider,
@@ -1193,13 +1193,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     if (patch.tone) config = { ...config, tone: patch.tone };
     if (patch.autoApprove !== undefined) config = { ...config, autoApprove: patch.autoApprove };
-    if (patch.mouseMode) {
-      config = { ...config, mouseMode: patch.mouseMode };
-      // Text-Auswahl-Modus schaltet das Maus-Reporting ab → natives Markieren/Kopieren.
-      selectMode = patch.mouseMode === "text";
-      term.setMouse(!selectMode);
-      screen.setSelectMode(selectMode);
-    }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     saveConfig(config);
@@ -5981,7 +5974,11 @@ Bei Konflikten gilt diese Datei.
     term.setMouse(!selectMode);
     screen.setSelectMode(selectMode);
     screen.scheduleRender();
-    flash(selectMode ? "Text-Auswahl aktiv – Alt+M beendet sie" : "Maus-Klick-UI aktiv");
+    flash(
+      selectMode
+        ? "Text-Auswahl aktiv – Alt+M beendet sie (Buttons sind bis dahin gesperrt)"
+        : "Maus-Klick-UI aktiv – Shift+Maus markiert Text jederzeit",
+    );
   };
 
   const handleEditKey = async (key: Key): Promise<void> => {
@@ -6448,12 +6445,6 @@ Bei Konflikten gilt diese Datei.
         settingsView.row = hit.index;
         void runSettingsActions(activateSettingsRow(settingsView, settingsValues()));
       }
-      return;
-    }
-
-    // Footer: Klick auf [Auswahl: AUS/AN] schaltet den Text-Auswahl-Modus.
-    if (mouse.button === 0 && screen.selectAt(mouse.x - 1, mouse.y - 1)) {
-      toggleSelectMode();
       return;
     }
 

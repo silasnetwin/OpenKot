@@ -177,12 +177,7 @@ import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
 import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { Screen } from "../src/tui/screen.js";
 import { SessionStats, taskBar } from "../src/tui/stats.js";
-import {
-  renderFooterBar,
-  renderFooterBarWithHits,
-  renderSidebarPanel,
-  SIDEBAR_WIDTH,
-} from "../src/tui/sidebar.js";
+import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
 import type { Key, Terminal } from "../src/tui/term.js";
@@ -2335,18 +2330,16 @@ try {
     const footerSelect = stripAnsi(
       renderFooterBar({ folder: process.cwd(), branch: "main", stats, selectMode: true }, 160),
     );
-    check(footerSelect.includes("[Auswahl: AN]"), "Footer zeigt den aktiven Text-Auswahl-Modus");
-    const footerNormal = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
-    check(footerNormal.includes("[Auswahl: AUS]") && footerNormal.includes("Ctrl+P"), "Footer zeigt die Keybinds");
-
-    // Der [Auswahl]-Button hat einen exakten Klickbereich.
-    const footerHits = renderFooterBarWithHits({ folder: process.cwd(), branch: "main", stats }, 160);
-    check(footerHits.selectRange !== null, "Footer liefert den Klickbereich des Auswahl-Buttons");
-    const plainFooter = stripAnsi(footerHits.line);
     check(
-      footerHits.selectRange !== null &&
-        plainFooter.slice(footerHits.selectRange.start, footerHits.selectRange.end) === "[Auswahl: AUS]",
-      "Klickbereich liegt exakt auf dem Auswahl-Button",
+      footerSelect.includes("[Auswahl: AN · Alt+M zum Beenden]"),
+      "Footer zeigt im Auswahl-Modus unübersehbar den Ausweg",
+    );
+    const footerNormal = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
+    check(
+      footerNormal.includes("Shift+Maus markiert") &&
+        !footerNormal.includes("[Auswahl: AUS]") &&
+        footerNormal.includes("Ctrl+P"),
+      "Footer erklärt Shift+Maus und hat keinen sperrenden [Auswahl: AUS]-Button",
     );
   }
 
@@ -2374,7 +2367,6 @@ try {
       theme: "amber",
       tone: "pro",
       autoApprove: true,
-      mouseMode: "click",
       autoCompress: true,
       memoryScope: "hybrid",
       provider: "ollama",

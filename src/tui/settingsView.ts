@@ -22,7 +22,6 @@ export interface SettingsValues {
   theme: ThemeName;
   tone: ToneMode;
   autoApprove: boolean;
-  mouseMode: "click" | "text";
   autoCompress: boolean;
   memoryScope: MemoryScopeMode;
   provider: string;
@@ -55,7 +54,7 @@ export interface SettingsRow {
   value?: string;
   /** Ist dieser Wert aktuell aktiv? (Radio-Punkt) */
   current?: boolean;
-  kind: "option" | "model" | "action";
+  kind: "option" | "model" | "action" | "info";
   provider?: string;
   model?: string;
 }
@@ -181,19 +180,17 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           kind: "option",
         },
         {
-          id: "mouse-mode",
-          label: "Maus-Bedienung",
-          detail: "Klick-UI · Text-Auswahl jederzeit mit Alt+M",
-          value: values.mouseMode === "click" ? "Klick" : "Text",
-          current: values.mouseMode === "click",
-          kind: "option",
+          id: "mouse-info",
+          label: "Text markieren",
+          detail: "Shift+Maus ziehen markiert · Rechtsklick/Ctrl+Shift+C kopiert – Buttons bleiben klickbar",
+          kind: "info",
         },
       ];
   }
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsValues, "theme" | "tone" | "autoApprove" | "mouseMode" | "autoCompress" | "memoryScope">
+  Pick<SettingsValues, "theme" | "tone" | "autoApprove" | "autoCompress" | "memoryScope">
 >;
 
 export type SettingsAction =
@@ -213,6 +210,8 @@ export interface SettingsKeyResult {
 function activateRow(row: SettingsRow | undefined, values: SettingsValues): SettingsAction[] {
   if (!row) return [];
   switch (row.kind) {
+    case "info":
+      return [];
     case "model":
       return row.provider && row.model ? [{ type: "select-model", provider: row.provider, model: row.model }] : [];
     case "action":
@@ -227,9 +226,6 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
       }
       if (row.id === "auto-approve") return [{ type: "apply", patch: { autoApprove: !values.autoApprove } }];
       if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
-      if (row.id === "mouse-mode") {
-        return [{ type: "apply", patch: { mouseMode: values.mouseMode === "click" ? "text" : "click" } }];
-      }
       return [];
     }
   }

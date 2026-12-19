@@ -359,48 +359,32 @@ export interface FooterInfo {
   selectMode?: boolean;
 }
 
-/** Footer-Zeile plus Klickbereich des [Auswahl]-Buttons (0-basierte Spalten). */
-export interface FooterRender {
-  line: string;
-  selectRange: { start: number; end: number } | null;
-}
-
 /**
- * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Der
- * [Auswahl: AUS/AN]-Button ist Teil der Zeile und wird per Hit-Test klickbar.
+ * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Im
+ * Text-Auswahl-Modus (Alt+M) wird der Zustand unübersehbar angezeigt –
+ * bewusst ohne klickbaren Button, der hineinziehen könnte.
  */
-export function renderFooterBarWithHits(info: FooterInfo, width: number): FooterRender {
+export function renderFooterBar(info: FooterInfo, width: number): string {
   const path = shortenHome(info.folder);
   const left = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const selectLabel = info.selectMode ? "[Auswahl: AN]" : "[Auswahl: AUS]";
-  const select = info.selectMode ? brand.amber(selectLabel) : chalk.gray(selectLabel);
+  const select = info.selectMode
+    ? bold(brand.amber("[Auswahl: AN · Alt+M zum Beenden]"))
+    : chalk.gray("Shift+Maus markiert");
   const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
   const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
-  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Auswahl-Button bleibt.
+  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Auswahl-Hinweis bleibt.
   const candidates = [
     `${tokens}  ${chalk.gray("·")}  ${fullKeys}`,
     `${tokens}  ${chalk.gray("·")}  ${shortKeys}`,
     select,
   ];
   const right =
-    candidates.find((candidate) => visibleWidth(candidate) + visibleWidth(left) + 3 <= width) ??
-    select;
+    candidates.find((candidate) => visibleWidth(candidate) + visibleWidth(left) + 3 <= width) ?? select;
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
-  const line = ` ${left}${" ".repeat(gap)}${right} `;
-  // Position des Buttons in der sichtbaren Zeile – Grundlage für Mausklicks.
-  const start = stripAnsi(line).lastIndexOf(selectLabel);
-  return {
-    line,
-    selectRange: start >= 0 ? { start, end: start + selectLabel.length } : null,
-  };
-}
-
-/** Einzeilige Footer-Bar (ohne Klick-Metadaten) – für Tests und einfache Aufrufer. */
-export function renderFooterBar(info: FooterInfo, width: number): string {
-  return renderFooterBarWithHits(info, width).line;
+  return ` ${left}${" ".repeat(gap)}${right} `;
 }
 
 /** Ausführliche Session-Statistik für /stats – als Kästchen im Chat-Log. */

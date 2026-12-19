@@ -8,7 +8,7 @@ import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } f
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
 import {
-  renderFooterBarWithHits,
+  renderFooterBar,
   renderSidebarPanel,
   renderTopBar,
   SIDEBAR_MIN_COLUMNS,
@@ -180,8 +180,6 @@ export class Screen {
   private overlay: ((width: number) => string[]) | null = null;
   /** Optionaler blickdichter Hintergrund hinter dem Overlay. */
   private overlayBackground: string | null = null;
-  /** Klickbereich des [Auswahl]-Buttons in der Footer-Zeile. */
-  private footerSelectHit: { row: number; start: number; end: number } | null = null;
   private tabBar: { labels: string[]; active: number } | null = null;
   // Flush-Zustand: nur echte Änderungen schreiben.
   private lastTitle = "";
@@ -279,12 +277,6 @@ export class Screen {
   /** Angehängte Kontext-Pills über der Eingabe (leere Liste blendet sie aus). */
   setContextPills(pills: InputPill[]): void {
     this.contextPills = pills;
-  }
-
-  /** Klick auf den [Auswahl: AUS/AN]-Button in der Footer-Zeile? */
-  selectAt(x: number, y: number): boolean {
-    const hit = this.footerSelectHit;
-    return !!hit && y === hit.row && x >= hit.start && x < hit.end;
   }
 
   /** Klick im Sidebar-Änderungen-Block. */
@@ -970,7 +962,6 @@ export class Screen {
     this.logHits = [];
     this.contextHits = [];
     this.changesHit = null;
-    this.footerSelectHit = null;
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -1146,15 +1137,12 @@ export class Screen {
     // Warteschlange direkt über der Eingabe-Card.
     left.push(...queueLines);
     left.push(...input.rows);
-    const footer = renderFooterBarWithHits(
-      { folder: this.folder, branch: this.branch, stats: this.stats, selectMode: this.selectMode },
-      leftWidth,
+    left.push(
+      renderFooterBar(
+        { folder: this.folder, branch: this.branch, stats: this.stats, selectMode: this.selectMode },
+        leftWidth,
+      ),
     );
-    left.push(footer.line);
-    // Footer ist die letzte Zeile des linken Bereichs – Klickbereich absolut merken.
-    this.footerSelectHit = footer.selectRange
-      ? { row: tabHeight + left.length - 1, ...footer.selectRange }
-      : null;
 
     // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).
     this.cursorPosition = input.cursor
