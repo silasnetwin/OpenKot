@@ -556,18 +556,30 @@ export function isChatCapableModel(model: string): boolean {
  */
 const GROQ_TIGHT_LIMIT_MODEL = /gpt-oss-20b/i;
 
-/** Bevorzugte Ausweich-Reihenfolge: Modelle mit großzügigerem TPM-Fenster. */
+/**
+ * Groq-Modelle ohne Tool-Calling (z. B. allam-2-7b, Gemma) – sie würden mit
+ * „tool calling is not supported" abbrechen, daher nie als Ausweichziel.
+ */
+const GROQ_NO_TOOL_MODEL = /allam|gemma/i;
+
+/**
+ * Bevorzugte Ausweich-Reihenfolge: bewährte tool-fähige Modelle mit
+ * großzügigerem TPM-Fenster. llama-3.3-70b-versatile bleibt bewusst draußen –
+ * es wurde beim Provider entfernt und lieferte 404 model_not_found.
+ */
 const GROQ_FALLBACK_PREFERENCE = [
   "openai/gpt-oss-120b",
   "moonshotai/kimi-k2-instruct",
   "qwen/qwen3-32b",
+  "meta-llama/llama-4-scout-17b-16e-instruct",
 ];
 
 /**
  * Ausweichmodelle für Groq: ausschließlich tool-fähige Modelle aus der
  * dynamischen /models-Liste des Keys (bei /connect gespeichert) – niemals
  * hartcodierte IDs, die beim Provider inzwischen 404 model_not_found liefern.
- * Modelle mit engen Limiten fliegen raus, großzügige stehen vorn.
+ * Modelle ohne Tool-Calling oder mit engen Limiten fliegen raus, bewährte
+ * tool-fähige Modelle stehen vorn.
  */
 export function groqFallbackModels(config: CkConfig, current = config.model): string[] {
   const catalog = config.providers.groq?.models ?? [];
@@ -578,7 +590,12 @@ export function groqFallbackModels(config: CkConfig, current = config.model): st
   return [
     ...new Set(
       catalog.filter(
-        (model) => model && model !== current && isChatCapableModel(model) && !GROQ_TIGHT_LIMIT_MODEL.test(model),
+        (model) =>
+          model &&
+          model !== current &&
+          isChatCapableModel(model) &&
+          !GROQ_TIGHT_LIMIT_MODEL.test(model) &&
+          !GROQ_NO_TOOL_MODEL.test(model),
       ),
     ),
   ].sort((a, b) => rank(a) - rank(b));

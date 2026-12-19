@@ -932,15 +932,22 @@ function check(condition: boolean, label: string): void {
     model: "openai/gpt-oss-120b",
     providers: {
       groq: {
-        models: ["qwen/qwen3-32b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct"],
+        models: [
+          "qwen/qwen3-32b",
+          "openai/gpt-oss-20b",
+          "openai/gpt-oss-120b",
+          "moonshotai/kimi-k2-instruct",
+          "allam-2-7b",
+        ],
       },
     },
   } as CkConfig);
   check(
     ranked.join(",") === "moonshotai/kimi-k2-instruct,qwen/qwen3-32b",
-    "TPM-starke Modelle stehen vorn in der Ausweich-Kette",
+    "Tool-fähige Modelle mit TPM-Fenster stehen vorn in der Ausweich-Kette",
   );
   check(!ranked.includes("openai/gpt-oss-20b"), "gpt-oss-20b ist aus der automatischen Fallback-Kette entfernt");
+  check(!ranked.includes("allam-2-7b"), "Modelle ohne Tool-Calling (allam) sind aus der Fallback-Kette entfernt");
   const hubState = createHubState("cloud", { provider: "groq", model: "openai/gpt-oss-120b" });
   hubState.opencode = { status: "ready", models: [], tokenAvailable: false, baseURL: "https://opencode.ai/zen/v1" };
   hubState.cloud = {

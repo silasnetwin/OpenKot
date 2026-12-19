@@ -1546,6 +1546,14 @@ try {
       isToolCallingUnsupportedError(new Error('400 invalid_request_error: "tool calling" is not supported with this model')),
       "Tool-Calling-400 wird erkannt",
     );
+    check(
+      isToolCallingUnsupportedError(
+        Object.assign(new Error("invalid_request_error"), {
+          cause: { message: "tool_use is not supported for this model" },
+        }),
+      ),
+      "Tool-Calling-Fehler wird auch in cause gefunden",
+    );
     check(!isToolCallingUnsupportedError(new Error("429 Too Many Requests")), "429 ist kein Tool-Calling-Fehler");
 
     const noTools = new MockLanguageModelV4({

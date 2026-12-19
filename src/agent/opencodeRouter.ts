@@ -99,11 +99,11 @@ export function isRateLimitError(error: unknown): boolean {
 /**
  * 400 „tool calling is not supported": Das Modell kann keine Tools – ein
  * Wechsel auf das nächste Chat-Modell hilft, ein Retry auf demselben nicht.
+ * Sucht auch in cause/responseBody, weil Provider die Meldung dort verstecken.
  */
 export function isToolCallingUnsupportedError(error: unknown): boolean {
-  const text = errorText(error);
-  return /tool.?calling.{0,40}not supported|not supported.{0,40}tool.?calling|does not support tool|tools? (are|is) not supported/i.test(
-    text,
+  return /tool.?calling.{0,40}not supported|not supported.{0,40}tool.?calling|does not support tool|tool.?use.{0,30}not supported|tools? (are|is) not supported/i.test(
+    errorChainText(error),
   );
 }
 
