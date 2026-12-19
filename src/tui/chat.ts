@@ -208,6 +208,7 @@ import {
   nextWordBoundary,
   previousWordBoundary,
   verticalTarget,
+  visualVerticalTarget,
 } from "./editor.js";
 import { InputUndoStack } from "./inputUndo.js";
 import { testConnection } from "./connect.js";
@@ -510,6 +511,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let inputValue = "";
   let cursor = 0;
   let selectionAnchor: number | null = null;
+  /**
+   * Gemerkte Ziel-Spalte für aufeinanderfolgende Hoch/Runter-Bewegungen
+   * (VS Code / Notepad): bleibt über mehrere Pfeildrücke stabil und wird
+   * bei horizontaler Bewegung oder Texteingabe zurückgesetzt.
+   */
+  let desiredColumn: number | null = null;
   let followUp: string | null = null;
   /** @-Context-Dropdown über der Eingabe (null = geschlossen). */
   let mentionMenu: { token: string; index: number; items: ContextItem[] } | null = null;
@@ -557,10 +564,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     return { start: Math.min(selectionAnchor, cursor), end: Math.max(selectionAnchor, cursor) };
   };
 
-  const setInput = (value: string, nextCursor = value.length, anchor: number | null = null): void => {
+  const setInput = (
+    value: string,
+    nextCursor = value.length,
+    anchor: number | null = null,
+    keepDesiredColumn = false,
+  ): void => {
     inputValue = value;
     cursor = Math.max(0, Math.min(nextCursor, value.length));
     selectionAnchor = anchor === null ? null : Math.max(0, Math.min(anchor, value.length));
+    // Jede andere Bewegung/Texteingabe beendet die vertikale Spalten-Merke.
+    if (!keepDesiredColumn) desiredColumn = null;
     if (activeTab) {
       activeTab.input = inputValue;
       activeTab.cursor = cursor;
@@ -6201,11 +6215,12 @@ Bei Konflikten gilt diese Datei.
         setInput(inputValue, inputValue.length, 0);
         break;
       case "up": {
-        // In mehrzeiligen Eingaben erst zwischen den Zeilen wandern,
+        // Erst innerhalb der visuellen Zeilen wandern (auch bei Umbruch),
         // erst am oberen Rand geht es in die Prompt-Historie.
-        const target = verticalTarget(inputValue, cursor, -1);
-        if (target !== null) {
-          setInput(inputValue, target);
+        const moved = visualVerticalTarget(inputValue, cursor, -1, screen.inputWidth, desiredColumn);
+        if (moved) {
+          desiredColumn = moved.desiredCol;
+          setInput(inputValue, moved.index, null, true);
           break;
         }
         if (history.length === 0) break;
@@ -6219,9 +6234,10 @@ Bei Konflikten gilt diese Datei.
         break;
       }
       case "down": {
-        const target = verticalTarget(inputValue, cursor, 1);
-        if (target !== null) {
-          setInput(inputValue, target);
+        const moved = visualVerticalTarget(inputValue, cursor, 1, screen.inputWidth, desiredColumn);
+        if (moved) {
+          desiredColumn = moved.desiredCol;
+          setInput(inputValue, moved.index, null, true);
           break;
         }
         if (historyIndex === -1) break;

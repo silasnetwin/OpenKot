@@ -3,6 +3,10 @@
  * Wortgrenzen, Zeilengrenzen und vertikale Cursor-Bewegung.
  */
 
+import stringWidth from "string-width";
+
+const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 export function isWordChar(char: string): boolean {
   return /[\p{L}\p{N}_]/u.test(char);
 }
@@ -63,4 +67,102 @@ export function verticalTarget(value: string, index: number, direction: -1 | 1):
   const column = index - lineStart(value, index);
   const nextStart = end + 1;
   return Math.min(nextStart + column, lineEnd(value, nextStart));
+}
+
+/** Eine visuelle Zeile der Eingabe: harter \n oder Umbruch an der Innenbreite. */
+export interface VisualLine {
+  text: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Visuelle Zeilen eines Textes bei gegebener Breite – exakt wie die
+ * Eingabebox rendert: explizite \n bleiben, lange Zeilen brechen hart
+ * an der Breite (Graphem für Graphem, breite Zeichen zählen doppelt).
+ */
+export function visualLines(value: string, width: number): VisualLine[] {
+  const max = Math.max(4, width);
+  if (!value) return [{ text: "", start: 0, end: 0 }];
+  const lines: VisualLine[] = [];
+  let line = "";
+  let lineStart = 0;
+  let lineWidth = 0;
+  for (const part of segmenter.segment(value)) {
+    const { segment, index } = part as { segment: string; index: number };
+    if (segment === "\n") {
+      lines.push({ text: line, start: lineStart, end: index });
+      line = "";
+      lineWidth = 0;
+      lineStart = index + 1;
+      continue;
+    }
+    const cellWidth = stringWidth(segment);
+    if (lineWidth > 0 && lineWidth + cellWidth > max) {
+      lines.push({ text: line, start: lineStart, end: index });
+      line = "";
+      lineWidth = 0;
+      lineStart = index;
+    }
+    line += segment;
+    lineWidth += cellWidth;
+  }
+  lines.push({ text: line, start: lineStart, end: value.length });
+  return lines;
+}
+
+/** Zeile, in der index steht – an der Umbruchkante zählt wie beim Rendern die untere. */
+function visualRowAt(lines: VisualLine[], index: number): number {
+  let row = 0;
+  for (let i = 0; i < lines.length; i++) if (lines[i].start <= index) row = i;
+  return row;
+}
+
+/** Textindex für eine Ziel-Spalte (in Zellen) innerhalb einer visuellen Zeile. */
+function indexAtColumn(value: string, line: VisualLine, column: number): number {
+  let width = 0;
+  let index = line.start;
+  for (const part of segmenter.segment(value.slice(line.start, line.end))) {
+    const cellWidth = stringWidth(part.segment);
+    if (width + cellWidth > column) break;
+    width += cellWidth;
+    index += part.segment.length;
+  }
+  return index;
+}
+
+/** Cursor als visuelle Zeile/Spalte (in Zellen) samt Gesamtzahl der Zeilen. */
+export function visualCursor(
+  value: string,
+  index: number,
+  width: number,
+): { row: number; col: number; rows: number } {
+  const lines = visualLines(value, width);
+  const row = visualRowAt(lines, index);
+  const line = lines[row];
+  const clamped = Math.max(line.start, Math.min(index, line.end));
+  return { row, col: stringWidth(value.slice(line.start, clamped)), rows: lines.length };
+}
+
+/**
+ * Cursor eine visuelle Zeile hoch (-1) oder runter (1). desiredCol hält die
+ * Zielspalte über mehrere Tastendrücke (wie VS Code / Notepad); fehlt sie,
+ * zählt die aktuelle Spalte. null, wenn keine Zeile in der Richtung existiert
+ * – dann darf die Input-History übernehmen.
+ */
+export function visualVerticalTarget(
+  value: string,
+  index: number,
+  direction: -1 | 1,
+  width: number,
+  desiredCol: number | null = null,
+): { index: number; desiredCol: number } | null {
+  const lines = visualLines(value, width);
+  const row = visualRowAt(lines, index);
+  const targetRow = row + direction;
+  if (targetRow < 0 || targetRow >= lines.length) return null;
+  const current = lines[row];
+  const clamped = Math.max(current.start, Math.min(index, current.end));
+  const column = desiredCol ?? stringWidth(value.slice(current.start, clamped));
+  return { index: indexAtColumn(value, lines[targetRow], column), desiredCol: column };
 }

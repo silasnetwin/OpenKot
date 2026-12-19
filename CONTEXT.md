@@ -150,6 +150,7 @@
 - Mausrad: wheelDirection(button) nutzt Bit 64 + niederstes Bit (Shift/Ctrl-Bits egal, M/m egal); handleMouse scrollt 3 Zeilen im linken Chat-Bereich (inChatArea) und rendert sofort
 - Screen.scrollLines(Zeilen) für Mausrad; scrollPin hält die erste sichtbare Log-Zeile fest, während Stream-Text wächst – Auto-Scroll kehrt erst bei Offset 0 (resetScroll beim Senden) zurück
 - Tests: SGR-Rad-Sequenzen 64/65 (auch m-Release, Modifier), Scroll-Pin bleibt bei neuem Stream-Text stehen
+- Eingabebox: Pfeil Hoch/Runter wandern über visuelle Zeilen (echte \n-Umbrüche UND umbrochene lange Zeilen) mit gemerkter Zielspalte desiredCol; Reset erst bei horizontaler Bewegung oder Texteingabe; History erst am oberen/unteren Rand (editor.ts visualLines/visualVerticalTarget, screen.inputWidth, Tests in sidebar.test.ts, v0.41.1)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

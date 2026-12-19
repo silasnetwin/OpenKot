@@ -6,6 +6,7 @@ import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.j
 import { activeTheme } from "../ui/themes.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { PermissionMode } from "../agent/config.js";
+import { visualLines, type VisualLine } from "./editor.js";
 import { renderPermissionPill } from "./permissionView.js";
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
@@ -25,12 +26,6 @@ import type { Terminal } from "./term.js";
 export interface ConfirmState {
   message: string;
   allowAlways: boolean;
-}
-
-interface VisualLine {
-  text: string;
-  start: number;
-  end: number;
 }
 
 /** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
@@ -170,6 +165,8 @@ export class Screen {
   /** Zuletzt gezeichnetes Chat-Viewport – Basis für exaktes Scrollen. */
   private lastChatHeight = 20;
   private lastLeftWidth = 80;
+  /** Zuletzt genutzte Innenbreite der Eingabebox (Textbereich). */
+  private lastInputTextWidth = 80;
   private overlayPlacement: { x: number; y: number } | null = null;
   /** Kompakte Vorschlagsliste direkt über der Eingabe (z. B. @-Dateien). */
   private inputMenu: string[] = [];
@@ -619,45 +616,16 @@ export class Screen {
     return x >= 0 && x < this.lastLeftWidth;
   }
 
+  /** Innenbreite des Eingabetexts – Basis für die visuelle Cursor-Bewegung. */
+  get inputWidth(): number {
+    return this.lastInputTextWidth;
+  }
+
   nextSpinnerFrame(): string {
     return SPINNER[this.spinnerTick++ % SPINNER.length];
   }
 
   // ── Eingabe ──────────────────────────────────────────────────────────
-
-  private inputVisualLines(textWidth: number): VisualLine[] {
-    const value = this.inputValue;
-    const width = Math.max(4, textWidth);
-    if (!value) return [{ text: "", start: 0, end: 0 }];
-
-    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-    const lines: VisualLine[] = [];
-    let line = "";
-    let lineStart = 0;
-    let lineWidth = 0;
-
-    for (const part of segmenter.segment(value)) {
-      const { segment, index } = part as { segment: string; index: number };
-      if (segment === "\n") {
-        lines.push({ text: line, start: lineStart, end: index });
-        line = "";
-        lineWidth = 0;
-        lineStart = index + 1;
-        continue;
-      }
-      const cellWidth = stringWidth(segment);
-      if (lineWidth > 0 && lineWidth + cellWidth > width) {
-        lines.push({ text: line, start: lineStart, end: index });
-        line = "";
-        lineWidth = 0;
-        lineStart = index;
-      }
-      line += segment;
-      lineWidth += cellWidth;
-    }
-    lines.push({ text: line, start: lineStart, end: value.length });
-    return lines;
-  }
 
   private cursorLineIndex(lines: VisualLine[]): number {
     let index = 0;
@@ -709,6 +677,8 @@ export class Screen {
     permission: { row: number; start: number; end: number } | null;
   } {
     const textWidth = leftWidth - 3;
+    // Für die Cursor-Bewegung (hoch/runter) im Editor merken.
+    this.lastInputTextWidth = Math.max(4, textWidth);
 
     // Jede Karte bekommt eine Zeile Padding oben und unten – auf voller Breite.
     const card = (
@@ -738,7 +708,7 @@ export class Screen {
       return card([this.cardLine(question, leftWidth)], null, [], null);
     }
 
-    const visual = this.inputVisualLines(textWidth);
+    const visual = visualLines(this.inputValue, textWidth);
     const cursorLine = this.cursorLineIndex(visual);
     const inputHeight = Math.min(MAX_INPUT_LINES, Math.max(1, visual.length));
     const windowStart = Math.max(0, Math.min(cursorLine - (inputHeight - 1), visual.length - inputHeight));

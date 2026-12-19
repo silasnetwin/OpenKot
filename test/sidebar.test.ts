@@ -50,6 +50,9 @@ import {
   nextWordBoundary,
   previousWordBoundary,
   verticalTarget,
+  visualCursor,
+  visualLines,
+  visualVerticalTarget,
 } from "../src/tui/editor.js";
 import {
   CLOUD_OFFERS,
@@ -608,6 +611,39 @@ function check(condition: boolean, label: string): void {
   check(verticalTarget(multi, 2, 1) === 14, "Runter behält die Spalte");
   check(verticalTarget(multi, 27, 1) === null, "Unten am Rand → History darf übernehmen");
   check(verticalTarget(multi, 27, -1) === 14, "Hoch landet in der vorherigen Zeile");
+
+  // 7g1) Visuelle Zeilen: echte \n-Zeilen bei breiter Box.
+  const wide = 80;
+  check(visualLines(multi, wide).length === 3, "Drei \\n-Zeilen sind drei visuelle Zeilen");
+  const midCursor = visualCursor(multi, 20, wide);
+  check(midCursor.row === 1 && midCursor.col === 8, "Cursor in Zeile 2 kennt Zeile und Spalte");
+  const firstUp = visualVerticalTarget(multi, 20, -1, wide, null);
+  check(firstUp?.index === 8 && firstUp?.desiredCol === 8, "Hoch behält die Zielspalte in der oberen Zeile");
+  const backDown = visualVerticalTarget(multi, firstUp?.index ?? 0, 1, wide, firstUp?.desiredCol ?? null);
+  check(backDown?.index === 20 && backDown?.desiredCol === 8, "Runter kehrt zur gemerkten Spalte zurück");
+  const fromShort = visualVerticalTarget(multi, 20, 1, wide, 11);
+  check(fromShort?.index === 29, "Kurze untere Zeile endet an ihrem Zeilenende");
+  const clampUp = visualVerticalTarget(multi, fromShort?.index ?? 0, -1, wide, fromShort?.desiredCol ?? null);
+  check(clampUp?.index === 23, "Gemerkte Spalte bleibt trotz geklemmter Zeile erhalten");
+
+  // 7g2) Eine lange Zeile bricht über drei visuelle Zeilen um.
+  const long = "abcdefghijklmnopqrstuvwxyz";
+  const wrapped = visualLines(long, 10);
+  check(wrapped.length === 3, "Lange Zeile bricht über drei visuelle Zeilen");
+  check(
+    wrapped[0].start === 0 && wrapped[0].end === 10 && wrapped[1].start === 10 && wrapped[2].start === 20 && wrapped[2].end === 26,
+    "Umbruchkanten liegen bei 10 und 20",
+  );
+  const row2 = visualCursor(long, 24, 10);
+  check(row2.row === 2 && row2.col === 4 && row2.rows === 3, "Cursor kennt visuelle Zeile 3 und Spalte 4");
+  const step1 = visualVerticalTarget(long, 24, -1, 10, null);
+  const step2 = visualVerticalTarget(long, step1?.index ?? 0, -1, 10, step1?.desiredCol ?? null);
+  check(step1?.index === 14 && step2?.index === 4, "Hoch wandert Zeile für Zeile im umbrochenen Text");
+  const down1 = visualVerticalTarget(long, step2?.index ?? 0, 1, 10, step2?.desiredCol ?? null);
+  const down2 = visualVerticalTarget(long, down1?.index ?? 0, 1, 10, down1?.desiredCol ?? null);
+  check(down1?.index === 14 && down2?.index === 24, "Runter wandert Zeile für Zeile zurück");
+  const clampedDown = visualVerticalTarget(long, 19, 1, 10, 9);
+  check(clampedDown?.index === 26, "Untere kurze Zeile wird auf ihr Ende geklemmt");
 
   // Shift-Bewegungen: Anker bleibt am Startpunkt der Auswahl.
   const first = extendSelection(5, null, 8);
