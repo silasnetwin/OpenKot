@@ -26,6 +26,15 @@ CONTEXT.md ist das Handoff für den nächsten Chat:
   return `${fileBlock}${ruleBlock}`;
 }
 
+/**
+ * Zusatz-Regeln im Plan Mode: nur analysieren, nichts schreiben oder ausführen.
+ * Wird vom Agent-Loop an den System-Prompt gehängt.
+ */
+export const PLAN_MODE_RULES = `Plan Mode – nur Analyse:
+- Erstelle, ändere oder lösche KEINE Dateien und führe keine Befehle aus.
+- Analysiere den Code, kläre offene Punkte per askUser und gib einen strukturierten Schritt-für-Schritt-Plan aus.
+- Jeder Schritt nennt Ziel, betroffene Datei(en)/Pfade und warum – kurz und direkt umsetzbar.`;
+
 export function baseSystemPrompt(
   cwd: string,
   options: { think?: boolean; tone?: ToneMode; memoryMode?: MemoryScopeMode } = {},

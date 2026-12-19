@@ -102,7 +102,7 @@ import {
   type SubAgentRun,
 } from "../agent/subAgent.js";
 import { createSubAgentGate } from "../agent/subAgent.js";
-import { AgentSession, stripBinaryContent, runAgentTurn } from "../agent/engine.js";
+import { AgentSession, stripBinaryContent, runAgentTurn, type AgentMode } from "../agent/engine.js";
 import { CheckpointManager, type RevertSummary } from "../agent/checkpointManager.js";
 import {
   createMessagePicker,
@@ -374,6 +374,8 @@ interface ChatTab {
   branch: string | null;
   /** Thread-Branch: eigener Git-Branch pro Tab (/branch). */
   engine: HarnessId | null;
+  /** Arbeitsmodus des Tabs: build (Default) oder plan (nur Analyse). */
+  mode: AgentMode;
   /** Angehängte Kontext-Pills (@datei, @diff …) für die nächste Nachricht. */
   attachments: TabAttachment[];
   session: AgentSession;
@@ -618,6 +620,18 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.scheduleRender();
   };
 
+  /** Arbeitsmodus (Build/Plan) umschalten: Pill unter der Eingabe + kurzer Hinweis. */
+  const setAgentMode = (mode: AgentMode): void => {
+    if (!activeTab || activeTab.mode === mode) {
+      screen.setAgentMode(mode);
+      screen.scheduleRender();
+      return;
+    }
+    activeTab.mode = mode;
+    screen.setAgentMode(mode);
+    flash(mode === "plan" ? "Plan Mode: nur Analyse, keine Datei-Änderungen" : "Build Mode: setzt Änderungen um");
+  };
+
   // ── Bestätigungen (pro Tab, fair in einer Queue) ────────────────────
   interface ConfirmRequest {
     tab: ChatTab;
@@ -785,6 +799,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       cwd: folder,
       branch: currentBranch(folder),
       engine: null,
+      mode: "build",
       attachments: [],
       session: null as unknown as AgentSession,
       stats: tabStats,
@@ -1229,6 +1244,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       branch: activeTab.branch,
       folder: cwd,
       sidebar: true,
+      mode: activeTab.mode,
     });
     screen.setPermissionMode(permissionMode(config));
     screen.setChatSelectMode(chatSelectMode);
@@ -1419,7 +1435,13 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const firstTab = createTab(cwd);
   tabs = [firstTab];
   installTab(firstTab);
-  screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
+  screen = new Screen(term, stats, {
+    title: current.title,
+    branch: firstTab.branch,
+    folder: cwd,
+    sidebar: true,
+    mode: firstTab.mode,
+  });
   screen.setPermissionMode(permissionMode(config));
   syncTabBar();
   syncContextNotice();
@@ -1744,6 +1766,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         steering,
         contextWindow: turnStats.contextMax,
         compressThreshold: compressThreshold(config),
+        mode: turnTab.mode,
         onEvent: (event) => {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
@@ -1810,6 +1833,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           { action: "copy-answer", ref: turn.id, label: "Kopieren" },
           { action: "regen-answer", ref: turn.id, label: "Neu" },
           { action: "delete-answer", ref: turn.id, label: "Löschen" },
+          ...(turnTab.mode === "plan" && turn.answer.trim()
+            ? [{ action: "run-plan" as const, ref: turn.id, label: "Plan umsetzen" }]
+            : []),
         ]);
         turnRecorder.line("");
       }
@@ -4477,6 +4503,8 @@ Bei Konflikten gilt diese Datei.
       "  /settings – Einstellungen: Theme, Tonfall, Kontext, Rechte, Memory (auch Ctrl+P)",
       "  /theme    – Theme wechseln (amber, cobalt, monochrome, emerald)",
       "  /stats    – detaillierte Session-Statistik",
+      "  /plan     – Plan Mode: nur analysieren, nichts ändern (optional /plan <aufgabe>, auch Alt+M/Tab)",
+      "  /build    – Build Mode: Änderungen umsetzen (Standard)",
       "  /select   – Markieren im Chat per Maus an/aus (auch Alt+S)",
       "  /sidebar  – Sidebar ein-/ausblenden",
       "  /check    – Änderungen prüfen lassen (Diff-Review)",
@@ -5427,6 +5455,12 @@ Bei Konflikten gilt diese Datei.
         }
         break;
       }
+      case "plan":
+        setAgentMode("plan");
+        break;
+      case "build":
+        setAgentMode("build");
+        break;
       case "select": {
         const wanted = rest.trim().toLowerCase();
         const on =
@@ -5675,6 +5709,20 @@ Bei Konflikten gilt diese Datei.
       setInput("");
       if (text) steerPrompt(text);
       else flash("Nutzung: /steer <text>");
+      return;
+    }
+    // /plan und /build schalten den Modus – optional direkt mit Prompt.
+    const modeCommand = /^\/(plan|build)(?:\s+([\s\S]*))?$/i.exec(line);
+    if (modeCommand) {
+      setAgentMode(modeCommand[1].toLowerCase() === "plan" ? "plan" : "build");
+      const restPrompt = modeCommand[2]?.trim() ?? "";
+      setInput("");
+      if (!restPrompt) {
+        screen.renderNow();
+        return;
+      }
+      if (!busy) startPrompt(restPrompt);
+      else handleBusyInput(restPrompt);
       return;
     }
     if (busy) {
@@ -6139,6 +6187,13 @@ Bei Konflikten gilt diese Datei.
       flash(copyToClipboard(turn.answer) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
       return;
     }
+    // Fertigen Plan direkt im Build Mode umsetzen.
+    if (pill.action === "run-plan") {
+      setAgentMode("build");
+      setInput(`Setze diesen Plan um:\n\n${turn.answer}`.trim());
+      submit();
+      return;
+    }
     if (pill.action === "regen-answer") regenerateTurn(turn);
     else if (pill.action === "delete-answer") deleteTurn(turn);
   };
@@ -6310,6 +6365,11 @@ Bei Konflikten gilt diese Datei.
         // Alt+S: Markieren im Chat per Maus umschalten.
         if (altText.toLowerCase() === "s") {
           setChatSelectMode(!chatSelectMode);
+          break;
+        }
+        // Alt+M: Build/Plan Mode umschalten (Tab bei leerer Eingabe ebenso).
+        if (altText.toLowerCase() === "m") {
+          setAgentMode(activeTab.mode === "plan" ? "build" : "plan");
           break;
         }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
@@ -6494,6 +6554,9 @@ Bei Konflikten gilt diese Datei.
         if (!inputValue && followUp) {
           setInput(followUp, followUp.length);
           followUp = null;
+        } else if (!inputValue) {
+          // Leere Eingabe: Tab wechselt Build/Plan (Shift+Tab bleibt für Tabs).
+          setAgentMode(activeTab.mode === "plan" ? "build" : "plan");
         }
         break;
       }
@@ -6729,6 +6792,12 @@ Bei Konflikten gilt diese Datei.
     // Zugriffs-Pill an der Eingabebox öffnet das Popup.
     if (mouse.button === 0 && screen.permissionAt(mouse.x - 1, mouse.y - 1)) {
       openPermissionMenu();
+      return;
+    }
+
+    // Mode-Pill (Build/Plan) direkt unter der Eingabe umschalten.
+    if (mouse.button === 0 && screen.modeAt(mouse.x - 1, mouse.y - 1)) {
+      setAgentMode(activeTab.mode === "plan" ? "build" : "plan");
       return;
     }
 

@@ -67,19 +67,41 @@ interface DetectedTask {
 /**
  * Findet den letzten zusammenhängenden Block aus nummerierten Schritten
  * (1. … 2. …) oder Checkboxen (- [ ] / - [x]) mit mindestens zwei Einträgen.
+ * Rückfrage-Listen (Frage mit Bullet-Optionen) zählen nicht als Tasks.
  */
 export function detectPlanInText(text: string): DetectedTask[] | null {
+  const lines = text.split(/\r?\n/);
+  const isBullet = (line: string): boolean => /^\s*[*\-•+]\s+\S/.test(line);
+  /** Nummerierte Zeile, auf die direkt Optionen folgen, ist eine Rückfrage. */
+  const looksLikeQuestion = (index: number, title: string): boolean => {
+    if (/\?\s*$/.test(title)) return true;
+    let cursor = index + 1;
+    while (cursor < lines.length && (lines[cursor].trim() === "" || /^\s*optionen\s*:?\s*$/i.test(lines[cursor]))) {
+      cursor++;
+    }
+    let bullets = 0;
+    while (cursor < lines.length && isBullet(lines[cursor])) {
+      bullets++;
+      cursor++;
+    }
+    return bullets >= 2;
+  };
   let lastBlock: DetectedTask[] | null = null;
   let block: DetectedTask[] = [];
   const flush = (): void => {
     if (block.length >= 2) lastBlock = block;
     block = [];
   };
-  for (const line of text.split(/\r?\n/)) {
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const numbered = /^\s*(\d+)[.)]\s+(.+)$/.exec(line);
     const checkbox = /^\s*[-*]\s+\[( |x|X)\]\s+(.+)$/.exec(line);
     if (numbered) {
       const title = numbered[2].trim();
+      if (looksLikeQuestion(index, title)) {
+        flush();
+        continue;
+      }
       block.push({ title, done: /^(✓|\[x\]|done\b|erledigt\b)/i.test(title) });
     } else if (checkbox) {
       block.push({ title: checkbox[2].trim(), done: checkbox[1].toLowerCase() === "x" });

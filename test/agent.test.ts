@@ -7,7 +7,7 @@ import { experimental_createSteering } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import type { AgentEvent } from "../src/agent/events.js";
 import { renderDiff } from "../src/agent/diff.js";
-import { AgentSession, runAgentTurn, slimMessagesForRetry } from "../src/agent/engine.js";
+import { AgentSession, PLAN_MODE_TOOLS, runAgentTurn, slimMessagesForRetry } from "../src/agent/engine.js";
 import {
   createSubAgentGate,
   formatSubAgentResult,
@@ -16,6 +16,7 @@ import {
 } from "../src/agent/subAgent.js";
 import { isRetryableGroqError, withModelFallback } from "../src/agent/opencodeRouter.js";
 import { extractQuestionsFromAssistantText } from "../src/agent/askParser.js";
+import { detectPlanInText } from "../src/agent/plan.js";
 import {
   createAgentTools,
   isCatastrophicCommand,
@@ -701,6 +702,65 @@ try {
     check(answer === "Alles klar, ich baue das Café.", "Nach den Antworten läuft der nächste Modell-Schritt");
     const secondPrompt = JSON.stringify(askModel.doStreamCalls[1]?.prompt ?? []);
     check(secondPrompt.includes("Café Bella"), "Die Antworten gehen an das Modell zurück");
+
+    // Screenshot-Format: nummerierte Zeile ohne "?" mit Bullet-Optionen.
+    const screenshot = extractQuestionsFromAssistantText(
+      `Verwende Code mit Vorsicht.\n1. Design/Look & Feel\n• Minimalistisch & clean?\n• Warm & gemütlich (Holztöne, Beiges)?\n• Modern & frisch (helle Farbtöne, klare Typografie)?\n2. Zielgruppe\n• Entwickler\n• Endnutzer`,
+      true,
+    );
+    check(screenshot?.length === 2, "Nummerierte Blöcke ohne ? werden bei Rückfrage-Wunsch erkannt");
+    check(screenshot?.[0].options.length === 3, "Bullet-Optionen werden der Frage zugeordnet");
+    check(
+      extractQuestionsFromAssistantText("Hier sind meine Fragen:\n1. Design\n* A\n* B")?.length === 1,
+      "Einleitung mit Fragen lockert die Erkennung",
+    );
+    check(
+      extractQuestionsFromAssistantText("Verwende Code mit Vorsicht.\n1. Schritt eins\n* Detail a\n* Detail b") === null,
+      "Ohne Frage-Kontext bleibt eine nummerierte Liste Prosa",
+    );
+    check(
+      detectPlanInText("1. Design/Look & Feel\n• Minimalistisch?\n• Warm?\n2. Zielgruppe\n• Dev\n• User") === null,
+      "Rückfrage-Listen landen nicht als TASKS in der Sidebar",
+    );
+    check(detectPlanInText("1. Datei lesen\n2. Datei schreiben")?.length === 2, "Echte Schritte bleiben Tasks");
+  }
+
+  // 13) Plan Mode: nur Lese-Tools, kein Schreiben, Plan-Regeln im Prompt.
+  {
+    check(
+      PLAN_MODE_TOOLS.includes("readFile") &&
+        PLAN_MODE_TOOLS.includes("askUser") &&
+        !PLAN_MODE_TOOLS.includes("writeFile"),
+      "Plan Mode erlaubt nur Lesen und Rückfragen",
+    );
+    const planTools = createAgentTools("full", runtime);
+    const planModel = new MockLanguageModelV4({
+      doStream: [
+        toolStream("writeFile", { path: "plan-mode.txt", content: "darf nicht\n" }),
+        textStream("Plan fertig."),
+      ],
+    });
+    const planSession = new AgentSession({ model: planModel, system: "test", tools: planTools });
+    try {
+      await planSession.runTurn("plane die umsetzung", { mode: "plan" });
+    } catch {
+      // Ohne writeFile darf der Tool-Call fehlschlagen – entscheidend ist die Datei.
+    }
+    check(!existsSync(join(dir, "plan-mode.txt")), "Plan Mode blockiert writeFile");
+
+    const readModel = new MockLanguageModelV4({
+      doStream: [toolStream("readFile", { path: "fixture.txt" }), textStream("gelesen")],
+    });
+    const readSession = new AgentSession({ model: readModel, system: "test", tools: planTools });
+    await readSession.runTurn("lies fixture", { mode: "plan" });
+    check(
+      JSON.stringify(readModel.doStreamCalls[1]?.prompt ?? []).includes("Zeile 2 mit Fixture"),
+      "Plan Mode erlaubt readFile",
+    );
+    check(
+      JSON.stringify(planModel.doStreamCalls[0]?.prompt ?? []).includes("Plan Mode"),
+      "Plan Mode steht im System-Prompt",
+    );
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

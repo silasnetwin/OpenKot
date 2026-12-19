@@ -341,6 +341,25 @@ function check(condition: boolean, label: string): void {
   );
 }
 
+// 7b2) Mode-Pill: Build/Plan sichtbar und klickbar.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 24), stats, { title: "Mode" });
+  screen.writeLine("Hallo");
+  const buildRows = screen.compose().map((line) => stripAnsi(line));
+  const buildRow = buildRows.findIndex((row) => row.includes("Build Mode"));
+  check(buildRow > 0, "Eingabezeile zeigt ▸ Build Mode");
+  check(screen.modeAt(buildRows[buildRow].indexOf("Build Mode"), buildRow), "Build-Mode-Pill ist klickbar");
+  screen.setAgentMode("plan");
+  const planRows = screen.compose().map((line) => stripAnsi(line));
+  const planRow = planRows.findIndex((row) => row.includes("Plan Mode"));
+  check(planRow > 0, "Pill wechselt auf ▸ Plan Mode");
+  check(screen.modeAt(planRows[planRow].indexOf("Plan Mode"), planRow), "Plan-Mode-Pill ist klickbar");
+  check(!screen.modeAt(0, planRow), "Neben dem Pill trifft nichts");
+}
+
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.
 {
   const fakeTerm = (columns: number, rows: number) =>

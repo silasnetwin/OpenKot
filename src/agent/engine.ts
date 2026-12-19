@@ -15,8 +15,18 @@ import { extractQuestionsFromAssistantText, hasToolCall, type ParsedQuestion } f
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import { isPayloadTooLargeError } from "./opencodeRouter.js";
+import { PLAN_MODE_RULES } from "./system.js";
 import { repairJsonToolCall } from "./toolRepair.js";
 import { selectMcpToolsForPrompt } from "./toolBudget.js";
+
+export type AgentMode = "build" | "plan";
+
+/**
+ * Tools, die im Plan Mode angeboten werden: nur Lesen/Suchen, Git-Reads,
+ * Rückfragen und die nicht-destruktive Task-Liste. Alles Schreibende und
+ * Ausführende fehlt damit schon im Tool-Schema.
+ */
+export const PLAN_MODE_TOOLS: readonly string[] = ["readFile", "searchCode", "gitInfo", "askUser", "updatePlan"];
 
 export interface TurnOptions {
   model: LanguageModel;
@@ -298,6 +308,8 @@ export interface RunTurnOptions {
    * schreiben, und liefert die gesammelten <antworten> zurück.
    */
   askUser?: (input: { questions: ParsedQuestion[]; allowCustom?: boolean }) => Promise<string>;
+  /** Arbeitsmodus: build (Default) oder plan (nur Lesen/Analyse). */
+  mode?: AgentMode;
 }
 
 /**
@@ -369,11 +381,12 @@ export class AgentSession {
     const previous = [...this.messages];
     this.messages.push({ role: "user", content: input });
 
-    const runOnce = (system: string) =>
-      runAgentTurn({
+    const runOnce = (system: string) => {
+      const mode = turnOptions.mode ?? "build";
+      return runAgentTurn({
         model: this.options.model,
-        system,
-        tools: this.toolsForTurn(input),
+        system: mode === "plan" ? `${system}\n\n${PLAN_MODE_RULES}` : system,
+        tools: this.toolsForTurn(input, mode),
         maxSteps: this.options.maxSteps,
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
         abortSignal: turnOptions.abortSignal,
@@ -383,6 +396,7 @@ export class AgentSession {
         onBeforeCompress: turnOptions.onBeforeCompress,
         messages: this.messages,
       });
+    };
 
     try {
       let result = await runOnce(this.options.system);
@@ -547,10 +561,16 @@ export class AgentSession {
   }
 
   /** Basis-Tools plus MCP – im Lazy-Modus nur die Server, die zum Prompt passen. */
-  private toolsForTurn(input: string | UserContent): ToolSet {
+  private toolsForTurn(input: string | UserContent, mode: AgentMode = "build"): ToolSet {
     const extra = this.extraToolsLazy
       ? selectMcpToolsForPrompt(this.extraTools, contentText(input))
       : this.extraTools;
-    return { ...this.options.tools, ...extra };
+    const all = { ...this.options.tools, ...extra };
+    if (mode !== "plan") return all;
+    // Plan Mode: strikt nur Lese-/Such-Tools, askUser und die Task-Liste.
+    // MCP-Tools sind nicht klassifizierbar und bleiben deshalb außen vor.
+    const filtered: ToolSet = {};
+    for (const name of PLAN_MODE_TOOLS) if (all[name]) filtered[name] = all[name];
+    return filtered;
   }
 }

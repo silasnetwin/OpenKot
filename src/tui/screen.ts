@@ -61,6 +61,7 @@ export interface ScreenPill {
     | "copy-answer"
     | "regen-answer"
     | "delete-answer"
+    | "run-plan"
     | "copy-code"
     | "user-menu"
     | "close-btw"
@@ -161,6 +162,8 @@ export interface ScreenOptions {
   branch?: string | null;
   folder?: string;
   sidebar?: boolean;
+  /** Arbeitsmodus für den Pill unter der Eingabe (Default build). */
+  mode?: "build" | "plan";
 }
 
 /**
@@ -272,6 +275,10 @@ export class Screen {
   private permissionMode: PermissionMode = "auto";
   /** Klickbereich des Zugriffs-Pills (absolute Frame-Zeile/Spalten). */
   private permissionHit: { row: number; start: number; end: number } | null = null;
+  /** Arbeitsmodus (Build/Plan) – Anzeige im Pill unter der Eingabe. */
+  private agentMode: "build" | "plan" = "build";
+  /** Klickbereich des Mode-Pills (absolute Frame-Zeile/Spalten). */
+  private modeHit: { row: number; start: number; end: number } | null = null;
   /**
    * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen/Scrollen wird das
    * sichtbare Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge
@@ -293,6 +300,7 @@ export class Screen {
     this.branch = options.branch ?? null;
     this.folder = options.folder ?? ".";
     this.sidebarPreferred = options.sidebar ?? true;
+    this.agentMode = options.mode ?? "build";
   }
 
   // ── Inhalt ────────────────────────────────────────────────────────────
@@ -570,6 +578,17 @@ export class Screen {
   /** Klick auf den Zugriffs-Pill? (x/y 0-basiert) */
   permissionAt(x: number, y: number): boolean {
     const hit = this.permissionHit;
+    return !!hit && y === hit.row && x >= hit.start && x < hit.end;
+  }
+
+  /** Arbeitsmodus für den Pill setzen (Anzeige; die Logik liegt im Chat). */
+  setAgentMode(mode: "build" | "plan"): void {
+    this.agentMode = mode;
+  }
+
+  /** Klick auf den Mode-Pill? (x/y 0-basiert) */
+  modeAt(x: number, y: number): boolean {
+    const hit = this.modeHit;
     return !!hit && y === hit.row && x >= hit.start && x < hit.end;
   }
 
@@ -1031,6 +1050,8 @@ export class Screen {
     cursor: { row: number; col: number } | null;
     /** Klickbereich des Zugriffs-Pills, relativ zu rows. */
     permission: { row: number; start: number; end: number } | null;
+    /** Klickbereich des Mode-Pills (Build/Plan), relativ zu rows. */
+    mode: { row: number; start: number; end: number } | null;
   } {
     const textWidth = leftWidth - 3;
     // Für die Cursor-Bewegung (hoch/runter) im Editor merken.
@@ -1042,18 +1063,21 @@ export class Screen {
       cursor: { row: number; col: number } | null = null,
       hintRows: string[] = [],
       permission: { row: number; start: number; end: number } | null = null,
+      mode: { row: number; start: number; end: number } | null = null,
     ): {
       rows: string[];
       inputHeight: number;
       hintHeight: number;
       cursor: { row: number; col: number } | null;
       permission: { row: number; start: number; end: number } | null;
+      mode: { row: number; start: number; end: number } | null;
     } => ({
       rows: [this.cardBlank(leftWidth), ...content, this.cardBlank(leftWidth), ...hintRows],
       inputHeight: content.length + 2,
       hintHeight: hintRows.length,
       cursor: cursor ? { row: cursor.row + 1, col: cursor.col } : null,
       permission,
+      mode,
     });
 
     if (this.confirmState) {
@@ -1102,15 +1126,24 @@ export class Screen {
       ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter steer  ·  Esc/Ctrl+C bricht ab")}`
       : null;
     const hintText = this.inputHint ?? busyHint;
-    // Zugriffs-Pill direkt unter der Eingabebox (klickbar, Alt+A).
+    // Zugriff und Arbeitsmodus als klickbare Pills direkt unter der Eingabebox.
     const permissionText = renderPermissionPill(this.permissionMode);
-    const permissionLine = padAnsi(` ${permissionText} ${chalk.gray("· Alt+A")}`, leftWidth);
-    const hintRows = [permissionLine, ...(hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [])];
-    return card(rows, cursorPosition, hintRows, {
-      row: rows.length + 2,
-      start: 1,
-      end: 1 + visibleWidth(permissionText),
-    });
+    const modeText =
+      this.agentMode === "plan" ? chalk.hex("#7DD3FC").bold("▸ Plan Mode") : brand.amber("▸ Build Mode");
+    const permissionStart = 1;
+    const modeStart = permissionStart + visibleWidth(permissionText) + visibleWidth(" · Alt+A") + 3;
+    const controlsLine = padAnsi(
+      ` ${permissionText} ${chalk.gray("· Alt+A")}   ${modeText} ${chalk.gray("· Alt+M")}`,
+      leftWidth,
+    );
+    const hintRows = [controlsLine, ...(hintText ? [padAnsi(` ${hintText}`, leftWidth)] : [])];
+    return card(
+      rows,
+      cursorPosition,
+      hintRows,
+      { row: rows.length + 2, start: permissionStart, end: permissionStart + visibleWidth(permissionText) },
+      { row: rows.length + 2, start: modeStart, end: modeStart + visibleWidth(modeText) },
+    );
   }
 
   /**
@@ -1409,6 +1442,7 @@ export class Screen {
     this.contextHits = [];
     this.changesHit = null;
     this.permissionHit = null;
+    this.modeHit = null;
     this.scrollbarHit = null;
     this.latestHit = null;
     this.selectHit = null;
@@ -1498,6 +1532,13 @@ export class Screen {
           row: inputTop + input.permission.row,
           start: cardOffset + input.permission.start,
           end: cardOffset + input.permission.end,
+        }
+      : null;
+    this.modeHit = input.mode
+      ? {
+          row: inputTop + input.mode.row,
+          start: cardOffset + input.mode.start,
+          end: cardOffset + input.mode.end,
         }
       : null;
     row += EMPTY_GAP;
@@ -1628,6 +1669,9 @@ export class Screen {
     // Zugriffs-Pill als Klickregion merken (absolute Frame-Zeile).
     this.permissionHit = input.permission
       ? { row: tabHeight + inputTop + input.permission.row, start: input.permission.start, end: input.permission.end }
+      : null;
+    this.modeHit = input.mode
+      ? { row: tabHeight + inputTop + input.mode.row, start: input.mode.start, end: input.mode.end }
       : null;
     const footer = renderFooterBar(
       { folder: this.folder, branch: this.branch, stats: this.stats, chatSelect: this.chatSelectMode },

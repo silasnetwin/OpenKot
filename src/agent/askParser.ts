@@ -41,6 +41,10 @@ export function extractQuestionsFromAssistantText(
   askedForQuestions = false,
 ): ParsedQuestion[] | null {
   if (!text) return null;
+  // Einleitung vor der ersten nummerierten Zeile: „Hier sind meine Fragen:".
+  const firstNumbered = text.search(/^\s*\d{1,2}[.)]\s+/m);
+  const intro = firstNumbered >= 0 ? text.slice(0, firstNumbered) : "";
+  const introAsks = /frag|rückfrage/i.test(intro);
   const questions: ParsedQuestion[] = [];
   let current: ParsedQuestion | null = null;
 
@@ -48,7 +52,7 @@ export function extractQuestionsFromAssistantText(
     const questionMatch = QUESTION_LINE.exec(line);
     if (
       questionMatch &&
-      (askedForQuestions || questionMatch[2].includes("?") || /:$/.test(questionMatch[2]))
+      (askedForQuestions || introAsks || questionMatch[2].includes("?") || /:$/.test(questionMatch[2]))
     ) {
       if (current) questions.push(current);
       current = { question: questionMatch[2].trim(), options: [] };
