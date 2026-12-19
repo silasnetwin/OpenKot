@@ -51,7 +51,15 @@ export type KeyName =
   | "alt-down"
   | "alt-left"
   | "alt-right"
-  | "backtab";
+  | "backtab"
+  | "shift-left"
+  | "shift-right"
+  | "shift-up"
+  | "shift-down"
+  | "shift-home"
+  | "shift-end"
+  | "ctrl-shift-left"
+  | "ctrl-shift-right";
 
 export interface MouseInfo {
   /** Roher Button-Code (0 = links, 64/65 = Wheel). */
@@ -120,6 +128,18 @@ const CSI_KEYS: Record<string, KeyName> = {
   "1;3B": "alt-down",
   "1;3C": "alt-right",
   "1;3D": "alt-left",
+  // Shift+Pfeil/Home/End (Modifier 2) für Text-Selektion in der Eingabe.
+  "1;2A": "shift-up",
+  "1;2B": "shift-down",
+  "1;2C": "shift-right",
+  "1;2D": "shift-left",
+  "1;2H": "shift-home",
+  "1;2F": "shift-end",
+  "7;2~": "shift-home",
+  "8;2~": "shift-end",
+  // Ctrl+Shift+Pfeil (Modifier 6): wortweise markieren.
+  "1;6C": "ctrl-shift-right",
+  "1;6D": "ctrl-shift-left",
   // Shift+Tab (Rückwärts-Tab, kommt als ESC [ Z).
   Z: "backtab",
 };

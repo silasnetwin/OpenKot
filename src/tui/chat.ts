@@ -193,7 +193,15 @@ import { pickContextItems, renderContextMenu, type ContextItem } from "./context
 import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
 import { createDiffView, diffFileAtRow, diffVisibleRows, renderDiffView, scrollDiffView, setDiffContent, type DiffFileEntry, type DiffViewState } from "./diffView.js";
-import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "./editor.js";
+import {
+  extendSelection,
+  lineEnd,
+  lineStart,
+  nextWordBoundary,
+  previousWordBoundary,
+  verticalTarget,
+} from "./editor.js";
+import { InputUndoStack } from "./inputUndo.js";
 import { testConnection } from "./connect.js";
 import {
   connectFieldValue,
@@ -534,6 +542,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let historyDraft = "";
   /** Doppeltes Esc (leere Eingabe) öffnet die Nachrichten-Auswahl. */
   let lastEscapeAt = 0;
+  /** Undo/Redo-Stapel für den Text in der Eingabebox. */
+  const inputUndoStack = new InputUndoStack();
   /** Nachrichten-Auswahlmodus (Ctrl+E, /rewind, Esc Esc). */
   let messagePicker: MessagePickerState | null = null;
 
@@ -4245,7 +4255,10 @@ Bei Konflikten gilt diese Datei.
       "",
       hint(
         "Tabs: Ctrl+T neu · Ctrl+W schließen · /tab <n>, Alt+1…9, Alt+←/→ oder Ctrl+PageUp/Down wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M/Ctrl+S Maus/Text-Auswahl · Ctrl+Y letzte Antwort kopieren · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M Maus/Text-Auswahl · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
+      ),
+      hint(
+        "Eingabe: Shift+←→/↑↓/Pos1/Ende markiert · Ctrl+Shift+←→ wortweise · Ctrl+A alles · Ctrl+C/X/V kopieren/ausschneiden/einfügen · Ctrl+Z/Y rückgängig/wiederholen · Ctrl+Backspace/Entf löscht Wörter.",
       ),
     ]);
     screen.renderNow();
@@ -5619,10 +5632,14 @@ Bei Konflikten gilt diese Datei.
     }));
 
   const refreshMessagePicker = (): void => {
-    screen.setOverlay((width) =>
-      messagePicker
-        ? renderMessagePicker(pickerRows(), messagePicker, width, term.size().rows)
-        : [],
+    screen.setOverlay(
+      (width) =>
+        messagePicker
+          ? renderMessagePicker(pickerRows(), messagePicker, width, term.size().rows)
+          : [],
+      null,
+      // Nur die Karte ist deckend – der Chat bleibt drumherum sichtbar.
+      { background: null },
     );
     screen.renderNow();
   };
@@ -5801,8 +5818,25 @@ Bei Konflikten gilt diese Datei.
   };
 
   // ── Tasten ─────────────────────────────────────────────────────────
+  /** Snapshot vor einer Textänderung – Basis für Ctrl+Z / Ctrl+Y. */
+  const pushInputUndo = (): void => {
+    inputUndoStack.push({ value: inputValue, cursor, anchor: selectionAnchor });
+  };
+
+  /** Cursor bewegen; mit extend (Shift) bleibt/startet die Auswahl. */
+  const moveCursor = (target: number, extend = false): void => {
+    const next = Math.max(0, Math.min(target, inputValue.length));
+    if (extend) {
+      const moved = extendSelection(cursor, selectionAnchor, next);
+      setInput(inputValue, moved.cursor, moved.anchor);
+    } else {
+      setInput(inputValue, next, null);
+    }
+  };
+
   /** Ersetzt eine aktive Auswahl (Ctrl+A) oder fügt am Cursor ein. */
   const insertText = (text: string): void => {
+    pushInputUndo();
     const range = selectionRange();
     if (range) {
       setInput(inputValue.slice(0, range.start) + text + inputValue.slice(range.end), range.start + text.length, null);
@@ -5815,6 +5849,7 @@ Bei Konflikten gilt diese Datei.
   const deleteSelection = (): boolean => {
     const range = selectionRange();
     if (!range) return false;
+    pushInputUndo();
     setInput(inputValue.slice(0, range.start) + inputValue.slice(range.end), range.start, null);
     return true;
   };
@@ -5828,7 +5863,7 @@ Bei Konflikten gilt diese Datei.
     term.setMouse(!selectMode);
     screen.setSelectMode(selectMode);
     screen.scheduleRender();
-    flash(selectMode ? "Text-Auswahl aktiv – Alt+M/Ctrl+S beendet sie" : "Maus-Klick-UI aktiv");
+    flash(selectMode ? "Text-Auswahl aktiv – Alt+M beendet sie" : "Maus-Klick-UI aktiv");
   };
 
   const handleEditKey = async (key: Key): Promise<void> => {
@@ -5911,6 +5946,7 @@ Bei Konflikten gilt diese Datei.
           break;
         }
         if (cursor === 0) break;
+        pushInputUndo();
         const start = graphemesBefore(inputValue, cursor);
         setInput(inputValue.slice(0, start) + inputValue.slice(cursor), start);
         break;
@@ -5918,22 +5954,28 @@ Bei Konflikten gilt diese Datei.
       case "delete": {
         if (deleteSelection()) break;
         if (cursor >= inputValue.length) break;
+        pushInputUndo();
         const length = graphemeAt(inputValue, cursor);
         setInput(inputValue.slice(0, cursor) + inputValue.slice(cursor + length), cursor);
         break;
       }
       case "ctrl-backspace": {
         if (deleteSelection()) break;
+        if (cursor === 0) break;
+        pushInputUndo();
         const start = previousWordBoundary(inputValue, cursor);
         setInput(inputValue.slice(0, start) + inputValue.slice(cursor), start);
         break;
       }
       case "ctrl-delete": {
         if (deleteSelection()) break;
+        if (cursor >= inputValue.length) break;
+        pushInputUndo();
         const end = nextWordBoundary(inputValue, cursor);
         setInput(inputValue.slice(0, cursor) + inputValue.slice(end), cursor);
         break;
       }
+      // ── Bewegung ohne Shift: bestehende Auswahl wird aufgehoben ──
       case "left": {
         const range = selectionRange();
         if (range) setInput(inputValue, range.start, null);
@@ -5947,35 +5989,71 @@ Bei Konflikten gilt diese Datei.
         break;
       }
       case "ctrl-left":
-        setInput(inputValue, previousWordBoundary(inputValue, cursor));
+        moveCursor(previousWordBoundary(inputValue, cursor));
         break;
       case "ctrl-right":
-        setInput(inputValue, nextWordBoundary(inputValue, cursor));
+        moveCursor(nextWordBoundary(inputValue, cursor));
         break;
       case "home":
-        setInput(inputValue, lineStart(inputValue, cursor));
+        moveCursor(lineStart(inputValue, cursor));
         break;
       case "end":
-        setInput(inputValue, lineEnd(inputValue, cursor));
+        moveCursor(lineEnd(inputValue, cursor));
+        break;
+      // ── Shift+…: Auswahl erweitern (Anker bleibt am Startpunkt) ──
+      case "shift-left":
+        moveCursor(cursor > 0 ? graphemesBefore(inputValue, cursor) : cursor, true);
+        break;
+      case "shift-right":
+        moveCursor(cursor < inputValue.length ? cursor + graphemeAt(inputValue, cursor) : cursor, true);
+        break;
+      case "ctrl-shift-left":
+        moveCursor(previousWordBoundary(inputValue, cursor), true);
+        break;
+      case "ctrl-shift-right":
+        moveCursor(nextWordBoundary(inputValue, cursor), true);
+        break;
+      case "shift-up": {
+        // Mehrzeilig: vertikal; einzeilig: bis zum Zeilenanfang markieren.
+        moveCursor(verticalTarget(inputValue, cursor, -1) ?? lineStart(inputValue, cursor), true);
+        break;
+      }
+      case "shift-down": {
+        moveCursor(verticalTarget(inputValue, cursor, 1) ?? lineEnd(inputValue, cursor), true);
+        break;
+      }
+      case "shift-home":
+        moveCursor(lineStart(inputValue, cursor), true);
+        break;
+      case "shift-end":
+        moveCursor(lineEnd(inputValue, cursor), true);
         break;
       case "ctrl-e":
         // Leere Eingabe: Nachrichten-Auswahl; sonst Zeilenende wie gewohnt.
         if (!inputValue) openMessagePicker();
-        else setInput(inputValue, lineEnd(inputValue, cursor));
+        else moveCursor(lineEnd(inputValue, cursor));
         break;
+      case "ctrl-z": {
+        // Undo für die Eingabebox.
+        const previous = inputUndoStack.undo({ value: inputValue, cursor, anchor: selectionAnchor });
+        if (previous) setInput(previous.value, previous.cursor, previous.anchor);
+        break;
+      }
       case "ctrl-y": {
-        // Letzte Antwort als Rohtext kopieren.
+        // Redo, solange es etwas zu wiederholen gibt – sonst letzte Antwort kopieren.
+        const next = inputUndoStack.redo({ value: inputValue, cursor, anchor: selectionAnchor });
+        if (next) {
+          setInput(next.value, next.cursor, next.anchor);
+          break;
+        }
         const last = turns.at(-1);
         if (last?.answer) {
           flash(copyToClipboard(last.answer) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
         } else {
-          flash("Noch keine Antwort zum Kopieren");
+          flash("Nichts zum Wiederholen oder Kopieren");
         }
         break;
       }
-      case "ctrl-s":
-        toggleSelectMode();
-        break;
       case "ctrl-a":
         // Alles auswählen – Tippen oder Löschen ersetzt die Auswahl.
         setInput(inputValue, inputValue.length, 0);
@@ -6017,12 +6095,10 @@ Bei Konflikten gilt diese Datei.
       case "ctrl-u": {
         // Aktuelle Zeile leeren (Anfang bis Ende der Zeile).
         const start = lineStart(inputValue, cursor);
+        pushInputUndo();
         setInput(inputValue.slice(0, start) + inputValue.slice(lineEnd(inputValue, cursor)), start);
         break;
       }
-      case "ctrl-k":
-        setInput(inputValue.slice(0, cursor), cursor);
-        break;
       case "tab": {
         // Priorität: /-Command → @-Datei → Follow-up-Vorschlag.
         const slash = slashCompletion(inputValue);
@@ -6069,10 +6145,46 @@ Bei Konflikten gilt diese Datei.
           screen.resetScroll();
         }
         break;
-      case "ctrl-c":
-        if (inputValue) setInput("");
-        else exiting = true;
+      case "ctrl-x": {
+        // Ausschneiden: Auswahl oder – ohne Auswahl – die aktuelle Zeile.
+        const range = selectionRange();
+        if (range) {
+          // Erst kopieren, nur bei Erfolg löschen – kein Datenverlust.
+          if (!copyToClipboard(inputValue.slice(range.start, range.end))) {
+            flash("✗ Zwischenablage nicht erreichbar");
+            break;
+          }
+          pushInputUndo();
+          setInput(inputValue.slice(0, range.start) + inputValue.slice(range.end), range.start, null);
+          flash("✓ Ausgeschnitten");
+        } else {
+          const start = lineStart(inputValue, cursor);
+          const end = lineEnd(inputValue, cursor);
+          if (end > start) {
+            if (!copyToClipboard(inputValue.slice(start, end))) {
+              flash("✗ Zwischenablage nicht erreichbar");
+              break;
+            }
+            pushInputUndo();
+            setInput(inputValue.slice(0, start) + inputValue.slice(end), start, null);
+            flash("✓ Zeile ausgeschnitten");
+          }
+        }
         break;
+      }
+      case "ctrl-c": {
+        // Mit Auswahl: kopieren (nie den Agenten abbrechen). Sonst wie bisher.
+        const range = selectionRange();
+        if (range) {
+          copyToClipboard(inputValue.slice(range.start, range.end));
+          flash("✓ Kopiert");
+        } else if (inputValue) {
+          setInput("");
+        } else {
+          exiting = true;
+        }
+        break;
+      }
       case "ctrl-d":
         if (!inputValue) exiting = true;
         break;
@@ -6391,6 +6503,11 @@ Bei Konflikten gilt diese Datei.
       if (handleQueueShortcut(key)) continue;
 
       if (busy) {
+        // Ctrl+C mit markiertem Text kopiert nur – der Run läuft weiter.
+        if (key.name === "ctrl-c" && selectionRange()) {
+          await handleEditKey(key);
+          continue;
+        }
         // Ctrl+C und Esc brechen den Lauf ab; die Queue bleibt erhalten.
         if ((key.name === "ctrl-c" || key.name === "escape") && turnState.controller) {
           // Esc schließt zuerst ein offenes @-Menü oder eine Auswahl.

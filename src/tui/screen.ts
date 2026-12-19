@@ -762,7 +762,8 @@ export class Screen {
     const before = line.text.slice(0, from);
     const middle = line.text.slice(from, to);
     const after = line.text.slice(to);
-    return `${before}${chalk.inverse(middle)}${after}`;
+    // Markierung im Eingabefeld: brand.selection als Hintergrund (Theme-farben).
+    return `${before}${brand.selection(middle)}${after}`;
   }
 
   /** Ein Log-Eintrag zu fertigen Zeilen + Klick-Regionen (Zeilen relativ zum Eintrag). */

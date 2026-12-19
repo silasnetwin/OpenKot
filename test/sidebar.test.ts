@@ -43,7 +43,14 @@ import {
   handleConnectKey,
   renderConnectModal,
 } from "../src/tui/connectModal.js";
-import { lineEnd, lineStart, nextWordBoundary, previousWordBoundary, verticalTarget } from "../src/tui/editor.js";
+import {
+  extendSelection,
+  lineEnd,
+  lineStart,
+  nextWordBoundary,
+  previousWordBoundary,
+  verticalTarget,
+} from "../src/tui/editor.js";
 import {
   CLOUD_OFFERS,
   cloudRowsFor,
@@ -606,6 +613,13 @@ function check(condition: boolean, label: string): void {
   check(verticalTarget(multi, 2, 1) === 14, "Runter behält die Spalte");
   check(verticalTarget(multi, 27, 1) === null, "Unten am Rand → History darf übernehmen");
   check(verticalTarget(multi, 27, -1) === 14, "Hoch landet in der vorherigen Zeile");
+
+  // Shift-Bewegungen: Anker bleibt am Startpunkt der Auswahl.
+  const first = extendSelection(5, null, 8);
+  check(first.anchor === 5 && first.cursor === 8, "Erste Shift-Bewegung setzt den Anker am Start");
+  const kept = extendSelection(8, 5, 3);
+  check(kept.anchor === 5 && kept.cursor === 3, "Weitere Shift-Bewegung behält den Anker");
+  check(extendSelection(2, 5, -3).cursor === 0, "Auswahl klemmt am Textanfang");
 }
 
 // 7h) OpenCode-Import: Config-Parsing, Modell-Liste und Secrets bleiben intern.

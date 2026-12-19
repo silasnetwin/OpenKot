@@ -35,6 +35,18 @@ export function nextWordBoundary(value: string, index: number): number {
 }
 
 /**
+ * Shift-Bewegung: Cursor zum Ziel, Anker bleibt am Startpunkt der Auswahl.
+ * Ohne bestehende Auswahl wird der aktuelle Cursor zum Anker.
+ */
+export function extendSelection(
+  cursor: number,
+  anchor: number | null,
+  target: number,
+): { cursor: number; anchor: number } {
+  return { cursor: Math.max(0, target), anchor: anchor ?? cursor };
+}
+
+/**
  * Cursor eine Zeile hoch (-1) oder runter (1), Spalte bleibt erhalten.
  * null, wenn es keine weitere Zeile gibt – dann darf die History übernehmen.
  */

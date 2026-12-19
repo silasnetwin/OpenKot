@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Automatischer Task-Abschluss in der Plan-Anzeige und kompakte Antwort-Metadaten (v0.29.0)
+- Windows-Standard-Shortcuts und Shift-Textauswahl in der Eingabebox, NACHRICHTEN-Overlay transparent (v0.30.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -110,6 +110,12 @@
 - plan.ts: completeTasksForFiles erledigt Tasks, deren Zieldatei (aus dem Titel erkannt) gerade geschrieben wurde; finishPlan schließt am Ende eines erfolgreichen Runs alle Rest-Tasks auf 100 %
 - chat.ts ruft completeTasksForFiles im onFileWrite-Hook und finishPlan im Turn-Finally (nur ohne Abbruch/Fehler)
 - actionLines: Pills hängen jetzt mit einem Leerzeichen aneinander direkt hinter der Meta-Zeile (Kopieren/Neu/Löschen)
+- Eingabebox: Shift+←/→/↑/↓/Pos1/Ende markiert (brand.selection-Hintergrund), Ctrl+Shift+←/→ wortweise, Ctrl+A alles; Tippen/Backspace/Entf/Paste ersetzen die Auswahl
+- Windows-Shortcuts in der Eingabe: Ctrl+C kopiert die Auswahl (bricht den Run nur ohne Auswahl ab), Ctrl+X schneidet Auswahl/Zeile, Ctrl+V einfügen, Ctrl+Z/Y Undo/Redo (InputUndoStack in src/tui/inputUndo.ts), Ctrl+Backspace/Entf löschen Wörter
+- Ctrl+Y macht jetzt Redo; nur ohne Redo-Stapel wird die letzte Antwort kopiert
+- Ctrl+S als Select-Mode entfernt – Alt+M (und der klickbare Footer-Button) bleiben
+- Duplikat behoben: Ctrl+K kill-line entfernt, Ctrl+K öffnet wieder die Befehlspalette
+- NACHRICHTEN-Overlay (/rewind, Ctrl+E) rendert ohne Vollbild-Maske (background:null) nur als zentrierte Karte
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

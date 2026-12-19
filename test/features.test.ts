@@ -170,6 +170,7 @@ import {
 } from "../src/lib/hardwareScan.js";
 import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { describeToolPath } from "../src/tui/render.js";
+import { InputUndoStack } from "../src/tui/inputUndo.js";
 import { pickContextItems, renderContextMenu } from "../src/tui/contextPicker.js";
 import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "../src/tui/diffView.js";
 import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
@@ -2271,6 +2272,25 @@ try {
     check(outline.some((line) => line.includes("Markdown-Titel")), "Struktur zeigt Markdown-Überschriften");
     check(!outline.some((line) => line.includes("if (x)")), "Kontrollfluss zählt nicht als Struktur");
     check(outline.every((line) => /^\s*\d+ │ /.test(line)), "Jede Struktur-Zeile hat eine Zeilennummer");
+  }
+
+  // ── Eingabe-Undo/Redo ─────────────────────────────────────────────
+  {
+    const stack = new InputUndoStack(3);
+    check(!stack.canUndo && !stack.canRedo, "Undo-Stack startet leer");
+    stack.push({ value: "a", cursor: 1, anchor: null });
+    stack.push({ value: "ab", cursor: 2, anchor: null });
+    const undone = stack.undo({ value: "abc", cursor: 3, anchor: null });
+    check(undone?.value === "ab" && undone.cursor === 2, "Undo stellt den letzten Snapshot wieder her");
+    check(stack.canRedo, "Nach Undo gibt es Redo");
+    const redone = stack.redo({ value: "ab", cursor: 2, anchor: null });
+    check(redone?.value === "abc", "Redo bringt den Stand zurück");
+    stack.push({ value: "x", cursor: 1, anchor: null });
+    check(!stack.canRedo, "Neue Eingabe leert den Redo-Stapel");
+    for (let i = 0; i < 10; i++) stack.push({ value: `v${i}`, cursor: 0, anchor: null });
+    let undos = 0;
+    while (stack.undo({ value: "cur", cursor: 0, anchor: null })) undos++;
+    check(undos === 3, "Undo-Stack ist auf die maximale Tiefe begrenzt");
   }
 
   // ── Layout-Fixes: Wortumbruch, Meta-Pills, Tool-Pfade, Footer ─────
