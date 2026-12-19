@@ -90,6 +90,14 @@ import {
   type SubAgentRun,
 } from "../agent/subAgent.js";
 import { AgentSession, stripBinaryContent, runAgentTurn } from "../agent/engine.js";
+import { CheckpointManager, type RevertSummary } from "../agent/checkpointManager.js";
+import {
+  createMessagePicker,
+  moveMessagePicker,
+  renderMessagePicker,
+  type MessagePickerState,
+  type PickerRow,
+} from "./messagePicker.js";
 import {
   advancePlan,
   mergeDetectedPlan,
@@ -305,6 +313,8 @@ interface TurnRecord {
   historyIndex: number;
   /** Gestreamte Antwort (für [Kopieren]). */
   answer: string;
+  /** Persistierter Datei-Checkpoint dieses Turns (für /rewind). */
+  checkpointId: string | null;
 }
 
 /** Angehängter Kontext oder Medien-Anhang mit stabiler ID für die entfernbare Pill. */
@@ -366,6 +376,8 @@ interface ChatTab {
   subAgents: SubAgentRun[];
   /** Erkannte Task-Liste für die Sidebar (updatePlan oder Stream-Heuristik). */
   plan: PlanState | null;
+  /** Persistente Datei-Snapshots pro Turn (Rollback ohne Git). */
+  checkpoints: CheckpointManager;
   /** Tool-Runtime des Tabs (Bestätigungen, Journal, Sub-Agents). */
   runtime: ToolRuntime;
   /** Aktives natives Steering des laufenden Turns (Alt+Enter / /steer). */
@@ -404,8 +416,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   }
 
   const term = new Terminal();
-  // Gespeicherter Maus-Modus: "text" lässt das Terminal markieren/kopieren.
-  term.setMouse(config.mouseMode !== "text");
+  /**
+   * true = Maus-Reporting pausiert, das Terminal übernimmt Markieren/Kopieren
+   * nativ. Alt+M/Ctrl+S schalten temporär, die Settings-Zeile persistiert.
+   */
+  let selectMode = config.mouseMode === "text";
+  term.setMouse(!selectMode);
 
   // ── Multi-Tab-Workspaces ────────────────────────────────────────────
   // Der restliche Code arbeitet auf den Bindings des aktiven Tabs –
@@ -513,6 +529,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let servicesInterval: NodeJS.Timeout | null = null;
   let history: string[] = [];  let historyIndex = -1;
   let historyDraft = "";
+  /** Doppeltes Esc (leere Eingabe) öffnet die Nachrichten-Auswahl. */
+  let lastEscapeAt = 0;
+  /** Nachrichten-Auswahlmodus (Ctrl+E, /rewind, Esc Esc). */
+  let messagePicker: MessagePickerState | null = null;
 
   const selectionRange = (): { start: number; end: number } | null => {
     if (selectionAnchor === null || selectionAnchor === cursor) return null;
@@ -548,6 +568,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       hub ||
       palette ||
       settingsView ||
+      messagePicker ||
       newTabPrompt !== null ||
       initPrompt !== null ||
       keyPrompt !== null ||
@@ -656,6 +677,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       queueSteer: false,
       subAgents: [],
       plan: null,
+      checkpoints: new CheckpointManager({ cwd: folder, sessionId: record.id }),
       runtime: null as unknown as ToolRuntime,
       steering: null,
       mediaLibrary: [],
@@ -677,6 +699,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       },
       onFileWrite: (path, before) => {
         tabJournal.record({ path, before });
+        // Shadow-Backup für /rewind – unabhängig von Git und Session-Ende.
+        tab.checkpoints.record(path, before);
         scheduleChangesRefresh();
       },
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
@@ -1152,7 +1176,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.mouseMode) {
       config = { ...config, mouseMode: patch.mouseMode };
       // Text-Auswahl-Modus schaltet das Maus-Reporting ab → natives Markieren/Kopieren.
-      term.setMouse(patch.mouseMode === "click");
+      selectMode = patch.mouseMode === "text";
+      term.setMouse(!selectMode);
     }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
@@ -1434,6 +1459,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.setGhost(null);
     syncTabBar();
     turnJournal.begin();
+    // Datei-Snapshot für diesen Turn: alles, was Tools ändern, ist danach per
+    // /rewind oder Bearbeiten/Löschen der Nachricht exakt zurückrollbar.
+    turnTab.checkpoints.begin(turn.id, turn.text);
     turnStats.beginTurn(turnSession.stepBudget);
     screen.setStatus("Denkt nach…");
     const timer = setInterval(() => {
@@ -1576,6 +1604,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         turnRecorder.line("");
       }
       turnJournal.commit();
+      // Checkpoint persistieren (nur wenn dieser Turn wirklich Dateien geändert hat).
+      turn.checkpointId = turnTab.checkpoints.commit()?.id ?? null;
       turnTab.busy = false;
       turnTab.controller = null;
       syncTabBar();
@@ -1883,6 +1913,8 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     }
     current = record;
     session.restore(record.messages);
+    // Checkpoints gehören zur geladenen Session, nicht zur frisch erzeugten.
+    activeTab.checkpoints.setSessionId(record.id);
     journal.clear();
     followUp = null;
     // Geladene Session: alte Pills und Turn-Anker gelten nicht mehr, neu aufbauen.
@@ -4133,15 +4165,16 @@ Bei Konflikten gilt diese Datei.
       "  /clear    – aktuellen Chat-Verlauf zurücksetzen",
       "  /copy     – letzten Codeblock in die Zwischenablage kopieren",
       "  /undo     – letzten Austausch inkl. Dateiänderungen zurücknehmen",
+      "  /rewind   – Nachricht wählen: rückgängig, bearbeiten, löschen, neu, kopieren (auch Ctrl+E / Esc Esc)",
       "  /update   – auf eine neue openKot-Version aktualisieren (git pull, build, link)",
       "  /think    – Thinking an/aus (schnell vs. tief) · /nothink erzwingt AUS",
-      "  /tone     – Tonfall: pro (seriös, Default) oder wurst (locker mit Humor)",
+      "  /tone     – Tonfall: pro (seriös, Default), balanced oder wurst (locker mit Humor)",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
       "",
       hint(
         "Tabs: Ctrl+T neu · Ctrl+W schließen · /tab <n>, Alt+1…9, Alt+←/→ oder Ctrl+PageUp/Down wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M Maus/Text-Auswahl.",
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M/Ctrl+S Maus/Text-Auswahl · Ctrl+Y letzte Antwort kopieren · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
       ),
     ]);
     screen.renderNow();
@@ -4564,6 +4597,10 @@ Bei Konflikten gilt diese Datei.
         return;
       case "new":
         openNewTabPrompt();
+        return;
+      case "rewind":
+      case "messages":
+        openMessagePicker();
         return;
       case "tab": {
         const index = Number.parseInt(rest, 10);
@@ -5123,6 +5160,7 @@ Bei Konflikten gilt diese Datei.
       transcriptIndex: current.transcript.length,
       historyIndex: session.history.length,
       answer: "",
+      checkpointId: null,
     };
     turns.push(turn);
     // Luft zwischen den Turns: eine Leerzeile vor der nächsten User-Karte.
@@ -5431,6 +5469,30 @@ Bei Konflikten gilt diese Datei.
     persist();
   };
 
+  // ── Checkpoints: Datei-Snapshots exakt zurückrollen ────────────────
+  const reportRevert = (summary: RevertSummary): void => {
+    if (summary.checkpoints === 0) {
+      recorder.line(hint("Kein Datei-Snapshot betroffen – nichts zurückzusetzen."));
+    } else if (summary.reverted > 0) {
+      recorder.line(
+        kot(`${summary.files} Datei(en) aus ${summary.checkpoints} Checkpoint(s) wiederhergestellt.`),
+      );
+    }
+    if (summary.failed.length > 0) {
+      recorder.line(hint(`Nicht zurückgesetzt: ${summary.failed.join(", ")}`));
+    }
+  };
+
+  /** Alle Datei-Änderungen ab (inkl.) diesem Turn zurückrollen. */
+  const revertFromTurn = (turn: TurnRecord): void => {
+    reportRevert(activeTab.checkpoints.revertFrom(turn.id));
+  };
+
+  /** Nur die Datei-Änderungen eines Turns zurückrollen (Neu generieren). */
+  const revertTurnFiles = (turn: TurnRecord): void => {
+    reportRevert(activeTab.checkpoints.revertTurn(turn.id));
+  };
+
   const regenerateTurn = (turn: TurnRecord): void => {
     if (busy) {
       flash("Warte, bis die Antwort fertig ist");
@@ -5440,6 +5502,8 @@ Bei Konflikten gilt diese Datei.
       flash("Nur die letzte Antwort lässt sich neu generieren");
       return;
     }
+    // Änderungen der letzten Antwort zurücknehmen, dann dieselbe Frage neu.
+    revertTurnFiles(turn);
     cutTurnsFrom(turn);
     setInput(turn.text);
     submit();
@@ -5450,6 +5514,8 @@ Bei Konflikten gilt diese Datei.
       flash("Warte, bis die Antwort fertig ist");
       return;
     }
+    // Ab dieser Nachricht wird alles rückgängig gemacht – exakt vorheriger Stand.
+    revertFromTurn(turn);
     cutTurnsFrom(turn);
     setInput(turn.text);
     updateCompletions();
@@ -5461,12 +5527,103 @@ Bei Konflikten gilt diese Datei.
       flash("Warte, bis die Antwort fertig ist");
       return;
     }
+    revertFromTurn(turn);
     cutTurnsFrom(turn);
     screen.renderNow();
   };
 
+  // ── Nachrichten-Auswahl (Ctrl+E, /rewind, Esc Esc) ─────────────────
+  const pickerRows = (): PickerRow[] =>
+    turns.map((turn, index) => ({
+      title: turn.text.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "(leer)",
+      sub: turn.answer.split(/\r?\n/).map((line) => line.trim()).find(Boolean) ?? "(keine Antwort)",
+      meta: `#${index + 1}`,
+      hasCheckpoint: activeTab.checkpoints.hasCheckpoint(turn.id),
+    }));
+
+  const refreshMessagePicker = (): void => {
+    screen.setOverlay((width) =>
+      messagePicker
+        ? renderMessagePicker(pickerRows(), messagePicker, width, term.size().rows)
+        : [],
+    );
+    screen.renderNow();
+  };
+
+  const openMessagePicker = (index = turns.length - 1): void => {
+    if (busy) {
+      flash("Warte, bis die Antwort fertig ist");
+      return;
+    }
+    if (turns.length === 0) {
+      flash("Noch keine Nachrichten in diesem Tab");
+      return;
+    }
+    messagePicker = createMessagePicker(Math.max(0, Math.min(index, turns.length - 1)));
+    refreshMessagePicker();
+  };
+
+  const closeMessagePicker = (): void => {
+    messagePicker = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  /** Reiner Nachrichtentext ohne Rahmen/ANSI – für die Zwischenablage. */
+  const turnCopyText = (turn: TurnRecord): string =>
+    turn.answer ? `${turn.text}\n\n${turn.answer}` : turn.text;
+
+  const handleMessagePickerKey = (key: Key): void => {
+    if (!messagePicker) return;
+    const turn = turns[messagePicker.index];
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+      case "ctrl-e":
+        closeMessagePicker();
+        return;
+      case "up":
+        moveMessagePicker(messagePicker, -1, turns.length);
+        break;
+      case "down":
+        moveMessagePicker(messagePicker, 1, turns.length);
+        break;
+      case "enter":
+        if (turn) {
+          closeMessagePicker();
+          revertFromTurn(turn);
+          cutTurnsFrom(turn);
+        }
+        return;
+      case "char": {
+        const text = (key.text ?? "").toLowerCase();
+        if (text === "c") {
+          flash(copyToClipboard(turn ? turnCopyText(turn) : "") ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
+          return;
+        }
+        if (!turn) return;
+        if (text === "e") {
+          closeMessagePicker();
+          editTurn(turn);
+        } else if (text === "d") {
+          closeMessagePicker();
+          deleteTurn(turn);
+        } else if (text === "r") {
+          closeMessagePicker();
+          regenerateTurn(turn);
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    refreshMessagePicker();
+  };
+
   // Kontext-Menü an einer User-Karte (Rechtsklick oder Klick).
   const USER_MENU_ITEMS = [
+    { label: "Kopieren", action: "copy" },
     { label: "Bearbeiten", action: "edit" },
     { label: "Löschen", action: "delete" },
   ] as const;
@@ -5514,7 +5671,9 @@ Bei Konflikten gilt diese Datei.
         const action = USER_MENU_ITEMS[userMenu.index].action;
         closeUserMenu();
         if (!turn) return;
-        if (action === "edit") editTurn(turn);
+        if (action === "copy") {
+          flash(copyToClipboard(turn.text) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
+        } else if (action === "edit") editTurn(turn);
         else deleteTurn(turn);
         return;
       }
@@ -5579,6 +5738,16 @@ Bei Konflikten gilt diese Datei.
     return true;
   };
 
+  /**
+   * Maus-Reporting kurz pausieren (Alt+M / Ctrl+S): natives Markieren und
+   * Kopieren im Terminal funktioniert sofort, ohne die App zu verlassen.
+   */
+  const toggleSelectMode = (): void => {
+    selectMode = !selectMode;
+    term.setMouse(!selectMode);
+    flash(selectMode ? "Text-Auswahl aktiv – Alt+M/Ctrl+S beendet sie" : "Maus-Klick-UI aktiv");
+  };
+
   const handleEditKey = async (key: Key): Promise<void> => {
     // Mic (Push-to-Talk): Aufnahme läuft -> Enter/Alt+M stoppt, Esc bricht ab.
     if (micState) {
@@ -5634,13 +5803,9 @@ Bei Konflikten gilt diese Datei.
           pasteFromClipboard();
           break;
         }
-        // Alt+M: Maus-Reporting umschalten (Klick-UI vs. native Text-Auswahl).
+        // Alt+M: Maus-Reporting kurz pausieren (Klick-UI vs. native Text-Auswahl).
         if (altText.toLowerCase() === "m") {
-          const next = config.mouseMode === "text" ? "click" : "text";
-          applySettings({ mouseMode: next });
-          recorder.line(
-            hint(next === "click" ? "Maus: Klick-UI an" : "Maus: Text-Auswahl-Modus – markieren/kopieren geht nativ (Alt+M zurück)"),
-          );
+          toggleSelectMode();
           break;
         }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
@@ -5708,8 +5873,25 @@ Bei Konflikten gilt diese Datei.
         setInput(inputValue, lineStart(inputValue, cursor));
         break;
       case "end":
-      case "ctrl-e":
         setInput(inputValue, lineEnd(inputValue, cursor));
+        break;
+      case "ctrl-e":
+        // Leere Eingabe: Nachrichten-Auswahl; sonst Zeilenende wie gewohnt.
+        if (!inputValue) openMessagePicker();
+        else setInput(inputValue, lineEnd(inputValue, cursor));
+        break;
+      case "ctrl-y": {
+        // Letzte Antwort als Rohtext kopieren.
+        const last = turns.at(-1);
+        if (last?.answer) {
+          flash(copyToClipboard(last.answer) ? "✓ Kopiert" : "✗ Zwischenablage nicht erreichbar");
+        } else {
+          flash("Noch keine Antwort zum Kopieren");
+        }
+        break;
+      }
+      case "ctrl-s":
+        toggleSelectMode();
         break;
       case "ctrl-a":
         // Alles auswählen – Tippen oder Löschen ersetzt die Auswahl.
@@ -5792,8 +5974,17 @@ Bei Konflikten gilt diese Datei.
         screen.scrollBy(-1);
         return;
       case "escape":
-        if (selectionRange()) setInput(inputValue, cursor);
-        else screen.resetScroll();
+        if (selectionRange()) {
+          setInput(inputValue, cursor);
+          lastEscapeAt = 0;
+        } else if (!inputValue && Date.now() - lastEscapeAt < 500) {
+          // Esc Esc bei leerer Eingabe: Nachrichten-Auswahl (/rewind).
+          lastEscapeAt = 0;
+          openMessagePicker();
+        } else {
+          lastEscapeAt = Date.now();
+          screen.resetScroll();
+        }
         break;
       case "ctrl-c":
         if (inputValue) setInput("");
@@ -6011,6 +6202,10 @@ Bei Konflikten gilt diese Datei.
         // Klick irgendwo schließt das Menü, Tasten navigieren es.
         if (key.name === "mouse") closeUserMenu();
         else handleUserMenuKey(key);
+        continue;
+      }
+      if (messagePicker) {
+        handleMessagePickerKey(key);
         continue;
       }
       if (newTabPrompt !== null) {

@@ -31,6 +31,7 @@ export type KeyName =
   | "ctrl-n"
   | "ctrl-p"
   | "ctrl-r"
+  | "ctrl-s"
   | "ctrl-t"
   | "ctrl-u"
   | "ctrl-v"
@@ -82,6 +83,7 @@ const CTRL_NAMES: Record<string, KeyName> = {
   "\x0e": "ctrl-n",
   "\x10": "ctrl-p",
   "\x12": "ctrl-r",
+  "\x13": "ctrl-s",
   "\x14": "ctrl-t",
   "\x15": "ctrl-u",
   "\x16": "ctrl-v",

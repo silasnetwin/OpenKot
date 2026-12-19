@@ -51,6 +51,7 @@ export const SLASH_COMMANDS = [
   "settings",
   "theme",
   "tab",
+  "rewind",
 ] as const;
 
 export interface SlashCompletion {

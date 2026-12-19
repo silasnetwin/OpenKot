@@ -8,7 +8,11 @@ import { spawnSync } from "node:child_process";
 export function copyToClipboard(text: string): boolean {
   const candidates: Array<[string, string[]]> =
     process.platform === "win32"
-      ? [["clip", []]]
+      ? [
+          ["clip", []],
+          // Fallback, falls clip.exe fehlt (z. B. eingeschränktes PATH).
+          ["powershell", ["-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"]],
+        ]
       : process.platform === "darwin"
         ? [["pbcopy", []]]
         : [

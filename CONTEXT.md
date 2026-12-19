@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Kontext-Management optimiert: rollierende Kontext-Diät, gechunktes readFile, TASKS-Block, Auto-Accept im Projekt (v0.23.0)
+- Checkpoints/Rewind, Nachrichten-Auswahl und Copy-/Select-Workflow für ein flüssiges TUI (v0.24.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -86,8 +86,18 @@
 - plan.ts + updatePlan-Tool: Task-Listen aus Tool oder Stream-Heuristik (nummerierte Schritte/Checkboxen), Sidebar-Block TASKS (n/m) mit [████░░] % und ✓/▸/•-Zeilen; fertige Pläne bleiben 8 s sichtbar
 - Auto-Accept für Datei-Ops gilt nur innerhalb des Projektordners; außerhalb und für runCommand bleibt die Sicherheitsabfrage
 - Kompaktes Chat-Log bei Auto-Accept: ✓ Erstellt/Bearbeitet: pfad (+X/-Y) statt vollem Diff (Diff kommt nur noch im Bestätigungs-Modus)
+- checkpointManager.ts: pro User-Turn werden alle Tool-Dateiänderungen (Vorher-Inhalt) unter ~/.openkot/projects/<slug>/checkpoints/ als JSON gesichert – session-isoliert, max. 50, überlebt Neustart/Absturz
+- /rewind + Nachrichten-Auswahl (Ctrl+E, Esc Esc, Klick über User-Menü): Enter rollt Dateien ab der Nachricht zurück und kürzt den Verlauf, e bearbeiten (Revert + Text in Eingabe), d löschen, r neu generieren (Revert der letzten Antwort + neue Antwort), c kopieren
+- Bearbeiten/Löschen/Neu nutzen jetzt die Checkpoints (exakte Wiederherstellung inkl. gelöschter Dateien) statt nur des In-Memory-Journals
+- Alt+M/Ctrl+S pausieren das Maus-Tracking temporär (Select-Mode für native Textauswahl), Settings persistiert weiter mouseMode; Ctrl+Y kopiert die letzte Antwort; User-Menü hat Kopieren
+- Clipboard-Fallback erweitert: clip.exe → PowerShell Set-Clipboard → pbcopy/wl-copy/xclip → OSC 52
 
 ## Wichtige Architektur- & Design-Entscheidungen
+- Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
+- Checkpoints sind an die Session-ID gebunden (Turn-IDs starten pro Lauf neu) – keine Verwechslung zwischen Läufen, alte Backups bleiben löschbar
+- Die Nachrichten-Auswahl ist ein Overlay (messagePicker.ts) mit derselben Render-/Scroll-Logik wie andere Modals; Aktionen laufen über die bestehenden Turn-Funktionen
+- Esc Esc öffnet Rewind nur bei leerer Eingabe; doppeltes Esc innerhalb von 500 ms
+- Maus-Tracking wird nie mit 1002/1003 aktiviert (nur 1000+1006); Select-Mode schreibt 1000/1006 aus
 - Kontext-Diät greift vor der harten pruneMessages-Notbremse: erst zusammenfassen, dann (erst ab 90 %) ganze alte Tool-Calls/Turns verwerfen
 - Task-Liste aus updatePlan hat Vorrang vor Stream-Heuristik; Stream-Pläne rücken am Turn-Ende einen Task weiter, fertige Pläne werden nach 8 s bzw. beim nächsten Prompt eingeklappt
 - readFile-Struktur-Vorschau ist regexbasiert (TS/JS, Python, Go, Rust, C#/Java, Markdown) und cap-d gleichmäßig statt nur die ersten Einträge zu zeigen

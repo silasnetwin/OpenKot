@@ -44,6 +44,12 @@ import {
 import { syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession, capOldToolResults, pruneStepMessages, stripBinaryContent } from "../src/agent/engine.js";
 import { compactContext, latestPlanLines, topicOfFileContent } from "../src/agent/contextCompactor.js";
+import { CheckpointManager } from "../src/agent/checkpointManager.js";
+import {
+  createMessagePicker,
+  moveMessagePicker,
+  renderMessagePicker,
+} from "../src/tui/messagePicker.js";
 import { advancePlan, createPlan, detectPlanInText, mergeDetectedPlan, planFromTool } from "../src/agent/plan.js";
 import { structureOutline } from "../src/agent/tools.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
@@ -2012,6 +2018,78 @@ try {
     } finally {
       rmSync(memHome, { recursive: true, force: true });
     }
+  }
+
+  // ── Checkpoints: Shadow-Backup pro Turn & Rollback ────────────────
+  {
+    const home = mkdtempSync(join(tmpdir(), "ok-cp-home-"));
+    const project = join(home, "projekt");
+    mkdirSync(project, { recursive: true });
+    try {
+      const file = join(project, "app.ts");
+      writeFileSync(file, "alt\n", "utf8");
+      const manager = new CheckpointManager({ cwd: project, sessionId: "session-1", home, now: () => 1000 });
+      manager.begin(1, "erste Aufgabe");
+      manager.record(file, "alt\n");
+      writeFileSync(file, "neu\n", "utf8");
+      const createdFile = join(project, "neu.ts");
+      writeFileSync(createdFile, "inhalt\n", "utf8");
+      manager.record(createdFile, null);
+      const checkpoint = manager.commit();
+      check(checkpoint !== null, "Turn mit Dateiänderungen erzeugt einen Checkpoint");
+      check(
+        existsSync(join(manager.dir, `${checkpoint!.id}.json`)),
+        "Checkpoint wird unter projects/<slug>/checkpoints persistiert",
+      );
+
+      const reloaded = new CheckpointManager({ cwd: project, sessionId: "session-1", home });
+      check(reloaded.hasCheckpoint(1), "Checkpoint überlebt einen Neustart");
+
+      const summary = reloaded.revertFrom(1);
+      check(summary.reverted === 2 && summary.files === 2, "Revert stellt beide Dateien wieder her");
+      check(readFileSync(file, "utf8") === "alt\n", "Bearbeitete Datei hat den Vorher-Inhalt");
+      check(!existsSync(createdFile), "Neu erstellte Datei wird wieder entfernt");
+
+      const toDelete = join(project, "weg.ts");
+      writeFileSync(toDelete, "wichtig\n", "utf8");
+      const second = new CheckpointManager({ cwd: project, sessionId: "session-2", home });
+      second.begin(5, "löschen");
+      second.record(toDelete, "wichtig\n");
+      rmSync(toDelete);
+      second.commit();
+      second.revertTurn(5);
+      check(
+        existsSync(toDelete) && readFileSync(toDelete, "utf8") === "wichtig\n",
+        "Gelöschte Datei wird wiederhergestellt",
+      );
+
+      const other = new CheckpointManager({ cwd: project, sessionId: "session-3", home });
+      check(!other.hasCheckpoint(1), "Checkpoints anderer Sessions bleiben isoliert");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
+
+  // ── Nachrichten-Auswahl (Rewind-Picker) ────────────────────────────
+  {
+    const rows = [
+      { title: "Frage 1", sub: "Antwort 1", meta: "#1", hasCheckpoint: true },
+      { title: "Frage 2", sub: "Antwort 2", meta: "#2", hasCheckpoint: false },
+    ];
+    const state = createMessagePicker(0);
+    moveMessagePicker(state, 1, rows.length);
+    check(state.index === 1, "Picker navigiert nach unten");
+    moveMessagePicker(state, 1, rows.length);
+    check(state.index === 0, "Picker wrappt am Ende");
+    const lines = renderMessagePicker(rows, state, 120, 40);
+    const text = stripAnsi(lines.join("\n"));
+    check(text.includes("NACHRICHTEN") && text.includes("Frage 2"), "Picker zeigt die Nachrichten");
+    check(text.includes("Snapshot"), "Picker markiert vorhandene Checkpoints");
+    check(
+      text.includes("rückgängig") && text.includes("bearbeiten") && text.includes("löschen") && text.includes("kopieren"),
+      "Picker erklärt alle Aktionen",
+    );
+    check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Picker-Zeilen sind gleich breit");
   }
 
   // ── Rollierende Kontext-Diät (contextCompactor) ───────────────────
