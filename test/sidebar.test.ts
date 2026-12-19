@@ -286,18 +286,12 @@ function check(condition: boolean, label: string): void {
   check(placeholderIndex > 0 && rows[placeholderIndex - 1].startsWith("┃"), "Eingabe-Card hat Padding oben");
   check(rows[placeholderIndex + 1].startsWith("┃"), "Eingabe-Card hat Padding unten");
 
-  // Footer: kein sperrender Klick-Button, aber klarer Alt+M-Hinweis.
+  // Footer: kein sperrender Auswahl-Modus, aber klarer Shift+Maus-Hinweis.
   check(
-    !rows.some((row) => row.includes("[Auswahl: AUS]")),
-    "Footer hat keinen [Auswahl: AUS]-Klick-Button",
+    !rows.some((row) => row.includes("Auswahl:")),
+    "Footer hat keinen sperrenden Auswahl-Modus",
   );
   check(rows.some((row) => row.includes("Shift+Maus markiert")), "Footer erklärt Shift+Maus");
-  screen.setSelectMode(true);
-  check(
-    screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("[Auswahl: AN · Alt+M zum Beenden]")),
-    "Select-Mode wird im Footer mit Ausweg angezeigt",
-  );
-  screen.setSelectMode(false);
 }
 
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.

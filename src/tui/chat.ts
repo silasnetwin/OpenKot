@@ -127,7 +127,6 @@ import { copyToClipboard } from "../lib/clipboard.js";
 import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
 import { findUvxBinary, globalMcpConfigPath } from "../mcp/config.js";
 import { analyzeMediaAttachment, type MediaPart } from "../media/analyze.js";
-import { pickSttKeys, startRecording, transcribeAudio, type RecordingHandle } from "../agent/stt.js";
 import { playAudioFile, readClipboardImage, readClipboardText } from "../media/clipboard.js";
 import {
   extractMediaPaths,
@@ -425,14 +424,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
   }
 
+  // Maus-Tracking bleibt durchgehend aktiv, damit alle Buttons klickbar sind.
+  // Text markieren geht in Windows Terminal jederzeit mit Shift+Maus.
   const term = new Terminal();
-  /**
-   * true = Maus-Reporting pausiert, das Terminal übernimmt Markieren/Kopieren
-   * nativ. Standard ist IMMER AN (Buttons klickbar); Alt+M schaltet nur
-   * temporär um, wenn man wirklich den Text-Auswahl-Modus will.
-   */
-  let selectMode = false;
-  term.setMouse(true);
 
   // ── Multi-Tab-Workspaces ────────────────────────────────────────────
   // Der restliche Code arbeitet auf den Bindings des aktiven Tabs –
@@ -515,7 +509,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let harnessView: HarnessViewState | null = null;
   /** Offener Diff-Viewer (/diff). */
   let diffView: DiffViewState | null = null;
-  let micState: { handle: RecordingHandle; startedAt: number; timer: NodeJS.Timeout } | null = null;
   let commitView: {
     message: string;
     files: FileChange[];
@@ -1071,7 +1064,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     });
     screen.setServices([...services, ...contextServiceEntries()]);
     screen.setChanges(repoChanges, changesBase);
-    screen.setSelectMode(selectMode);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
     replayTranscript(activeTab);
     screen.setInput(inputValue, cursor, selectionRange());
@@ -1254,7 +1246,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   tabs = [firstTab];
   installTab(firstTab);
   screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
-  screen.setSelectMode(selectMode);
   syncTabBar();
   syncContextNotice();
   refreshChanges();
@@ -1789,65 +1780,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   // ── /btw: parallele, read-only Nebenfrage ───────────────────────────
 
   /** Alle BTW-Karten entfernen und laufende Requests abbrechen. */
-
-  const micIndicator = (): void => {
-    if (!micState) return;
-    const sec = Math.max(0, Math.floor((Date.now() - micState.startedAt) / 1000));
-    const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-    const ss = String(sec % 60).padStart(2, "0");
-    screen.setInputHint(`● AUFNAHME LÄUFT (${mm}:${ss}) · [Enter / Alt+R] Stopp & Transkribieren · [Esc] Abbrechen`);
-  };
-
-  const cancelMic = async (): Promise<void> => {
-    if (!micState) return;
-    const state = micState;
-    micState = null;
-    clearInterval(state.timer);
-    try { await state.handle.cancel(); } catch { /* ignore */ }
-    screen.setInputHint(null);
-    screen.renderNow();
-  };
-
-  const stopMic = async (): Promise<void> => {
-    if (!micState) return;
-    const state = micState;
-    micState = null;
-    clearInterval(state.timer);
-    screen.setInputHint(brand.amber("Transkribiere Aufnahme..."));
-    screen.renderNow();
-    try {
-      await state.handle.stop();
-      const result = await transcribeAudio(state.handle.file, pickSttKeys());
-      const text = result.text.trim();
-      if (text) {
-        const sep = inputValue && !/\s$/.test(inputValue) ? " " : "";
-        setInput(inputValue + sep + text, (inputValue + sep + text).length);
-        screen.setInputHint(hint(`Transkribiert via ${result.provider}`));
-      } else {
-        screen.setInputHint(hint("Keine Sprache erkannt."));
-      }
-    } catch (error) {
-      screen.setInputHint(hint(`Mic fehlgeschlagen: ${error instanceof Error ? error.message : String(error)}`));
-    } finally {
-      try { rmSync(state.handle.file, { force: true }); } catch { /* ignore */ }
-      try { rmSync(state.handle.file.replace(/[\\/][^\\/]+$/, ""), { recursive: true, force: true }); } catch { /* ignore */ }
-      screen.renderNow();
-    }
-  };
-
-  const toggleMic = async (): Promise<void> => {
-    if (micState) { await stopMic(); return; }
-    try {
-      const handle = await startRecording();
-      micState = { handle, startedAt: Date.now(), timer: setInterval(() => { micIndicator(); screen.scheduleRender(); }, 250) };
-      micIndicator();
-      screen.renderNow();
-    } catch (error) {
-      screen.setInputHint(hint(`Mic konnte nicht starten: ${error instanceof Error ? error.message : String(error)}`));
-      screen.renderNow();
-    }
-  };
-
   const closeAllBtw = (): void => {
     for (const controller of btwControllers.values()) controller.abort();
     btwControllers.clear();
@@ -4360,7 +4292,7 @@ Bei Konflikten gilt diese Datei.
       "",
       hint(
         "Tabs: Ctrl+T neu · Ctrl+W schließen · /tab <n>, Alt+1…9, Alt+←/→ oder Ctrl+PageUp/Down wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M Maus/Text-Auswahl · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Shift+Maus markiert Text · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
       ),
       hint(
         "Eingabe: Shift+←→/↑↓/Pos1/Ende markiert · Ctrl+Shift+←→ wortweise · Ctrl+A alles · Ctrl+C/X/V kopieren/ausschneiden/einfügen · Ctrl+Z/Y rückgängig/wiederholen · Ctrl+Backspace/Entf löscht Wörter.",
@@ -5110,9 +5042,6 @@ Bei Konflikten gilt diese Datei.
         } finally {
           slashBusy = false;
         }
-        return;
-      case "mic":
-        await toggleMic();
         return;
       case "commit": {
         const arg = rest.trim().toLowerCase();
@@ -5963,35 +5892,7 @@ Bei Konflikten gilt diese Datei.
     return true;
   };
 
-  /**
-   * Maus-Reporting kurz pausieren (Alt+M): natives Markieren und Kopieren im
-   * Terminal funktioniert sofort, ohne die App zu verlassen.
-   */
-  const toggleSelectMode = (): void => {
-    selectMode = !selectMode;
-    term.setMouse(!selectMode);
-    screen.setSelectMode(selectMode);
-    screen.scheduleRender();
-    flash(
-      selectMode
-        ? "Text-Auswahl aktiv – Alt+M beendet sie (Buttons sind bis dahin gesperrt)"
-        : "Maus-Klick-UI aktiv – Shift+Maus markiert Text jederzeit",
-    );
-  };
-
   const handleEditKey = async (key: Key): Promise<void> => {
-    // Alt+M gehört ausschließlich dem Text-Auswahl-Modus – nie dem Mikrofon.
-    if (key.name === "alt" && (key.text ?? "").toLowerCase() === "m") {
-      toggleSelectMode();
-      return;
-    }
-    // Mic (Push-to-Talk): Aufnahme läuft -> Enter/Alt+R stoppt, Esc bricht ab.
-    if (micState) {
-      if (key.name === "escape" || key.name === "ctrl-c") { await cancelMic(); return; }
-      if (key.name === "enter" || (key.name === "alt" && (key.text ?? "").toLowerCase() === "r")) { await stopMic(); return; }
-      return;
-    }
-    if (key.name === "alt" && (key.text ?? "").toLowerCase() === "r") { await toggleMic(); return; }
     // @-Context-Dropdown: Pfeile wählen, Tab/Enter übernimmt, Esc schließt.
     if (mentionMenu) {
       if (key.name === "down" || key.name === "up") {

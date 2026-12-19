@@ -196,8 +196,6 @@ export class Screen {
   /** Laufende Sub-Agents für die Sidebar. */
   private subAgents: SubAgentIndicator[] = [];
   private taskState: TaskIndicator[] = [];
-  /** Text-Auswahl-Modus aktiv (Maus-Tracking pausiert)? */
-  private selectMode = false;
   /**
    * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
    * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
@@ -483,11 +481,6 @@ export class Screen {
   /** Erkannte Task-Liste für die Sidebar setzen (leer = Block ausblenden). */
   setTasks(tasks: TaskIndicator[]): void {
     this.taskState = tasks;
-  }
-
-  /** Text-Auswahl-Modus (Maus-Tracking pausiert) für die Footer-Anzeige. */
-  setSelectMode(enabled: boolean): void {
-    this.selectMode = enabled;
   }
 
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
@@ -1138,10 +1131,7 @@ export class Screen {
     left.push(...queueLines);
     left.push(...input.rows);
     left.push(
-      renderFooterBar(
-        { folder: this.folder, branch: this.branch, stats: this.stats, selectMode: this.selectMode },
-        leftWidth,
-      ),
+      renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth),
     );
 
     // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).

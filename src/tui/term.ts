@@ -246,8 +246,6 @@ export class Terminal {
   private closed = false;
   private readonly resizeHandlers = new Set<() => void>();
   private lastSize = { columns: 80, rows: 24 };
-  /** Maus-Reporting an? Im Text-Auswahl-Modus (Alt+M) aus, damit man nativ markieren kann. */
-  private mouseEnabled = true;
 
   constructor() {
     process.stdin.on("data", this.onData);
@@ -394,20 +392,6 @@ export class Terminal {
     this.resume();
   }
 
-  /**
-   * Maus-Reporting umschalten: an = Klick-UI der TUI, aus = Text-Auswahl-Modus
-   * (das Terminal übernimmt Markieren/Kopieren nativ). Wirkt sofort.
-   */
-  setMouse(enabled: boolean): void {
-    if (this.mouseEnabled === enabled) return;
-    this.mouseEnabled = enabled;
-    if (this.entered && altScreenActive) process.stdout.write(enabled ? MOUSE_ON : MOUSE_OFF);
-  }
-
-  get mouseOn(): boolean {
-    return this.mouseEnabled;
-  }
-
   /** Alt-Screen + Raw Mode verlassen, ohne den Key-Stream zu beenden (für clack-Prompts). */
   suspend(): void {
     if (!this.entered) return;
@@ -422,9 +406,7 @@ export class Terminal {
     if (this.entered || this.closed) return;
     this.entered = true;
     altScreenActive = true;
-    process.stdout.write(
-      `\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${this.mouseEnabled ? MOUSE_ON : MOUSE_OFF}`,
-    );
+    process.stdout.write(`\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${MOUSE_ON}`);
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
       process.stdin.resume();

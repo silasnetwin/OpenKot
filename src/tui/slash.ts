@@ -26,7 +26,6 @@ export const INSTANT_SLASH_COMMANDS = [
   "diff",
   "commit",
   "btw",
-  "mic",
   "harnesses",
   "setup",
   "media",

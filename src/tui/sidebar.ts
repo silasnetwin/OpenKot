@@ -355,14 +355,12 @@ export interface FooterInfo {
   folder: string;
   branch: string | null;
   stats: SessionStats;
-  /** Text-Auswahl-Modus aktiv (Maus-Tracking aus)? */
-  selectMode?: boolean;
 }
 
 /**
- * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Im
- * Text-Auswahl-Modus (Alt+M) wird der Zustand unübersehbar angezeigt –
- * bewusst ohne klickbaren Button, der hineinziehen könnte.
+ * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Das
+ * Maus-Tracking bleibt immer aktiv (Buttons klickbar); für native
+ * Textauswahl im Terminal genügt Shift+Maus – der Hinweis steht rechts.
  */
 export function renderFooterBar(info: FooterInfo, width: number): string {
   const path = shortenHome(info.folder);
@@ -370,12 +368,10 @@ export function renderFooterBar(info: FooterInfo, width: number): string {
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const select = info.selectMode
-    ? bold(brand.amber("[Auswahl: AN · Alt+M zum Beenden]"))
-    : chalk.gray("Shift+Maus markiert");
+  const select = chalk.gray("Shift+Maus markiert");
   const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
   const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
-  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Auswahl-Hinweis bleibt.
+  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Markier-Hinweis bleibt.
   const candidates = [
     `${tokens}  ${chalk.gray("·")}  ${fullKeys}`,
     `${tokens}  ${chalk.gray("·")}  ${shortKeys}`,

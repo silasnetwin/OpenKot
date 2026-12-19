@@ -179,12 +179,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           current: values.memoryScope === "global-only",
           kind: "option",
         },
-        {
-          id: "mouse-info",
-          label: "Text markieren",
-          detail: "Shift+Maus ziehen markiert · Rechtsklick/Ctrl+Shift+C kopiert – Buttons bleiben klickbar",
-          kind: "info",
-        },
+
       ];
   }
 }

@@ -25,7 +25,6 @@ import {
   SOUL_OVERRIDE_MARKER,
   SPECIAL_CONTEXTS,
 } from "../src/agent/context.js";
-import { pickSttKeys } from "../src/agent/stt.js";
 import { isInstantSlashCommand } from "../src/tui/slash.js";
 import {
   contextEntryCount,
@@ -1910,28 +1909,11 @@ try {
     }
   }
 
-  // ── Mic/STT: Key-Auswahl und Slash-Routing ─────────────────────────
+  // ── Slash-Routing: Instant-Kommandos ──────────────────────────────
   {
-    const oldGroq = process.env.GROQ_API_KEY;
-    const oldOpenAi = process.env.OPENAI_API_KEY;
-    const oldGemini = process.env.GEMINI_API_KEY;
-    try {
-      process.env.GROQ_API_KEY = "gsk_test";
-      process.env.OPENAI_API_KEY = "sk_test";
-      delete process.env.GEMINI_API_KEY;
-      const keys = pickSttKeys();
-      check(keys.groq === "gsk_test" && keys.openai === "sk_test", "pickSttKeys liest Groq/OpenAI Keys");
-      delete process.env.GROQ_API_KEY;
-      const keys2 = pickSttKeys();
-      check(keys2.groq === undefined && keys2.openai === "sk_test", "pickSttKeys lässt fehlende Keys weg");
-      check(isInstantSlashCommand("/mic"), "/mic ist ein Instant-Slash-Command");
-      check(isInstantSlashCommand("/btw warum?"), "/btw ist ein Instant-Slash-Command");
-      check(isInstantSlashCommand("/commit"), "/commit ist ein Instant-Slash-Command");
-    } finally {
-      if (oldGroq === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = oldGroq;
-      if (oldOpenAi === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = oldOpenAi;
-      if (oldGemini === undefined) delete process.env.GEMINI_API_KEY; else process.env.GEMINI_API_KEY = oldGemini;
-    }
+    check(isInstantSlashCommand("/btw warum?"), "/btw ist ein Instant-Slash-Command");
+    check(isInstantSlashCommand("/commit"), "/commit ist ein Instant-Slash-Command");
+    check(!isInstantSlashCommand("/mic"), "/mic ist kein Command mehr");
   }
 
   // ── Git: non-blockende Varianten für die TUI ───────────────────────
@@ -2328,20 +2310,12 @@ try {
     check(describeToolPath(".", true) === "Projekt-Root (verzeichnis)", "readFile '.' wird lesbar angezeigt");
     check(describeToolPath("src/tui.ts") === "src/tui.ts", "Normale Pfade bleiben unverändert");
 
-    const footerSelect = stripAnsi(
-      renderFooterBar({ folder: process.cwd(), branch: "main", stats, selectMode: true }, 160),
-    );
+    const footer = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
     check(
-      footerSelect.includes("[Auswahl: AN · Alt+M zum Beenden]"),
-      "Footer zeigt im Auswahl-Modus unübersehbar den Ausweg",
+      footer.includes("Shift+Maus markiert") && footer.includes("Ctrl+P"),
+      "Footer erklärt Shift+Maus und zeigt die Keybinds",
     );
-    const footerNormal = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
-    check(
-      footerNormal.includes("Shift+Maus markiert") &&
-        !footerNormal.includes("[Auswahl: AUS]") &&
-        footerNormal.includes("Ctrl+P"),
-      "Footer erklärt Shift+Maus und hat keinen sperrenden [Auswahl: AUS]-Button",
-    );
+    check(!footer.includes("Auswahl:"), "Footer hat keinen sperrenden Auswahl-Modus mehr");
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────
