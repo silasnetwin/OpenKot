@@ -69,6 +69,8 @@ export interface CkConfig {
   compressThreshold?: number;
   /** Memory-Isolation: hybrid (Default), project-only oder global-only. */
   memoryScope?: MemoryScopeMode;
+  /** Maus-Verhalten: "click" (Default, Klick-UI) oder "text" (native Text-Auswahl, Alt+M). */
+  mouseMode?: "click" | "text";
 }
 
 export const TONE_MODES = ["pro", "balanced", "wurst"] as const;
@@ -399,6 +401,7 @@ function readStoredConfig(): CkConfig | null {
         typeof parsed.compressThreshold === "number" ? parsed.compressThreshold : undefined,
       // Alte Werte ("global"/"project") bleiben als sinnvolle Modi erhalten.
       memoryScope: normalizeMemoryScope((parsed as { memoryScope?: unknown }).memoryScope),
+      mouseMode: parsed.mouseMode === "text" ? "text" : parsed.mouseMode === "click" ? "click" : undefined,
     };
   } catch {
     return null;
@@ -474,6 +477,7 @@ export function loadConfig(): CkConfig {
     autoCompress: stored?.autoCompress,
     compressThreshold: stored?.compressThreshold,
     memoryScope: stored?.memoryScope,
+    mouseMode: stored?.mouseMode,
   };
 }
 

@@ -50,6 +50,7 @@ export const SLASH_COMMANDS = [
   "init",
   "settings",
   "theme",
+  "tab",
 ] as const;
 
 export interface SlashCompletion {

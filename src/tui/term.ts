@@ -47,7 +47,10 @@ export type KeyName =
   | "ctrl-page-up"
   | "ctrl-page-down"
   | "alt-up"
-  | "alt-down";
+  | "alt-down"
+  | "alt-left"
+  | "alt-right"
+  | "backtab";
 
 export interface MouseInfo {
   /** Roher Button-Code (0 = links, 64/65 = Wheel). */
@@ -110,9 +113,13 @@ const CSI_KEYS: Record<string, KeyName> = {
   "6;5~": "ctrl-page-down",
   "9;5u": "ctrl-tab",
   "27;5;9~": "ctrl-tab",
-  // Alt+Pfeil (Queue sortieren): Modifier 3.
+  // Alt+Pfeil (Queue sortieren, Tab wechseln): Modifier 3.
   "1;3A": "alt-up",
   "1;3B": "alt-down",
+  "1;3C": "alt-right",
+  "1;3D": "alt-left",
+  // Shift+Tab (Rückwärts-Tab, kommt als ESC [ Z).
+  Z: "backtab",
 };
 
 const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
@@ -213,6 +220,8 @@ export class Terminal {
   private closed = false;
   private readonly resizeHandlers = new Set<() => void>();
   private lastSize = { columns: 80, rows: 24 };
+  /** Maus-Reporting an? Im Text-Auswahl-Modus (Alt+M) aus, damit man nativ markieren kann. */
+  private mouseEnabled = true;
 
   constructor() {
     process.stdin.on("data", this.onData);
@@ -359,6 +368,20 @@ export class Terminal {
     this.resume();
   }
 
+  /**
+   * Maus-Reporting umschalten: an = Klick-UI der TUI, aus = Text-Auswahl-Modus
+   * (das Terminal übernimmt Markieren/Kopieren nativ). Wirkt sofort.
+   */
+  setMouse(enabled: boolean): void {
+    if (this.mouseEnabled === enabled) return;
+    this.mouseEnabled = enabled;
+    if (this.entered && altScreenActive) process.stdout.write(enabled ? MOUSE_ON : MOUSE_OFF);
+  }
+
+  get mouseOn(): boolean {
+    return this.mouseEnabled;
+  }
+
   /** Alt-Screen + Raw Mode verlassen, ohne den Key-Stream zu beenden (für clack-Prompts). */
   suspend(): void {
     if (!this.entered) return;
@@ -373,7 +396,9 @@ export class Terminal {
     if (this.entered || this.closed) return;
     this.entered = true;
     altScreenActive = true;
-    process.stdout.write(`\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${MOUSE_ON}`);
+    process.stdout.write(
+      `\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${this.mouseEnabled ? MOUSE_ON : MOUSE_OFF}`,
+    );
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
       process.stdin.resume();

@@ -476,6 +476,20 @@ function check(condition: boolean, label: string): void {
   const chatHit = bar.hits.find((hit) => hit.kind === "tab" && hit.index === 0);
   check(chatHit !== undefined, "Tab 1 hat eine Hit-Region");
   check(tabHitAt(bar, chatHit!.start + 1)?.kind === "tab", "Klick auf Tab 1 trifft den Tab");
+  // Exakt auf den gerenderten X-Koordinaten: jeder Buchstabe des Labels trifft den Tab.
+  const projektStart = labelRow.indexOf("2: Projekt");
+  check(tabHitAt(bar, projektStart)?.kind === "tab", "Klick auf den Namen von Tab 2 trifft Tab 2");
+  check(
+    (tabHitAt(bar, projektStart) as { index: number }).index === 1 &&
+      (tabHitAt(bar, projektStart + "2: Projekt".length - 1) as { index: number }).index === 1,
+    "Label-Anfang und -Ende gehören zu Tab 2",
+  );
+  const projektClose = bar.hits.find((hit) => hit.kind === "close" && hit.index === 1)!;
+  check(
+    tabHitAt(bar, projektClose.start)?.kind === "close" &&
+      (tabHitAt(bar, projektClose.start) as { index: number }).index === 1,
+    "× von Tab 2 schließt Tab 2",
+  );
   const closeHit = bar.hits.find((hit) => hit.kind === "close" && hit.index === 1);
   check(closeHit !== undefined && tabHitAt(bar, closeHit!.start)?.kind === "close", "Klick auf × schließt den richtigen Tab");
   const newHit = bar.hits.find((hit) => hit.kind === "new");

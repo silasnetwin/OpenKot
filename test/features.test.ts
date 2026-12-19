@@ -164,6 +164,9 @@ import {
   createSettingsState,
   handleSettingsKey,
   renderSettingsBox,
+  settingsBoxWidth,
+  settingsHitTest,
+  settingsLineCount,
   settingsRows,
   SETTINGS_SECTIONS,
   type SettingsPatch,
@@ -2021,63 +2024,103 @@ try {
     const values: SettingsValues = {
       theme: "amber",
       tone: "pro",
+      autoApprove: true,
+      mouseMode: "click",
       autoCompress: true,
       compressThreshold: 80,
-      autoApprove: true,
       memoryScope: "hybrid",
+      provider: "ollama",
+      model: "qwen3.5:9b",
+      localModels: ["qwen3.5:9b", "llama3.2:3b"],
+      cloudModels: [{ provider: "openai", model: "gpt-4o-mini" }],
     };
-    check(SETTINGS_SECTIONS.length === 5, "Settings hat fünf Sektionen");
-    check(settingsRows("theme", values).length === 4, "Theme-Sektion listet alle Presets");
-    check(settingsRows("context", values).some((row) => row.value === "an"), "Kontext-Sektion zeigt Auto-Komprimierung");
+    check(SETTINGS_SECTIONS.length === 4, "Settings hat vier Reiter");
+    check(settingsRows("theme", values).length === 4, "Theme-Reiter listet alle Presets");
+    check(settingsRows("context", values).some((row) => row.value === "AN"), "Kontext-Reiter zeigt Auto-Komprimierung");
     check(
-      settingsRows("memory", values).find((row) => row.id === "memory-hybrid")?.current === true,
+      settingsRows("context", values).find((row) => row.id === "memory-hybrid")?.current === true,
       "Memory-Scope ist hybrid (Default)",
     );
     check(
-      settingsRows("memory", values).some((row) => row.id === "memory-project-only") &&
-        settingsRows("memory", values).some((row) => row.id === "memory-global-only"),
+      settingsRows("context", values).some((row) => row.id === "memory-project-only") &&
+        settingsRows("context", values).some((row) => row.id === "memory-global-only"),
       "Memory-Scope bietet Isolation und Global-only",
+    );
+    check(
+      settingsRows("model", values).filter((row) => row.kind === "model").length === 3,
+      "Modell-Reiter listet lokale und Cloud-Modelle",
     );
 
     const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });
     const text = stripAnsi(lines.join("\n"));
     check(text.includes("EINSTELLUNGEN"), "Settings-Modal hat einen Titel");
     check(
-      text.includes("Theme") && text.includes("Tonfall") && text.includes("Memory"),
-      "Settings zeigt alle Sektionen",
+      text.includes("[1 Allgemein]") &&
+        text.includes("[2 Modell & Provider]") &&
+        text.includes("[3 Theme & Look]") &&
+        text.includes("[4 Kontext & Memory]"),
+      "Settings zeigt alle vier Reiter",
     );
+    check(text.includes("Speichern & Schließen"), "Settings hat einen klaren Footer");
     check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Settings-Zeilen sind gleich breit");
 
     const state = createSettingsState("theme");
-    const applied: SettingsPatch[] = [];
-    let closed = false;
-    const handlers = {
-      values,
-      apply: (patch: SettingsPatch) => applied.push(patch),
-      close: () => {
-        closed = true;
-      },
-    };
-    handleSettingsKey(state, { name: "down" }, handlers);
-    handleSettingsKey(state, { name: "enter" }, handlers);
-    check(applied[0]?.theme === "cobalt", "Enter wählt das markierte Theme");
-    handleSettingsKey(state, { name: "tab" }, handlers);
-    check(state.section === 1, "Tab wechselt die Sektion");
-    handleSettingsKey(state, { name: "escape" }, handlers);
-    check(closed, "Esc schließt das Modal");
+    const preview = handleSettingsKey(state, { name: "down" }, values);
+    check(
+      preview.handled && preview.actions[0]?.type === "apply" && (preview.actions[0] as { patch: SettingsPatch }).patch.theme === "cobalt",
+      "Theme-Durchschalten zeigt die Farben live",
+    );
+    state.row = 0;
+    const picked = handleSettingsKey(state, { name: "enter" }, values);
+    check(
+      picked.actions[0]?.type === "apply" && (picked.actions[0] as { patch: SettingsPatch }).patch.theme === "amber",
+      "Enter wählt das markierte Theme",
+    );
+    handleSettingsKey(state, { name: "char", text: "4" }, values);
+    check(state.section === 3, "Zifferntaste springt direkt zum Reiter");
+    handleSettingsKey(state, { name: "tab" }, values);
+    check(state.section === 0, "Tab wechselt den Reiter (mit Wrap)");
+    const closed = handleSettingsKey(state, { name: "escape" }, values);
+    check(closed.actions[0]?.type === "close", "Esc schließt das Modal");
+
+    const modelState = createSettingsState("model");
+    const modelPick = handleSettingsKey(modelState, { name: "enter" }, values);
+    check(
+      modelPick.actions[0]?.type === "select-model" &&
+        (modelPick.actions[0] as { provider: string; model: string }).provider === "ollama" &&
+        (modelPick.actions[0] as { provider: string; model: string }).model === "qwen3.5:9b",
+      "Enter auf einem Modell wählt es aus",
+    );
+    const hubAction = handleSettingsKey(modelState, { name: "char", text: "m" }, values);
+    check(hubAction.actions[0]?.type === "open-models", "M öffnet den Model-Hub");
 
     const contextState = createSettingsState("context");
-    const contextApplied: SettingsPatch[] = [];
-    const contextHandlers = {
-      values,
-      apply: (patch: SettingsPatch) => contextApplied.push(patch),
-      close: () => {},
-    };
-    handleSettingsKey(contextState, { name: "enter" }, contextHandlers);
-    handleSettingsKey(contextState, { name: "down" }, contextHandlers);
-    handleSettingsKey(contextState, { name: "enter" }, contextHandlers);
-    check(contextApplied[0]?.autoCompress === false, "Auto-Komprimierung lässt sich umschalten");
-    check(contextApplied[1]?.compressThreshold === 90, "Schwelle wird durchgeschaltet (80 → 90)");
+    const toggle = handleSettingsKey(contextState, { name: "enter" }, values);
+    check(
+      toggle.actions[0]?.type === "apply" && (toggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
+      "Auto-Komprimierung lässt sich umschalten",
+    );
+    contextState.row = 1;
+    const threshold = handleSettingsKey(contextState, { name: "enter" }, values);
+    check(
+      threshold.actions[0]?.type === "apply" &&
+        (threshold.actions[0] as { patch: SettingsPatch }).patch.compressThreshold === 60,
+      "Schwelle wird durchgeschaltet (80 → 60)",
+    );
+
+    // Maus-Hit-Test nutzt dasselbe Layout wie das Rendering.
+    const hitState = createSettingsState("theme");
+    const lineCount = settingsLineCount(hitState, values);
+    const y0 = Math.floor((40 - lineCount) / 2);
+    const x0 = Math.floor((120 - settingsBoxWidth(120)) / 2);
+    check(
+      settingsHitTest(x0 + 2, y0 + 2, 120, 40, hitState, values)?.kind === "section",
+      "Mausklick auf den ersten Reiter trifft die Sektion",
+    );
+    check(
+      settingsHitTest(x0 + 2, y0 + 4, 120, 40, hitState, values)?.kind === "row",
+      "Mausklick auf eine Option trifft die Zeile",
+    );
 
     applyTheme("amber");
   }

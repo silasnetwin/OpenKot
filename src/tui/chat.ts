@@ -42,9 +42,13 @@ import {
 } from "../agent/config.js";
 import { applyTheme, isThemeName, activeThemeName, type ThemeName } from "../ui/themes.js";
 import {
+  activateSettingsRow,
   createSettingsState,
   handleSettingsKey,
   renderSettingsBox,
+  settingsHitTest,
+  type SettingsAction,
+  type SettingsModelOption,
   type SettingsSectionId,
   type SettingsState,
   type SettingsValues,
@@ -391,6 +395,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   }
 
   const term = new Terminal();
+  // Gespeicherter Maus-Modus: "text" lässt das Terminal markieren/kopieren.
+  term.setMouse(config.mouseMode !== "text");
 
   // ── Multi-Tab-Workspaces ────────────────────────────────────────────
   // Der restliche Code arbeitet auf den Bindings des aktiven Tabs –
@@ -1076,14 +1082,45 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.scheduleRender();
   };
 
+  /** Installierte Ollama- und verbundene Cloud-Modelle für den Modell-Reiter. */
+  let settingsModels: { local: string[]; cloud: SettingsModelOption[] } = { local: [], cloud: [] };
+
+  const refreshSettingsModels = async (): Promise<void> => {
+    const local: string[] = [];
+    try {
+      local.push(...(await listOllamaModels(ollamaBaseURL(config))).map((entry) => entry.name));
+    } catch {
+      // Ollama offline: der Reiter zeigt dann nur Cloud-Modelle.
+    }
+    const cloud: SettingsModelOption[] = [];
+    for (const provider of PROVIDERS) {
+      if (provider === "ollama") continue;
+      const settings = config.providers[provider];
+      const connected = provider === "opencode" || Boolean(settings?.apiKey) || Boolean(settings?.baseURL);
+      if (!connected) continue;
+      const models = settings?.models?.length ? settings.models.slice(0, 4) : [provider === "opencode" ? bestOpenCodeFreeModel() : DEFAULT_MODELS[provider]];
+      for (const model of models) cloud.push({ provider, model });
+    }
+    settingsModels = { local, cloud };
+    if (settingsView) {
+      refreshSettingsOverlay();
+      screen.renderNow();
+    }
+  };
+
   /** Frische Einstellungs-Werte aus der Config (für das Settings-Modal). */
   const settingsValues = (): SettingsValues => ({
     theme: isThemeName(config.theme ?? "") ? (config.theme as ThemeName) : activeThemeName(),
     tone: toneMode(config),
+    autoApprove: autoApproveEnabled(config),
+    mouseMode: config.mouseMode === "text" ? "text" : "click",
     autoCompress: autoCompressEnabled(config),
     compressThreshold: Math.round(compressThreshold(config) * 100),
-    autoApprove: autoApproveEnabled(config),
     memoryScope: memoryScopeMode(config),
+    provider: config.provider,
+    model: config.model,
+    localModels: settingsModels.local,
+    cloudModels: settingsModels.cloud,
   });
 
   /**
@@ -1097,6 +1134,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     if (patch.tone) config = { ...config, tone: patch.tone };
     if (patch.autoApprove !== undefined) config = { ...config, autoApprove: patch.autoApprove };
+    if (patch.mouseMode) {
+      config = { ...config, mouseMode: patch.mouseMode };
+      // Text-Auswahl-Modus schaltet das Maus-Reporting ab → natives Markieren/Kopieren.
+      term.setMouse(patch.mouseMode === "click");
+    }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
@@ -4036,8 +4078,8 @@ Bei Konflikten gilt diese Datei.
       "  /exit     – beenden",
       "",
       hint(
-        "Tabs: Ctrl+T neu · Ctrl+W schließen · Ctrl+Tab/Alt+1…9 wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle.",
+        "Tabs: Ctrl+T neu · Ctrl+W schließen · /tab <n>, Alt+1…9, Alt+←/→ oder Ctrl+PageUp/Down wechseln · Klick auf Tab, [×] oder [+]. " +
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Alt+M Maus/Text-Auswahl.",
       ),
     ]);
     screen.renderNow();
@@ -4130,10 +4172,14 @@ Bei Konflikten gilt diese Datei.
 
   // ── Einstellungen: schwebendes Modal mit Sektionen (Ctrl+P) ────────
   const refreshSettingsOverlay = (): void => {
-    screen.setOverlay((width) =>
-      settingsView
-        ? renderSettingsBox({ state: settingsView, values: settingsValues(), width })
-        : [],
+    screen.setOverlay(
+      (width) =>
+        settingsView
+          ? renderSettingsBox({ state: settingsView, values: settingsValues(), width })
+          : [],
+      null,
+      // Blickdicht: kein halbes Logo mehr hinter dem Modal.
+      { background: "#16161A" },
     );
   };
 
@@ -4141,6 +4187,8 @@ Bei Konflikten gilt diese Datei.
     settingsView = createSettingsState(section);
     refreshSettingsOverlay();
     screen.renderNow();
+    // Modelle asynchron nachladen – der Reiter zeigt sofort den Rest.
+    void refreshSettingsModels();
   };
 
   const closeSettings = (): void => {
@@ -4150,16 +4198,54 @@ Bei Konflikten gilt diese Datei.
     showNextConfirm();
   };
 
+  /** Führt die Aktionen des Einstellungs-Modals aus (apply, Modellwahl, Schnellaktionen). */
+  const runSettingsActions = async (actions: SettingsAction[]): Promise<void> => {
+    for (const action of actions) {
+      switch (action.type) {
+        case "close":
+          closeSettings();
+          return;
+        case "apply":
+          applySettings(action.patch);
+          break;
+        case "select-model": {
+          const provider = (PROVIDERS as readonly string[]).includes(action.provider)
+            ? (action.provider as ProviderName)
+            : config.provider;
+          const ok = await activateModel(provider, action.model);
+          if (ok) recorder.line(kot(`Modell aktiv: ${describeModel(config)}`));
+          else recorder.line(fail(`Modellwechsel fehlgeschlagen: ${lastActivationError ?? "unbekannter Fehler"}`));
+          break;
+        }
+        case "open-models":
+          closeSettings();
+          openHub("local");
+          return;
+        case "open-connect":
+          closeSettings();
+          openConnectModal();
+          return;
+        case "edit-soul":
+          closeSettings();
+          openSoulView();
+          return;
+        case "open-context":
+          closeSettings();
+          openContextView();
+          return;
+      }
+    }
+    if (settingsView) {
+      refreshSettingsOverlay();
+      screen.renderNow();
+    }
+  };
+
   const handleSettingsViewKey = (key: Key): void => {
     if (!settingsView) return;
-    const handled = handleSettingsKey(settingsView, key, {
-      values: settingsValues(),
-      apply: (patch) => applySettings(patch),
-      close: closeSettings,
-    });
-    if (!handled || !settingsView) return;
-    refreshSettingsOverlay();
-    screen.renderNow();
+    const result = handleSettingsKey(settingsView, key, settingsValues());
+    if (!result.handled) return;
+    void runSettingsActions(result.actions);
   };
 
   // ── Neuer Tab: Projektordner wählen oder anlegen (In-App-Prompt) ───
@@ -4417,6 +4503,15 @@ Bei Konflikten gilt diese Datei.
       case "new":
         openNewTabPrompt();
         return;
+      case "tab": {
+        const index = Number.parseInt(rest, 10);
+        if (!Number.isInteger(index) || index < 1 || index > tabs.length) {
+          recorder.line(hint(`Nutzung: /tab 1..${Math.max(1, tabs.length)}`));
+          break;
+        }
+        switchTab(tabs[index - 1]);
+        return;
+      }
       case "init":
         openInitPrompt();
         return;
@@ -5475,6 +5570,15 @@ Bei Konflikten gilt diese Datei.
           pasteFromClipboard();
           break;
         }
+        // Alt+M: Maus-Reporting umschalten (Klick-UI vs. native Text-Auswahl).
+        if (altText.toLowerCase() === "m") {
+          const next = config.mouseMode === "text" ? "click" : "text";
+          applySettings({ mouseMode: next });
+          recorder.line(
+            hint(next === "click" ? "Maus: Klick-UI an" : "Maus: Text-Auswahl-Modus – markieren/kopieren geht nativ (Alt+M zurück)"),
+          );
+          break;
+        }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
         if ((altText === "\x7f" || altText === "\b" || altText === "\x08") && cursor === 0 && attachments.length > 0) {
           detachContext(attachments[attachments.length - 1].id);
@@ -5706,11 +5810,13 @@ Bei Konflikten gilt diese Datei.
       closeTab(tabs.indexOf(activeTab));
       return true;
     }
-    if (key.name === "ctrl-tab" || key.name === "ctrl-page-down") {
+    // Ctrl+Tab fängt Windows Terminal oft selbst ab – Alt+Links/Rechts und
+    // Ctrl+PageUp/Down sind die zuverlässigen Alternativen.
+    if (key.name === "ctrl-tab" || key.name === "ctrl-page-down" || key.name === "alt-right") {
       cycleTab(1);
       return true;
     }
-    if (key.name === "ctrl-page-up") {
+    if (key.name === "ctrl-page-up" || key.name === "backtab" || key.name === "alt-left") {
       cycleTab(-1);
       return true;
     }
@@ -5738,6 +5844,24 @@ Bei Konflikten gilt diese Datei.
       return;
     }
 
+    // Offenes Einstellungs-Modal: Klick auf Reiter oder Option.
+    if (settingsView) {
+      if (mouse.button !== 0) return;
+      const size = term.size();
+      const hit = settingsHitTest(mouse.x - 1, mouse.y - 1, size.columns, size.rows, settingsView, settingsValues());
+      if (!hit) return;
+      if (hit.kind === "section") {
+        settingsView.section = hit.index;
+        settingsView.row = 0;
+        refreshSettingsOverlay();
+        screen.renderNow();
+      } else {
+        settingsView.row = hit.index;
+        void runSettingsActions(activateSettingsRow(settingsView, settingsValues()));
+      }
+      return;
+    }
+
     // Linksklick auf eine Kontext-Pill ([× @datei · 1.2k tok]) entfernt sie.
     if (mouse.button === 0) {
       const pillId = screen.contextPillAt(mouse.x - 1, mouse.y - 1);
@@ -5758,19 +5882,22 @@ Bei Konflikten gilt diese Datei.
     if (mouse.button !== 0) return;
 
     // Startscreen: Klick auf die Schnellstart-Hints (Befehle, Modelle, Provider, @).
+    // Wichtig: ohne Treffer NICHT returnen – sonst schluckt ein leerer Tab
+    // jeden Klick, auch auf die Tab-Leiste (man hängt im neuen Tab fest).
     if (screen.isEmptyState) {
       const action = screen.emptyActionAt(mouse.x - 1, mouse.y - 1);
-      if (!action) return;
-      if (action === "palette") openPalette();
-      else if (action === "settings") openSettings();
-      else if (action === "models") openHub("cloud");
-      else if (action === "connect") openConnectModal();
-      else if (action === "setup") openSetupWizard();
-      else if (action === "mention") {
-        setInput(`${inputValue}@`, cursor + 1);
-        screen.renderNow();
+      if (action) {
+        if (action === "palette") openPalette();
+        else if (action === "settings") openSettings();
+        else if (action === "models") openHub("cloud");
+        else if (action === "connect") openConnectModal();
+        else if (action === "setup") openSetupWizard();
+        else if (action === "mention") {
+          setInput(`${inputValue}@`, cursor + 1);
+          screen.renderNow();
+        }
+        return;
       }
-      return;
     }
 
     // Sidebar: Klick auf ÄNDERUNGEN öffnet den Diff-Viewer.

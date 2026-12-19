@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Zweistufige Memory-/Persona-Architektur (~/.openkot + Projekt), Memory-Scope-Modi und /init (v0.21.0)
+- Tab-Wechsel-Fix (Maus/Tastatur) und neu aufgebautes Settings-Modal mit 4 Reitern inkl. Modellwahl (v0.22.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -75,13 +75,20 @@
 - Memory-Scope-Modi hybrid (Default) / project-only / global-only in Settings und /memory scope; Sidebar zeigt MEM: HYBRID|PROJEKT|GLOBAL
 - /init-Modal legt .openkot/-Profil (SOUL ergänzend/Override + MEMORY) oder AGENTS.md an; im Neuer-Tab-Dialog per Ctrl+R
 - Sessions liegen pro Projekt unter projects/<slug>/sessions und merken sich ihren cwd; alte globale Sessions werden beim Projektstart migriert
+- Tab-Stuck-Bug behoben: im Empty-State schluckte handleMouse alle Klicks (return ohne Treffer) – jetzt fällt der Klick zur Tab-Leiste durch; Hitboxen auf gerenderten Label-Koordinaten getestet
+- Tab-Tasten erweitert: Alt+Links/Rechts und Shift+Tab (backtab) geparst, /tab 1..9 ergänzt; Ctrl+Tab bleibt (Windows Terminal fängt es ggf. ab)
+- Alt+M schaltet Maus-Reporting (Klick-UI vs. native Text-Auswahl), persistiert als config.mouseMode
+- Settings-Modal neu: 4 Reiter [Allgemein | Modell & Provider | Theme & Look | Kontext & Memory], Reiter per Maus/←→/Tab/Ziffern, blickdichter #16161A-Hintergrund über dem ganzen Screen (Overlay-Background)
+- Modell-Reiter lädt installierte Ollama-Modelle und verbundene Cloud-Modelle, Enter aktiviert sofort; [M] Model-Hub, [C] /connect, [S] SOUL.md, [O] CONTEXT.md
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - configDir() zeigt jetzt auf ~/.openkot; alte Verzeichnisse werden einmalig gemerged (Move, sonst Copy, nie Overwrite)
 - Projekt-Memory-Schreibziel: existierende .openkot/MEMORY.md > Repo-MEMORY.md > projektisolierter Store; gelesen werden alle vorhandenen
 - project-only erzwingt Projekt-Scope auch beim remember-Tool und blendet ~/.openkot/MEMORY.md komplett aus (weder lesen noch schreiben)
 - Themes mutieren das bestehende brand-Objekt (statt jeden Aufrufer umzubauen) und setzen den Gradient über setBrandGradient neu; Banner cached pro Theme
-- Das Settings-Modal ist ein eigenes Overlay mit reiner Render-/Key-Handler-Logik (settingsView.ts) und einem apply-Callback in chat.ts – testbar ohne TUI
+- Das Settings-Modal ist ein eigenes Overlay mit reiner Render-/Key-Handler-Logik (settingsView.ts); handleSettingsKey liefert Aktionen (apply/select-model/…), chat.ts führt sie aus – testbar ohne TUI
+- Ein Modell im Settings-Modal reicht die Aktion an activateModel weiter (Test-Connection, saveConfig, applyModelToTabs) – gleicher Pfad wie der Model-Hub
+- Overlay-Hintergrund ist optional im Screen (setOverlay options.background): das Settings-Modal füllt erst den ganzen Frame mit #16161A, dann das zentrierte Modal – kein halbes Logo mehr dahinter
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
 - Append ist Standard – bestehende Einträge und fremde Sektionen werden nie blind überschrieben
 - Transporte kommen von @ai-sdk/mcp (StdioMCPTransport über cross-spawn für Windows-cmd.exe/PATH); @modelcontextprotocol/sdk bleibt als kompatible Dependency verfügbar

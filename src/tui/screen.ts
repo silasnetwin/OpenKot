@@ -175,6 +175,8 @@ export class Screen {
   private suspended = false;
   private cursorPosition: { row: number; col: number } | null = null;
   private overlay: ((width: number) => string[]) | null = null;
+  /** Optionaler blickdichter Hintergrund hinter dem Overlay. */
+  private overlayBackground: string | null = null;
   private tabBar: { labels: string[]; active: number } | null = null;
   // Flush-Zustand: nur echte Änderungen schreiben.
   private lastTitle = "";
@@ -496,9 +498,13 @@ export class Screen {
   setOverlay(
     render: ((width: number) => string[]) | null,
     placement: { x: number; y: number } | null = null,
+    options: { background?: string } = {},
   ): void {
     this.overlay = render;
     this.overlayPlacement = render ? placement : null;
+    // Blickdichter Hintergrund (z. B. #16161A): das Overlay verdeckt das
+    // komplette Layout dahinter – kein halbes Logo mehr unter dem Modal.
+    this.overlayBackground = render ? options.background ?? null : null;
   }
 
   get overlayOpen(): boolean {
@@ -1182,6 +1188,11 @@ export class Screen {
     if (!this.overlay) return;
     const lines = this.overlay(width);
     if (lines.length === 0) return;
+    // Blickdicht: erst die komplette Fläche mit der Hintergrundfarbe füllen.
+    if (this.overlayBackground) {
+      const blank = chalk.bgHex(this.overlayBackground)(" ".repeat(width));
+      for (let index = 0; index < frame.length; index++) frame[index] = blank;
+    }
     const boxWidth = Math.max(...lines.map((line) => visibleWidth(line)));
     const x = this.overlayPlacement
       ? Math.max(0, Math.min(this.overlayPlacement.x, width - boxWidth))
