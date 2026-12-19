@@ -397,12 +397,43 @@ export function renderSettingsBox({ state, values, width }: SettingsRenderOption
 
 export type SettingsHit =
   | { kind: "section"; index: number }
-  | { kind: "row"; index: number };
+  | { kind: "row"; index: number }
+  | { kind: "footer" };
+
+/** Position und Größe der Settings-Karte im Terminal (0-basiert). */
+export function settingsCardBounds(
+  width: number,
+  height: number,
+  state: SettingsState,
+  values: SettingsValues,
+): { x: number; y: number; width: number; height: number } {
+  const boxWidth = settingsBoxWidth(width);
+  const lineCount = settingsLineCount(state, values);
+  return {
+    x: Math.max(0, Math.floor((width - boxWidth) / 2)),
+    y: Math.max(0, Math.floor((height - lineCount) / 2)),
+    width: boxWidth,
+    height: lineCount,
+  };
+}
+
+/** Liegt der Klick innerhalb der Karte? (Für „Klick außerhalb schließt“.) */
+export function settingsContainsPoint(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  state: SettingsState,
+  values: SettingsValues,
+): boolean {
+  const bounds = settingsCardBounds(width, height, state, values);
+  return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
+}
 
 /**
- * Maus-Hit-Test für das Modal: Reiter-Zeile und Optionszeilen. Nutzt dieselben
- * Layout-Konstanten wie das Rendering, damit Klickpositionen exakt passen.
- * x/y sind 0-basiert.
+ * Maus-Hit-Test für das Modal: Reiter-Zeile, jede Optionszeile und der
+ * [Speichern & Schließen]-Button. Nutzt dieselben Layout-Konstanten wie das
+ * Rendering, damit Klickpositionen exakt passen. x/y sind 0-basiert.
  */
 export function settingsHitTest(
   x: number,
@@ -412,22 +443,21 @@ export function settingsHitTest(
   state: SettingsState,
   values: SettingsValues,
 ): SettingsHit | null {
-  const boxWidth = settingsBoxWidth(width);
-  const lineCount = settingsLineCount(state, values);
-  const x0 = Math.max(0, Math.floor((width - boxWidth) / 2));
-  const y0 = Math.max(0, Math.floor((height - lineCount) / 2));
-  const localX = x - x0;
-  const localY = y - y0;
-  if (localX < 0 || localX >= boxWidth || localY < 0 || localY >= lineCount) return null;
+  const bounds = settingsCardBounds(width, height, state, values);
+  const localX = x - bounds.x;
+  const localY = y - bounds.y;
+  if (localX < 0 || localX >= bounds.width || localY < 0 || localY >= bounds.height) return null;
 
   // Zeilen im Rahmen: 0 Border, 1 Padding, 2 Reiter, 3 Hairline, dann Optionen.
   if (localY === 2) {
     const innerX = localX - 1;
-    const part = sectionTabParts(boxWidth - 2).find((entry) => innerX >= entry.start && innerX < entry.end);
+    const part = sectionTabParts(bounds.width - 2).find((entry) => innerX >= entry.start && innerX < entry.end);
     return part ? { kind: "section", index: part.index } : null;
   }
   const firstRow = 4 + (SETTINGS_SECTIONS[state.section].id === "model" ? 1 : 0);
   const rowCount = settingsRows(SETTINGS_SECTIONS[state.section].id, values).length;
   if (localY >= firstRow && localY < firstRow + rowCount) return { kind: "row", index: localY - firstRow };
+  // Footer-Button: drittletzte Zeile (Rahmen unten, Padding, Footer).
+  if (localY === bounds.height - 3) return { kind: "footer" };
   return null;
 }

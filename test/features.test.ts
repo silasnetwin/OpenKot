@@ -181,6 +181,7 @@ import {
   handleSettingsKey,
   renderSettingsBox,
   settingsBoxWidth,
+  settingsContainsPoint,
   settingsHitTest,
   settingsLineCount,
   settingsRows,
@@ -2453,6 +2454,28 @@ try {
       settingsHitTest(x0 + 2, y0 + 2, 120, 40, hitState, values)?.kind === "section" &&
         (settingsHitTest(x0 + 35, y0 + 2, 120, 40, hitState, values) as { index: number } | null)?.index === 1,
       "Mausklick auf den zweiten Reiter trifft den zweiten Bereich",
+    );
+
+    // Jede Optionszeile liefert ihre eigene Hitbox.
+    const themeRowCount = settingsRows("theme", values).length;
+    let allRowsHit = true;
+    for (let row = 0; row < themeRowCount; row++) {
+      const hit = settingsHitTest(x0 + 2, y0 + 4 + row, 120, 40, hitState, values);
+      if (hit?.kind !== "row" || hit.index !== row) allRowsHit = false;
+    }
+    check(allRowsHit, "Jede Optionszeile ist einzeln klickbar");
+
+    check(
+      settingsHitTest(x0 + 2, y0 + lineCount - 3, 120, 40, hitState, values)?.kind === "footer",
+      "Der Button Speichern & Schließen ist klickbar",
+    );
+    check(
+      settingsContainsPoint(x0 + 2, y0 + 1, 120, 40, hitState, values),
+      "Punkte in der Karte werden erkannt",
+    );
+    check(
+      !settingsContainsPoint(x0 - 5, y0 - 5, 120, 40, hitState, values),
+      "Klick außerhalb der Karte wird erkannt (schließt das Modal)",
     );
 
     applyTheme("amber");

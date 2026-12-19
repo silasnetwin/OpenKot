@@ -46,6 +46,7 @@ import {
   createSettingsState,
   handleSettingsKey,
   renderSettingsBox,
+  settingsContainsPoint,
   settingsHitTest,
   type SettingsAction,
   type SettingsModelOption,
@@ -4336,8 +4337,8 @@ Bei Konflikten gilt diese Datei.
           ? renderSettingsBox({ state: settingsView, values: settingsValues(), width })
           : [],
       null,
-      // Blickdicht: kein halbes Logo mehr hinter dem Modal.
-      { background: "#16161A" },
+      // Nur die Karte selbst ist blickdicht – der Screen drumherum bleibt sichtbar.
+      { background: null },
     );
   };
 
@@ -6174,17 +6175,28 @@ Bei Konflikten gilt diese Datei.
       return;
     }
 
-    // Offenes Einstellungs-Modal: Klick auf Reiter oder Option.
+    // Offenes Einstellungs-Modal: Klick auf Reiter, Option, Footer oder daneben.
     if (settingsView) {
       if (mouse.button !== 0) return;
       const size = term.size();
-      const hit = settingsHitTest(mouse.x - 1, mouse.y - 1, size.columns, size.rows, settingsView, settingsValues());
-      if (!hit) return;
+      const x = mouse.x - 1;
+      const y = mouse.y - 1;
+      const hit = settingsHitTest(x, y, size.columns, size.rows, settingsView, settingsValues());
+      if (!hit) {
+        // Klick außerhalb der Karte schließt das Modal sauber.
+        if (!settingsContainsPoint(x, y, size.columns, size.rows, settingsView, settingsValues())) {
+          closeSettings();
+        }
+        return;
+      }
       if (hit.kind === "section") {
         settingsView.section = hit.index;
         settingsView.row = 0;
         refreshSettingsOverlay();
         screen.renderNow();
+      } else if (hit.kind === "footer") {
+        // Alles ist bereits gespeichert – der Button schließt nur.
+        closeSettings();
       } else {
         settingsView.row = hit.index;
         void runSettingsActions(activateSettingsRow(settingsView, settingsValues()));

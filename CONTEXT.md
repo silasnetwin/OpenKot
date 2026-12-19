@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Datei-Rollback bei Nachrichten-Aktionen und klickbarer Text-Auswahl-Button im Footer (v0.27.0)
+- Settings-Modal: volle Maus-Bedienung (Zeilen, Footer, Außenklick) und nur noch die Karte selbst deckend (v0.28.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -105,6 +105,8 @@
 - Footer-Button [Auswahl: AUS/AN] ist per Maus klickbar (renderFooterBarWithHits liefert den exakten Klickbereich, Screen.selectAt prüft ihn)
 - Nachrichten-Aktionen melden jetzt kombinierte Statuszeilen: ✓ Turn gelöscht und N Datei-Änderungen rückgängig gemacht (Delete/Edit/Rewind/Neu)
 - [Löschen]-Pill unter jeder Antwort ergänzt den direkten Turn-Abbau inkl. Checkpoint-Rollback
+- Settings-Hitboxes erweitert: jede Optionszeile, der Footer-Button (settingsHitTest kind "footer") und Klick-außerhalb (settingsContainsPoint → closeSettings)
+- Settings-Overlay nutzt keine Vollbild-Maske mehr (background:null): nur die zentrierte Karte ist deckend, Startscreen/Chat bleiben drumherum sichtbar
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
