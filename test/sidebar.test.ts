@@ -323,12 +323,20 @@ function check(condition: boolean, label: string): void {
   check(placeholderIndex > 0 && rows[placeholderIndex - 1].startsWith("┃"), "Eingabe-Card hat Padding oben");
   check(rows[placeholderIndex + 1].startsWith("┃"), "Eingabe-Card hat Padding unten");
 
-  // Footer: kein sperrender Auswahl-Modus, aber klarer Shift+Maus-Hinweis.
+  // Footer: Markieren-Umschalter (standardmäßig AUS) statt sperrendem Auswahl-Modus.
   check(
     !rows.some((row) => row.includes("Auswahl:")),
     "Footer hat keinen sperrenden Auswahl-Modus",
   );
-  check(rows.some((row) => row.includes("Maus markiert Chat")), "Footer erklärt die Chat-Markierung");
+  const footerRow = rows.findIndex((row) => row.includes("[Markieren: AUS]"));
+  check(footerRow > 0, "Footer zeigt den Markieren-Umschalter (AUS)");
+  const toggleX = rows[footerRow].indexOf("[Markieren: AUS]") + 1;
+  check(screen.selectAt(toggleX, footerRow), "Markieren-Umschalter ist klickbar");
+  screen.setChatSelectMode(true);
+  check(
+    screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("[Markieren: AN]")),
+    "Umschalter zeigt AN, wenn der Modus aktiv ist",
+  );
 }
 
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.

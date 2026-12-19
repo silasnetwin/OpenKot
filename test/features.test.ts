@@ -2701,10 +2701,10 @@ try {
     check(describeToolPath(".", true) === "Projekt-Root (verzeichnis)", "readFile '.' wird lesbar angezeigt");
     check(describeToolPath("src/tui.ts") === "src/tui.ts", "Normale Pfade bleiben unverändert");
 
-    const footer = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
+    const footer = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160).line);
     check(
-      footer.includes("Maus markiert Chat") && footer.includes("Ctrl+P"),
-      "Footer erklärt Shift+Maus und zeigt die Keybinds",
+      footer.includes("[Markieren: AUS]") && footer.includes("Ctrl+P"),
+      "Footer zeigt den Markieren-Umschalter und die Keybinds",
     );
     check(!footer.includes("Auswahl:"), "Footer hat keinen sperrenden Auswahl-Modus mehr");
   }

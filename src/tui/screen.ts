@@ -227,6 +227,10 @@ export class Screen {
   private scrollDrag: { grab: number } | null = null;
   /** Klick-Region der ↓ Zum Neuesten-Pill. */
   private latestHit: { row: number; start: number; end: number } | null = null;
+  /** Chat-Markieren per Maus aktiv? (Umschalter im Footer) */
+  private chatSelectMode = false;
+  /** Klick-Region des Markieren-Umschalters im Footer. */
+  private selectHit: { row: number; start: number; end: number } | null = null;
   /** Textauswahl im Chat-Log (Frame-Koordinaten, Spalten 0-basiert). */
   private chatSelection: { anchor: { row: number; col: number }; focus: { row: number; col: number } } | null = null;
   /** Sichtbare Chat-Zeilen des letzten Frames – Basis für die Auswahl. */
@@ -747,6 +751,17 @@ export class Screen {
   /** Liegt der Punkt auf der ↓ Zum Neuesten-Pill? */
   latestAt(x: number, y: number): boolean {
     const hit = this.latestHit;
+    return !!hit && y === hit.row && x >= hit.start && x < hit.end;
+  }
+
+  /** Markieren-Umschalter im Footer an/aus (Anzeige; der Modus liegt im Chat). */
+  setChatSelectMode(on: boolean): void {
+    this.chatSelectMode = on;
+  }
+
+  /** Liegt der Punkt auf dem Markieren-Umschalter? */
+  selectAt(x: number, y: number): boolean {
+    const hit = this.selectHit;
     return !!hit && y === hit.row && x >= hit.start && x < hit.end;
   }
 
@@ -1360,6 +1375,7 @@ export class Screen {
     this.permissionHit = null;
     this.scrollbarHit = null;
     this.latestHit = null;
+    this.selectHit = null;
     this.chatViewport = null;
     this.chatTextRows = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
@@ -1558,9 +1574,14 @@ export class Screen {
     this.permissionHit = input.permission
       ? { row: tabHeight + inputTop + input.permission.row, start: input.permission.start, end: input.permission.end }
       : null;
-    left.push(
-      renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth),
+    const footer = renderFooterBar(
+      { folder: this.folder, branch: this.branch, stats: this.stats, chatSelect: this.chatSelectMode },
+      leftWidth,
     );
+    left.push(footer.line);
+    this.selectHit = footer.selectHit
+      ? { row: tabHeight + left.length - 1, start: footer.selectHit.start, end: footer.selectHit.end }
+      : null;
 
     // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).
     this.cursorPosition = input.cursor

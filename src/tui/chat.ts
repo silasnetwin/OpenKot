@@ -520,6 +520,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
    * bei horizontaler Bewegung oder Texteingabe zurückgesetzt.
    */
   let desiredColumn: number | null = null;
+  /** Chat-Markieren per Maus – standardmäßig AUS (Umschalter im Footer, Alt+S, /select). */
+  let chatSelectMode = false;
   /**
    * Mausrad-Fallback: kurze Pfeilfolgen am Textfeld-Rand (< 60 ms) oder direkt
    * nach einem Wheel-Event (< 150 ms) scrollen den Chat, statt die
@@ -593,6 +595,14 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       activeTab.selectionAnchor = selectionAnchor;
     }
     screen.setInput(inputValue, cursor, selectionRange());
+  };
+
+  /** Markieren-Modus umschalten: Footer-Anzeige aktualisieren, Auswahl ggf. aufheben. */
+  const setChatSelectMode = (on: boolean): void => {
+    chatSelectMode = on;
+    screen.setChatSelectMode(on);
+    if (!on) screen.clearChatSelection();
+    screen.scheduleRender();
   };
 
   // ── Bestätigungen (pro Tab, fair in einer Queue) ────────────────────
@@ -1137,6 +1147,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       sidebar: true,
     });
     screen.setPermissionMode(permissionMode(config));
+    screen.setChatSelectMode(chatSelectMode);
     screen.setServices([...services, ...contextServiceEntries()]);
     screen.setChanges(repoChanges, changesBase);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
@@ -4377,6 +4388,7 @@ Bei Konflikten gilt diese Datei.
       "  /settings – Einstellungen: Theme, Tonfall, Kontext, Rechte, Memory (auch Ctrl+P)",
       "  /theme    – Theme wechseln (amber, cobalt, monochrome, emerald)",
       "  /stats    – detaillierte Session-Statistik",
+      "  /select   – Markieren im Chat per Maus an/aus (auch Alt+S)",
       "  /sidebar  – Sidebar ein-/ausblenden",
       "  /check    – Änderungen prüfen lassen (Diff-Review)",
       "  /commit   – Conventional Commit vorschlagen & bestätigen",
@@ -5326,6 +5338,17 @@ Bei Konflikten gilt diese Datei.
         }
         break;
       }
+      case "select": {
+        const wanted = rest.trim().toLowerCase();
+        const on =
+          wanted === "on" || wanted === "an"
+            ? true
+            : wanted === "off" || wanted === "aus"
+              ? false
+              : !chatSelectMode;
+        setChatSelectMode(on);
+        break;
+      }
       default:
         recorder.line(hint(`Unbekannter Befehl: /${name} – /help zeigt, was geht.`));
     }
@@ -6195,6 +6218,11 @@ Bei Konflikten gilt diese Datei.
           openPermissionMenu();
           break;
         }
+        // Alt+S: Markieren im Chat per Maus umschalten.
+        if (altText.toLowerCase() === "s") {
+          setChatSelectMode(!chatSelectMode);
+          break;
+        }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
         if ((altText === "\x7f" || altText === "\b" || altText === "\x08") && cursor === 0 && attachments.length > 0) {
           detachContext(attachments[attachments.length - 1].id);
@@ -6651,6 +6679,12 @@ Bei Konflikten gilt diese Datei.
       return;
     }
 
+    // Footer-Umschalter [Markieren: AUS/AN] ist immer klickbar.
+    if (mouse.button === 0 && screen.selectAt(mouse.x - 1, mouse.y - 1)) {
+      setChatSelectMode(!chatSelectMode);
+      return;
+    }
+
     // Scrollbar am rechten Chat-Rand und ↓ Zum Neuesten (nur ohne Overlay).
     if (!screen.overlayOpen && mouse.button === 0) {
       if (screen.latestClick(mouse.x - 1, mouse.y - 1)) return;
@@ -6680,9 +6714,9 @@ Bei Konflikten gilt diese Datei.
     }
     if (mouse.button !== 0) return;
 
-    // Text im Chat mit der linken Taste ziehen: chat-interne Auswahl starten
-    // (nur im linken Chat-Bereich, nie auf Scrollbar oder Pills – die kamen vorher).
-    if (screen.beginChatSelection(mouse.x - 1, mouse.y - 1)) {
+    // Text im Chat mit der linken Taste ziehen: nur im Markieren-Modus und nur
+    // im linken Chat-Bereich (Scrollbar/Pills kamen vorher und bleiben klickbar).
+    if (chatSelectMode && screen.beginChatSelection(mouse.x - 1, mouse.y - 1)) {
       term.setMouseMotion(true);
       return;
     }

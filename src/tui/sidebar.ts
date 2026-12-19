@@ -356,23 +356,32 @@ export interface FooterInfo {
   folder: string;
   branch: string | null;
   stats: SessionStats;
+  /** Chat-Markieren per Maus aktiv? */
+  chatSelect?: boolean;
+}
+
+export interface FooterRender {
+  line: string;
+  /** Klickbereich des Markieren-Umschalters (0-basierte Spalten). */
+  selectHit: { start: number; end: number } | null;
 }
 
 /**
- * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Das
- * Maus-Tracking bleibt immer aktiv (Buttons klickbar); für native
- * Textauswahl im Terminal genügt Shift+Maus – der Hinweis steht rechts.
+ * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Der
+ * Markieren-Umschalter ist immer sichtbar und klickbar; das Maus-Tracking
+ * bleibt aktiv, für native Textauswahl im Terminal genügt Shift+Maus.
  */
-export function renderFooterBar(info: FooterInfo, width: number): string {
+export function renderFooterBar(info: FooterInfo, width: number): FooterRender {
   const path = shortenHome(info.folder);
   const left = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const select = chalk.gray("Maus markiert Chat");
+  const selectPlain = `[Markieren: ${info.chatSelect ? "AN" : "AUS"}]`;
+  const select = info.chatSelect ? brand.amber(selectPlain) : chalk.gray(selectPlain);
   const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
   const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
-  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Markier-Hinweis bleibt.
+  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Umschalter bleibt.
   const candidates = [
     `${tokens}  ${chalk.gray("·")}  ${fullKeys}`,
     `${tokens}  ${chalk.gray("·")}  ${shortKeys}`,
@@ -381,7 +390,13 @@ export function renderFooterBar(info: FooterInfo, width: number): string {
   const right =
     candidates.find((candidate) => visibleWidth(candidate) + visibleWidth(left) + 3 <= width) ?? select;
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
-  return ` ${left}${" ".repeat(gap)}${right} `;
+  const line = ` ${left}${" ".repeat(gap)}${right} `;
+  const index = right.indexOf(selectPlain);
+  const start = 1 + visibleWidth(left) + gap + visibleWidth(right.slice(0, Math.max(0, index)));
+  return {
+    line,
+    selectHit: index >= 0 ? { start, end: start + selectPlain.length } : null,
+  };
 }
 
 /** Ausführliche Session-Statistik für /stats – als Kästchen im Chat-Log. */
