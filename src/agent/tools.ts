@@ -556,6 +556,46 @@ function makeSpawnSubAgentTool(runtime: ToolRuntime) {
   });
 }
 
+/** Mehrere Teilaufgaben in einem Aufruf – jeder Subagent isoliert, max. 4. */
+function makeSpawnSubAgentsTool(runtime: ToolRuntime) {
+  return tool({
+    description: "Startet bis zu 4 isolierte Subagenten parallel (eine Aufgabe pro Eintrag).",
+    inputSchema: z.object({
+      tasks: z
+        .array(
+          z.object({
+            title: z.string().min(1).describe("Kurzer Titel für die Anzeige"),
+            prompt: z.string().min(1).describe("Vollständige Aufgabe inkl. Kontext"),
+            role: z.enum(["research", "coder", "reviewer", "general"]).optional().describe("Rolle, default general"),
+          }),
+        )
+        .describe("1–4 Teilaufgaben"),
+    }),
+    execute: async ({ tasks }) => {
+      if (!runtime.runSubAgent) return "Fehler: Subagenten sind in diesem Modus nicht verfügbar.";
+      const list = tasks.slice(0, 4);
+      if (list.length === 0) return "Fehler: keine Teilaufgaben angegeben.";
+      const results = await Promise.all(
+        list.map(async (entry, index) => {
+          const heading = `### ${index + 1}. ${entry.title}`;
+          try {
+            // Titel als erste Zeile: die TUI zeigt ihn im Live-Status an.
+            const answer = await runtime.runSubAgent!({
+              role: entry.role ?? "general",
+              task: `${entry.title}\n${entry.prompt}`,
+            });
+            return `${heading}\n${answer}`;
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            return `${heading}\nFehler: ${message}`;
+          }
+        }),
+      );
+      return results.join("\n\n");
+    },
+  });
+}
+
 function makeConfigureMcpServerTool(runtime: ToolRuntime) {
   return tool({
     description: "Trägt einen MCP-Server in mcp.json ein und verbindet ihn sofort.",
@@ -916,6 +956,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.updateContext = makeUpdateContextTool(runtime);
     tools.updatePlan = makeUpdatePlanTool(runtime);
     tools.spawnSubAgent = makeSpawnSubAgentTool(runtime);
+    tools.spawnSubagents = makeSpawnSubAgentsTool(runtime);
     tools.configureMcpServer = makeConfigureMcpServerTool(runtime);
     tools.callMcpTool = makeCallMcpToolTool(runtime);
     tools.askUser = makeAskUserTool(runtime);

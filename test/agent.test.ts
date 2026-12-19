@@ -504,6 +504,41 @@ try {
       task: "prüfe x",
     });
     check(wired.prompt.includes("Sub [research]: prüfe x erledigt"), "spawnSubAgent reicht an den Runner durch");
+
+    // spawnSubagents: 1–4 Teilaufgaben in einem Aufruf, parallel ausgeführt.
+    let active = 0;
+    let peak = 0;
+    const started: string[] = [];
+    const multiRuntime: ToolRuntime = {
+      ...runtime,
+      runSubAgent: async ({ task }) => {
+        const title = task.split("\n")[0];
+        started.push(title);
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        active--;
+        return `ergebnis: ${title}`;
+      },
+    };
+    const multiTools = createAgentTools("full", multiRuntime);
+    const multi = await runWithTool(multiTools, "spawnSubagents", {
+      tasks: [
+        { title: "HTML eins", prompt: "Baue Seite eins" },
+        { title: "HTML zwei", prompt: "Baue Seite zwei" },
+      ],
+    });
+    check(started.join(",") === "HTML eins,HTML zwei", "Beide Teilaufgaben werden gestartet");
+    check(peak === 2, "Teilaufgaben laufen parallel");
+    check(
+      multi.prompt.includes("ergebnis: HTML eins") && multi.prompt.includes("ergebnis: HTML zwei"),
+      "Beide Ergebnisse gehen an den Hauptagenten",
+    );
+    started.length = 0;
+    await runWithTool(multiTools, "spawnSubagents", {
+      tasks: [1, 2, 3, 4, 5].map((n) => ({ title: `T${n}`, prompt: `P${n}` })),
+    });
+    check(started.length === 4, "Mehr als 4 Teilaufgaben werden auf 4 begrenzt");
   }
 
   // 10) MCP-Selbstkonfiguration als Agent-Tools
@@ -581,6 +616,23 @@ try {
       fallbackResult.ok && fallbackResult.summary.includes("vom Fallback"),
       "Subagent nutzt die Fallback-Kette bei 429",
     );
+
+    // Datei-Erstellung: der Subagent nutzt seine Arbeits-Tools.
+    const coderModel = new MockLanguageModelV4({
+      doStream: [
+        toolStream("writeFile", { path: "sub-agent.txt", content: "vom subagent\n" }),
+        textStream("Datei erstellt."),
+      ],
+    });
+    const fileResult = await runSubAgent({
+      id: 3,
+      role: "coder",
+      task: "Datei anlegen",
+      model: coderModel,
+      cwd: dir,
+      runtime,
+    });
+    check(fileResult.ok && existsSync(join(dir, "sub-agent.txt")), "Subagent erstellt Dateien über seine Tools");
 
     // Gemeinsame Grenze: Cloud-Aufrufe laufen seriell, nie alle gleichzeitig.
     let running = 0;
