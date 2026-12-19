@@ -81,14 +81,17 @@ import {
 } from "../agent/context.js";
 import {
   contextEntryCount,
+  contextTemplate,
   displayContextPath,
   ensureContextFile,
+  mergeContextUpdate,
   readContextFile,
   relativeTime,
   resetContextFile,
   resolveContextLocation,
+  writeContextFile,
 } from "../agent/contextFile.js";
-import { syncContextFromChat } from "../agent/contextSync.js";
+import { handoffFacts, syncContextFromChat } from "../agent/contextSync.js";
 import {
   formatSubAgentResult,
   isSubAgentRole,
@@ -1088,6 +1091,33 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     );
   };
 
+  /**
+   * Sichert vor verlustbehafteter Verdichtung Dateipfade und offene Punkte in
+   * CONTEXT.md – gedrosselt, damit die Step-Diät nicht bei jedem Step schreibt.
+   */
+  const lastHandoffSave = new Map<number, number>();
+  const saveHandoffBeforeCompress = (tab: ChatTab, messages: readonly ModelMessage[]): void => {
+    const now = Date.now();
+    if (now - (lastHandoffSave.get(tab.id) ?? 0) < 15_000) return;
+    lastHandoffSave.set(tab.id, now);
+    try {
+      const facts = handoffFacts(messages);
+      if (facts.files.length === 0 && facts.notes.length === 0) return;
+      const location = resolveContextLocation(tab.cwd);
+      let content = readContextFile(location).content;
+      if (!content.trim()) content = contextTemplate();
+      for (const file of facts.files) {
+        content = mergeContextUpdate(content, { section: "files", text: file, mode: "append" }).content;
+      }
+      for (const note of facts.notes) {
+        content = mergeContextUpdate(content, { section: "next", text: note, mode: "append" }).content;
+      }
+      writeContextFile(location, content);
+    } catch {
+      // Sichern ist best effort – der Turn darf nie daran scheitern.
+    }
+  };
+
   const syncContextPills = (): void => {
     screen.setContextPills(
       attachments.map((attachment) => ({
@@ -1321,6 +1351,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       outputTokens: tab.stats.sessionOutputTokens,
       toolCalls: tab.stats.toolCalls,
       contextTokens: tab.stats.contextTokens,
+      cachedInputTokens: tab.stats.sessionCachedInputTokens,
+      // Aufgelaufene Kosten mitnehmen, damit sie beim Laden erhalten bleiben.
+      costEur: tab.stats.costEur(),
     };
     // Niemals Base64/Binärdaten in das Session-JSON schreiben.
     tab.current.messages = stripBinaryContent(tab.session.history) as ModelMessage[];
@@ -1642,6 +1675,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
             screen.scheduleRender();
           }
         },
+        onBeforeCompress: (messages) => saveHandoffBeforeCompress(turnTab, messages),
       });
     } catch (error) {
       if (isAbortError(error)) {
@@ -6099,6 +6133,8 @@ Bei Konflikten gilt diese Datei.
   const handleEditKey = async (key: Key): Promise<void> => {
     // Jede andere Taste beendet eine ausstehende History-/Scroll-Entscheidung.
     if (key.name !== "up" && key.name !== "down") cancelEdgeArrow();
+    // Andere Tasten beenden eine Chat-Textauswahl (Ctrl+C kopiert sie vorher).
+    if (key.name !== "ctrl-c" && screen.hasChatSelection) screen.clearChatSelection();
 
     // @-Context-Dropdown: Pfeile wählen, Tab/Enter übernimmt, Esc schließt.
     if (mentionMenu) {
@@ -6405,7 +6441,17 @@ Bei Konflikten gilt diese Datei.
         if (range) {
           copyToClipboard(inputValue.slice(range.start, range.end));
           flash("✓ Kopiert");
-        } else if (inputValue) {
+          break;
+        }
+        // Chat-Text markiert? Dann kopieren statt Eingabe leeren/abbrechen.
+        if (screen.hasChatSelection) {
+          const selected = screen.selectedChatText();
+          screen.clearChatSelection();
+          if (selected) flash(copyToClipboard(selected) ? "Kopiert" : "Zwischenablage nicht erreichbar");
+          else screen.scheduleRender();
+          break;
+        }
+        if (inputValue) {
           setInput("");
         } else {
           exiting = true;
@@ -6531,9 +6577,10 @@ Bei Konflikten gilt diese Datei.
       screen.scrollLines(wheel * 6, true);
       return;
     }
-    // Motion-Events (nur während eines Thumb-Zugs aktiv): Thumb folgt dem Zeiger.
+    // Motion-Events (nur während eines Zuges aktiv): Thumb bzw. Textauswahl folgen.
     if ((mouse.button & 32) !== 0 && (mouse.button & 64) === 0) {
-      screen.scrollbarDragTo(mouse.x - 1, mouse.y - 1);
+      if (screen.scrollbarDragging) screen.scrollbarDragTo(mouse.x - 1, mouse.y - 1);
+      else if (screen.hasChatSelection) screen.extendChatSelection(mouse.x - 1, mouse.y - 1);
       return;
     }
     if (mouse.release) {
@@ -6541,6 +6588,13 @@ Bei Konflikten gilt diese Datei.
       if (screen.scrollbarDragging) {
         screen.scrollbarRelease();
         term.setMouseMotion(false);
+      } else if (screen.hasChatSelection) {
+        // Markierten Chat-Text kopieren – ein leerer Klick hebt nur auf.
+        const selected = screen.selectedChatText();
+        screen.clearChatSelection();
+        term.setMouseMotion(false);
+        if (selected) flash(copyToClipboard(selected) ? "Kopiert" : "Zwischenablage nicht erreichbar");
+        else screen.scheduleRender();
       }
       return;
     }
@@ -6625,6 +6679,13 @@ Bei Konflikten gilt diese Datei.
       }
     }
     if (mouse.button !== 0) return;
+
+    // Text im Chat mit der linken Taste ziehen: chat-interne Auswahl starten
+    // (nur im linken Chat-Bereich, nie auf Scrollbar oder Pills – die kamen vorher).
+    if (screen.beginChatSelection(mouse.x - 1, mouse.y - 1)) {
+      term.setMouseMotion(true);
+      return;
+    }
 
     // Startscreen: Klick auf die Schnellstart-Hints (Befehle, Modelle, Provider, @).
     // Wichtig: ohne Treffer NICHT returnen – sonst schluckt ein leerer Tab

@@ -30,6 +30,38 @@ export interface ContextSyncResult {
   reason?: string;
 }
 
+/**
+ * Kompakte Handoff-Fakten aus dem Verlauf: zuletzt berührte Dateipfade und die
+ * letzte Nutzer-Anweisung. Rein und ohne Modellaufruf – gedacht für die
+ * Sicherung direkt vor einer verlustbehafteten Verdichtung.
+ */
+export function handoffFacts(messages: readonly ModelMessage[]): { files: string[]; notes: string[] } {
+  const files = new Set<string>();
+  let lastUser = "";
+  for (const message of messages) {
+    if (message.role === "user" && typeof message.content === "string") {
+      lastUser = message.content;
+      continue;
+    }
+    if (message.role !== "assistant" || typeof message.content === "string") continue;
+    for (const part of message.content) {
+      if (part.type !== "tool-call") continue;
+      const input = part.input as Record<string, unknown> | undefined;
+      const path =
+        typeof input?.path === "string" ? input.path : typeof input?.cwd === "string" ? input.cwd : undefined;
+      if (path) files.add(path);
+    }
+  }
+  const note = lastUser
+    .split("\n")
+    .map((line) => line.trim())
+    .find(Boolean);
+  return {
+    files: [...files].slice(-8),
+    notes: note ? [`Zuletzt: ${note.slice(0, 120)}`] : [],
+  };
+}
+
 const MAX_TRANSCRIPT_CHARS = 36_000;
 
 function transcriptOf(messages: readonly ModelMessage[]): string {

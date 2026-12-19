@@ -9,8 +9,8 @@ import { compressMessages, estimateMessageTokens } from "./compress.js";
  * die aktive Task-Liste bleiben unberührt.
  */
 
-/** Standard-Schwelle: 65 % des Modell-Kontextfensters. */
-export const DEFAULT_COMPACT_THRESHOLD = 0.65;
+/** Standard-Schwelle: 50 % des Modell-Kontextfensters (früh und rollierend). */
+export const DEFAULT_COMPACT_THRESHOLD = 0.5;
 /** So viele Turn-Gruppen bleiben immer vollständig. */
 export const DEFAULT_KEEP_TURNS = 2;
 /** Ab so vielen Zeichen wird eine alte Tool-Ausgabe zusammengefasst. */
@@ -21,7 +21,7 @@ const MAX_SUMMARY_CHARS = 220;
 export interface CompactionOptions {
   /** Kontextfenster in Tokens (0 = unbekannt, dann passiert nur die Basis-Diät). */
   contextWindow: number;
-  /** Schwelle 0–1 (Default 0.65). */
+  /** Schwelle 0–1 (Default 0.5). */
   threshold?: number;
   /** Geschützte letzte Turn-Gruppen (Default 2). */
   keepTurns?: number;
@@ -187,15 +187,15 @@ export function compactContext(
   const keepTurns = Math.max(1, options.keepTurns ?? DEFAULT_KEEP_TURNS);
   const before = estimateMessageTokens(messages);
   const limit = options.contextWindow > 0 ? options.contextWindow * threshold : Number.POSITIVE_INFINITY;
-  if (before < limit) {
-    return { messages: [...messages], triggered: false, before, after: before, compacted: 0 };
-  }
 
   const calls = toolCallMap(messages);
   const starts = turnStartIndices(messages);
   const keepFrom = starts.length > keepTurns ? starts[starts.length - keepTurns] : 0;
   let compacted = 0;
 
+  // Stufe 1 (immer, nicht erst an der Schwelle): ältere Tool-Ausgaben auf
+  // 1-Zeilen-Zusammenfassungen kürzen – riesige Datei-Inhalte sollen nicht
+  // über Dutzende Runden im Prompt mitgeschleppt werden.
   let next: ModelMessage[] = messages.map((message, index) => {
     if (index >= keepFrom) return message;
     if (message.role === "assistant" && typeof message.content !== "string") {
@@ -220,9 +220,13 @@ export function compactContext(
     return { ...message, content };
   });
 
+  let after = estimateMessageTokens(next);
+  if (after < limit) {
+    return { messages: next, triggered: compacted > 0, before, after, compacted };
+  }
+
   // Plan merken: falls die Turn-Kompression ihn gleich wegwirft, wieder einsetzen.
   const plan = latestPlanLines(messages);
-  let after = estimateMessageTokens(next);
   if (options.contextWindow > 0 && after >= options.contextWindow * threshold) {
     const compressed = compressMessages(next, options.contextWindow, threshold, Math.max(0.35, threshold - 0.2));
     if (compressed.result) {

@@ -134,6 +134,7 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
       `${bold(brand.white(formatTokens(stats.contextTokens)))} ${chalk.gray(`/ ${formatTokens(stats.contextMax)}`)}`,
       width,
     ),
+    statRow("Kosten", bold(brand.white(stats.costLabel())), width),
     rule(width),
   ];
 

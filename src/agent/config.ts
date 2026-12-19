@@ -109,12 +109,12 @@ export function autoCompressEnabled(config: CkConfig): boolean {
 
 /**
  * Kompressions-Schwelle als Anteil des Kontextfensters (geklemmt auf 0.5–0.95).
- * Default 0.65: die Kontext-Diät greift früh und rollierend, nicht erst kurz
+ * Default 0.5: die Kontext-Diät greift früh und rollierend, nicht erst kurz
  * vor dem Overflow.
  */
 export function compressThreshold(config: CkConfig): number {
   const value = config.compressThreshold;
-  return typeof value === "number" && value >= 0.5 && value <= 0.95 ? value : 0.65;
+  return typeof value === "number" && value >= 0.5 && value <= 0.95 ? value : 0.5;
 }
 
 /** Aktiver Memory-Modus (Default hybrid: global + Projekt). */

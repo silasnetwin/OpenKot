@@ -40,9 +40,9 @@ import {
   sectionEntries,
   updateContextFile,
 } from "../src/agent/contextFile.js";
-import { syncContextFromChat } from "../src/agent/contextSync.js";
+import { handoffFacts, syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession, capOldToolResults, pruneStepMessages, stripBinaryContent } from "../src/agent/engine.js";
-import { compactContext, latestPlanLines, topicOfFileContent } from "../src/agent/contextCompactor.js";
+import { compactContext, DEFAULT_COMPACT_THRESHOLD, latestPlanLines, topicOfFileContent } from "../src/agent/contextCompactor.js";
 import { CheckpointManager } from "../src/agent/checkpointManager.js";
 import {
   createMessagePicker,
@@ -781,6 +781,18 @@ try {
     check(promptBlock.includes("CONTEXT.md-Sync bauen"), "Prompt enthält den Handoff-Stand");
 
     check(relativeTime(Date.now() - 5 * 60_000).includes("Min."), "Relative Zeit für die UI");
+
+    const facts = handoffFacts([
+      { role: "user", content: "Bitte die Sidebar umbauen" },
+      {
+        role: "assistant",
+        content: [{ type: "tool-call", toolCallId: "t1", toolName: "readFile", input: { path: "src/tui/screen.ts" } }],
+      },
+    ]);
+    check(
+      facts.files.includes("src/tui/screen.ts") && facts.notes[0]?.includes("Sidebar"),
+      "Handoff-Fakten sichern Dateipfade und die letzte Anweisung",
+    );
 
     // Startscreen-Hinweis und Sidebar-Eintrag.
     const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
@@ -2258,9 +2270,18 @@ try {
     ];
 
     const idle = compactContext(messages, { contextWindow: 1_000_000 });
-    check(!idle.triggered && idle.compacted === 0, "Unter der Schwelle bleibt der Kontext unangetastet");
+    check(
+      idle.compacted === 1 && idle.after < idle.before,
+      "Tool-Diät läuft schon unter der Schwelle (alte Turns werden zusammengefasst)",
+    );
+    check(
+      JSON.stringify(idle.messages).includes("[Bereits gelesen: src/tui.ts"),
+      "Auch ohne Kontextdruck wird die alte Datei-Ausgabe zusammengefasst",
+    );
+    check(DEFAULT_COMPACT_THRESHOLD === 0.5, "Standard-Schwelle fürs Auto-Kürzen ist 50 %");
 
-    const diet = compactContext(messages, { contextWindow: 1200, keepTurns: 1 });
+    // Hohe Schwelle: hier soll nur die Tool-Diät (Stufe 1) geprüft werden.
+    const diet = compactContext(messages, { contextWindow: 1200, keepTurns: 1, threshold: 0.95 });
     check(diet.triggered && diet.compacted >= 1, "Über der Schwelle werden Tool-Ausgaben zusammengefasst");
     check(diet.after < diet.before, "Kontext-Diät senkt die Token-Schätzung");
     const json = JSON.stringify(diet.messages);

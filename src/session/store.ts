@@ -11,6 +11,10 @@ export interface SessionSummary {
   outputTokens: number;
   toolCalls: number;
   contextTokens: number;
+  /** Aus dem Provider-Cache gelesene Input-Tokens (optional, ältere Sessions haben sie nicht). */
+  cachedInputTokens?: number;
+  /** Aufgelaufene Kosten in Euro – bleibt beim Laden erhalten. */
+  costEur?: number;
 }
 
 /**

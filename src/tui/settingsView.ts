@@ -159,7 +159,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
         {
           id: "auto-compress",
           label: "Chat automatisch kürzen",
-          detail: "hält lange Chats klein (fasst Altes zusammen)",
+          detail: "hält lange Chats klein (fasst ab 50 % des Kontexts Altes zusammen)",
           value: values.autoCompress ? "An" : "Aus",
           current: values.autoCompress,
           kind: "option",

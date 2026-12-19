@@ -94,9 +94,12 @@ import { Screen, diffFrame } from "../src/tui/screen.js";
 import {
   contextBar,
   contextLimit,
+  estimateCostEur,
   formatClock,
   formatDuration,
+  formatEur,
   formatTokens,
+  isFreeModel,
   modelPrice,
   progressBar as stepBar,
   sparkline,
@@ -137,6 +140,7 @@ function check(condition: boolean, label: string): void {
   );
   const text = lines.join("\n");
   check(text.includes("KONTEXT"), "Panel hat eine Kontext-Sektion");
+  check(text.includes("Kosten") && text.includes("0,00 €"), "Panel zeigt die Kosten in Euro unter den Tokens");
   check(text.includes("SPEED"), "Panel hat eine Speed-Sektion");
   check(text.includes("DIENSTE"), "Panel hat eine Dienste-Sektion");
   check(text.includes("Mein Chat"), "Panel zeigt den Session-Titel");
@@ -187,6 +191,14 @@ function check(condition: boolean, label: string): void {
   check(contextLimit("google", "gemini-2.5-pro") === 1_048_576, "Gemini-Kontext 1M");
   check(contextLimit("ollama", "custom-128k") === 131_072, "Explizites 128k wird erkannt");
   check(modelPrice("ollama", "irgendwas").input === 0, "Ollama ist kostenlos");
+  check(isFreeModel("groq", "openai/gpt-oss-120b"), "Groq-Free-Tier kostet nichts");
+  check(isFreeModel("openrouter", "openrouter/free"), "openrouter/free kostet nichts");
+  check(!isFreeModel("openai", "gpt-4o"), "OpenAI-Modelle sind kostenpflichtig");
+  check(modelPrice("openai", "gpt-4o-mini").input === 0.15, "Gepflegte Preisliste kennt GPT-4o mini");
+  check(formatEur(0) === "0,00 €" && formatEur(0.004) === "< 0,01 €", "Kleinste Beträge sauber formatiert");
+  check(formatEur(0.144) === "0,14 €", "Euro mit Komma und zwei Nachkommastellen");
+  const priced = estimateCostEur(modelPrice("openai", "gpt-4o-mini"), { input: 1_000_000, output: 1_000_000 });
+  check(Math.abs(priced - 0.69) < 0.0001, "Kosten rechnen Preis mal Tokens mal EUR-Faktor");
   check(formatTokens(8200) === "8.2k", "Tokens kompakt");
   check(formatDuration(65_000) === "01:05", "Dauer als mm:ss");
   check(formatClock(754_000) === "12:34", "Stoppuhr mm:ss");
@@ -209,9 +221,28 @@ function check(condition: boolean, label: string): void {
   now = 3000;
   stats.endTurn();
   check(stats.turns === 1, "Turn gezählt");
-  check(stats.costLabel() === "$0.00 (lokal)", "Ollama-Kosten lokal");
+  check(stats.costLabel() === "0,00 €", "Ollama-Kosten sind 0,00 €");
   stats.reset();
   check(stats.turns === 0 && stats.contextTokens === 0, "reset nullt die Session");
+
+  // Bezahltes Modell: Kosten in Euro aus Input, Cache und Output.
+  const paid = new SessionStats({ provider: "openai", model: "gpt-4o-mini" }, () => 0);
+  paid.beginTurn();
+  paid.noteUsage({ inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 0 });
+  paid.endTurn();
+  check(paid.costLabel() === "0,69 €", "Bezahlte Tokens ergeben Euro-Kosten");
+
+  const cachedStats = new SessionStats({ provider: "openai", model: "gpt-4o-mini" }, () => 0);
+  cachedStats.beginTurn();
+  cachedStats.noteUsage({ inputTokens: 1_000_000, outputTokens: 1_000_000, cachedInputTokens: 1_000_000 });
+  cachedStats.endTurn();
+  check(cachedStats.sessionCachedInputTokens === 1_000_000, "Gecachte Input-Tokens werden gezählt");
+  check(cachedStats.costEur() < paid.costEur(), "Cache-Tokens sind günstiger als frischer Input");
+
+  // Gespeicherte Kosten bleiben beim Laden erhalten.
+  const loaded = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" }, () => 0);
+  loaded.restore({ turns: 2, inputTokens: 100, outputTokens: 50, toolCalls: 1, costEur: 0.5 });
+  check(loaded.costLabel() === "0,50 €", "Kosten aus der Session werden wiederhergestellt");
 }
 
 // 6) ANSI-Helfer.
@@ -1196,6 +1227,36 @@ function check(condition: boolean, label: string): void {
   const narrowRows = narrow.compose().map((line) => stripAnsi(line));
   check(narrowRows.some((row) => row.includes("Chat-History")), "Eingabe bricht an Wortgrenzen um (Chat-History bleibt ganz)");
   check(!narrowRows.some((row) => /Chat-Hist(?!ory)/.test(row)), "Kein abgeschnittenes Chat-Hist am Zeilenende");
+}
+
+// 7m2) Chat-Textauswahl per Maus: nur im linken Bereich, kopierbarer Text.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 24), stats, { title: "Auswahl" });
+  for (let i = 0; i < 20; i++) screen.writeLine(`Zeile ${i} mit Text`);
+  const rows = screen.compose().map((line) => stripAnsi(line));
+  const targetRow = rows.findIndex((row) => row.includes("Zeile 19"));
+  check(screen.beginChatSelection(0, targetRow), "Ziehen im Chat startet die Auswahl");
+  screen.extendChatSelection(8, targetRow);
+  check(screen.selectedChatText() === "Zeile 19", "Ausgewählter Chat-Text ist bereinigt");
+  check(!screen.beginChatSelection(0, 0), "Auswahl außerhalb des Chat-Bereichs startet nicht");
+
+  const previousLevel = chalk.level;
+  chalk.level = 3;
+  applyTheme("amber");
+  try {
+    screen.beginChatSelection(0, targetRow);
+    screen.extendChatSelection(8, targetRow);
+    const highlighted = screen.compose().join("\n");
+    check(stripAnsi(highlighted).includes("Zeile 19"), "Hervorhebung verändert den Text nicht");
+    check(highlighted.includes("48;2;28;28;34"), "Auswahl bekommt den Theme-Hintergrund");
+  } finally {
+    chalk.level = previousLevel;
+  }
+  screen.clearChatSelection();
+  check(!screen.hasChatSelection, "Auswahl lässt sich aufheben");
 }
 
 // 7n) SOUL.md: globale Datei, lokale Ergänzung, getrennte Prompt-Blöcke & Vorschau.

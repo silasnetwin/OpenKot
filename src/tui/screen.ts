@@ -227,6 +227,12 @@ export class Screen {
   private scrollDrag: { grab: number } | null = null;
   /** Klick-Region der ↓ Zum Neuesten-Pill. */
   private latestHit: { row: number; start: number; end: number } | null = null;
+  /** Textauswahl im Chat-Log (Frame-Koordinaten, Spalten 0-basiert). */
+  private chatSelection: { anchor: { row: number; col: number }; focus: { row: number; col: number } } | null = null;
+  /** Sichtbare Chat-Zeilen des letzten Frames – Basis für die Auswahl. */
+  private chatTextRows: string[] = [];
+  /** Geometrie des Chat-Viewports im letzten Frame. */
+  private chatViewport: { topRow: number; height: number; width: number } | null = null;
   /** Klick-Region für den Änderungen-Block in der Sidebar. */
   private changesHit: { rowStart: number; rowEnd: number; colStart: number; colEnd: number } | null = null;
   /** Offene Änderungen für die Sidebar (▸ ÄNDERUNGEN). */
@@ -636,6 +642,8 @@ export class Screen {
     const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
     this.scrollOffset = Math.max(0, Math.min(max, offset));
     this.scrollPin = this.scrollOffset > 0 ? max - this.scrollOffset : null;
+    // Beim Scrollen verschieben sich die Zeilen – eine Textauswahl wäre falsch.
+    this.chatSelection = null;
   }
 
   /**
@@ -661,6 +669,7 @@ export class Screen {
 
   resetScroll(): void {
     this.scrollPin = null;
+    this.chatSelection = null;
     if (this.scrollOffset === 0) return;
     this.scrollOffset = 0;
     this.invalidate();
@@ -833,6 +842,96 @@ export class Screen {
   /** Wird der Thumb gerade gezogen? (chat.ts schaltet dafür Motion-Events ein.) */
   get scrollbarDragging(): boolean {
     return this.scrollDrag !== null;
+  }
+
+  // ── Textauswahl im Chat ──────────────────────────────────────────────
+
+  /** Ist gerade Chat-Text markiert? */
+  get hasChatSelection(): boolean {
+    return this.chatSelection !== null;
+  }
+
+  /** Markierung normalisiert: Start liegt immer vor Ende. */
+  private chatSelectionRange(): {
+    start: { row: number; col: number };
+    end: { row: number; col: number };
+  } | null {
+    const selection = this.chatSelection;
+    if (!selection) return null;
+    const { anchor, focus } = selection;
+    const before = anchor.row < focus.row || (anchor.row === focus.row && anchor.col <= focus.col);
+    return before ? { start: anchor, end: focus } : { start: focus, end: anchor };
+  }
+
+  /** Linke Maustaste im Chat gedrückt: Markierung beginnen (nie in der Sidebar). */
+  beginChatSelection(x: number, y: number): boolean {
+    const view = this.chatViewport;
+    if (!view) return false;
+    if (y < view.topRow || y >= view.topRow + view.height) return false;
+    if (x < 0 || x >= view.width) return false;
+    this.chatSelection = { anchor: { row: y, col: x }, focus: { row: y, col: x } };
+    this.invalidate();
+    return true;
+  }
+
+  /** Maus gezogen: Markierung bis zur Position erweitern (auf den Chat geklemmt). */
+  extendChatSelection(x: number, y: number): void {
+    const view = this.chatViewport;
+    if (!this.chatSelection || !view) return;
+    this.chatSelection.focus = {
+      row: Math.max(view.topRow, Math.min(view.topRow + view.height - 1, y)),
+      col: Math.max(0, Math.min(view.width - 1, x)),
+    };
+    this.invalidate();
+  }
+
+  /** Markierung aufheben (Klick, Tippen oder Scrollen). */
+  clearChatSelection(): void {
+    if (!this.chatSelection) return;
+    this.chatSelection = null;
+    this.invalidate();
+  }
+
+  /** Markierten Chat-Text bereinigt liefern – ohne Sidebar, Rahmen oder Scrollbar. */
+  selectedChatText(): string {
+    const range = this.chatSelectionRange();
+    const view = this.chatViewport;
+    if (!range || !view) return "";
+    const lines: string[] = [];
+    for (let row = range.start.row; row <= range.end.row; row++) {
+      if (row === range.end.row && range.end.col === 0 && row !== range.start.row) break;
+      const text = stripAnsi(this.chatTextRows[row - view.topRow] ?? "");
+      const from = row === range.start.row ? range.start.col : 0;
+      const to = row === range.end.row ? range.end.col : visibleWidth(text);
+      lines.push(sliceAnsi(text, from, to));
+    }
+    return stripAnsi(lines.join("\n")).replace(/[ \t]+$/gm, "").trim();
+  }
+
+  /** Markierten Chat-Text mit dezenter Theme-Hintergrundfarbe hervorheben. */
+  private paintChatSelection(left: string[], leftWidth: number): void {
+    const range = this.chatSelectionRange();
+    const view = this.chatViewport;
+    if (!range || !view) return;
+    // Resets im Text würden den Hintergrund beenden – abschnittsweise neu öffnen.
+    const paint = (value: string): string =>
+      value.includes("\x1b[0m")
+        ? value
+            .split("\x1b[0m")
+            .map((part) => brand.selection(part))
+            .join("\x1b[0m")
+        : brand.selection(value);
+    for (let row = range.start.row; row <= range.end.row; row++) {
+      if (row === range.end.row && range.end.col === 0 && row !== range.start.row) break;
+      const index = 2 + (row - view.topRow);
+      const line = left[index] ?? "";
+      const from = row === range.start.row ? range.start.col : 0;
+      const to = row === range.end.row ? range.end.col : view.width;
+      const head = sliceAnsi(line, 0, from);
+      const middle = sliceAnsi(line, from, to);
+      const tail = sliceAnsi(line, to, leftWidth);
+      left[index] = `${padAnsi(head, from)}${paint(middle)}${tail}`;
+    }
   }
 
   /** Liegt die Spalte x im linken Chat-/Eingabe-Bereich (nicht Sidebar)? */
@@ -1261,6 +1360,8 @@ export class Screen {
     this.permissionHit = null;
     this.scrollbarHit = null;
     this.latestHit = null;
+    this.chatViewport = null;
+    this.chatTextRows = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
     return this.composeChat(width, height, bodyHeight, tabHeight);
   }
@@ -1434,6 +1535,10 @@ export class Screen {
     this.logHits = log.hits.map((hit) => ({ ...hit, row: hit.row + tabHeight + headerHeight + spacerHeight }));
     const left: string[] = [topBar, ""];
     for (let row = 0; row < chatHeight; row++) left.push(log.lines[row] ?? "");
+    // Auswahl im Chat: Geometrie merken, markierten Text hervorheben.
+    this.chatViewport = { topRow: tabHeight + headerHeight + spacerHeight, height: chatHeight, width: Math.max(1, leftWidth - 1) };
+    this.chatTextRows = log.lines;
+    this.paintChatSelection(left, leftWidth);
     this.renderChatChrome(left, leftWidth, chatHeight, tabHeight);
     // Datei-Menü sitzt direkt über der Eingabe-Card.
     left.push(...this.inputMenu);

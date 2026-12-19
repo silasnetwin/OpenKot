@@ -28,8 +28,13 @@ export interface TurnOptions {
   steering?: Experimental_Steering;
   /** Kontextfenster des Modells – ältere Steps werden darunter gehalten (0 = kein Limit). */
   contextWindow?: number;
-  /** Ab welcher Auslastung (0–1) während des Turns komprimiert wird (Default 0.85). */
+  /** Ab welcher Auslastung (0–1) während des Turns komprimiert wird (Default 0.5). */
   compressThreshold?: number;
+  /**
+   * Wird vor einer verlustbehafteten Verdichtung gerufen – z. B. um offene
+   * Fakten und Dateipfade vorher in CONTEXT.md zu sichern.
+   */
+  onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
 }
 
 /** Ab so vielen Nachrichten bleiben Tool-Calls/-Ergebnisse unangetastet. */
@@ -138,7 +143,8 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     abortSignal,
     steering,
     contextWindow,
-    compressThreshold = 0.85,
+    compressThreshold = 0.5,
+    onBeforeCompress,
   } = options;
 
   let text = "";
@@ -157,6 +163,10 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     // Prompt und aktive Task-Liste bleiben unberührt.
     prepareStep: ({ messages: stepMessages, stepNumber }) => {
       if (stepNumber === 0) return undefined;
+      // Vor verlustbehafteter Verdichtung: Fakten/Dateipfade ins Handoff sichern.
+      if (contextWindow && estimateMessageTokens(stepMessages) >= contextWindow * compressThreshold) {
+        onBeforeCompress?.(stepMessages);
+      }
       const compacted = compactContext(stepMessages, {
         contextWindow: contextWindow ?? 0,
         threshold: compressThreshold,
@@ -207,6 +217,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
             inputTokens: part.usage.inputTokens,
             outputTokens: part.usage.outputTokens,
             totalTokens: part.usage.totalTokens,
+            cachedInputTokens: part.usage.inputTokenDetails.cacheReadTokens,
           });
           break;
         case "abort": {
@@ -278,6 +289,8 @@ export interface RunTurnOptions {
   contextWindow?: number;
   /** Kompressions-Schwelle während des Turns (0–1). */
   compressThreshold?: number;
+  /** Vor verlustbehafteter Verdichtung (Sicherung von Fakten/Dateipfaden). */
+  onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
 }
 
 /** Zustandsbehaftete Unterhaltung: Verlauf, Undo, Clear. */
@@ -315,6 +328,7 @@ export class AgentSession {
         steering: turnOptions.steering,
         contextWindow: turnOptions.contextWindow,
         compressThreshold: turnOptions.compressThreshold,
+        onBeforeCompress: turnOptions.onBeforeCompress,
         messages: this.messages,
       });
       this.messages.push(...result.responseMessages);

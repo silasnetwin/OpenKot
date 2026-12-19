@@ -9,6 +9,8 @@ export interface StepUsage {
   inputTokens?: number;
   outputTokens?: number;
   totalTokens?: number;
+  /** Davon aus dem Provider-Cache gelesene Input-Tokens. */
+  cachedInputTokens?: number;
 }
 
 export type AgentStatus =
@@ -35,33 +37,98 @@ export function contextLimit(provider: ProviderName, model: string): number {
   return 128_000;
 }
 
-interface Price {
+export interface Price {
+  /** USD pro 1M Input-Tokens. */
   input: number;
+  /** USD pro 1M Output-Tokens. */
   output: number;
+  /** USD pro 1M gecachter Input-Tokens (Default: halber Input-Preis). */
+  cachedInput?: number;
 }
 
 const FREE: Price = { input: 0, output: 0 };
 
-/** Preise pro 1M Tokens (USD) – bewusst grob, nur für die Kosten-Schätzung. */
-export function modelPrice(provider: ProviderName, model: string): Price {
-  if (provider === "ollama") return FREE;
+/** Fester Umrechnungsfaktor USD -> EUR für die Live-Kostenanzeige. */
+export const EUR_PER_USD = 0.92;
+
+/** Live-Katalogpreise (z. B. OpenRouter /models) – schlagen die feste Liste. */
+const dynamicPrices = new Map<string, Price>();
+
+/** Preis aus einem Live-Katalog übernehmen (Modell-ID, USD pro 1M Tokens). */
+export function registerModelPrice(model: string, price: Price): void {
+  if (!model) return;
+  if (!Number.isFinite(price.input) || !Number.isFinite(price.output)) return;
+  dynamicPrices.set(model.toLowerCase(), price);
+}
+
+export function clearDynamicModelPrices(): void {
+  dynamicPrices.clear();
+}
+
+/**
+ * Kostenlos: lokale Modelle, Free-Modelle (*-free, openrouter/free) und die
+ * Free-Tier-Presets (Groq, OpenCode). Alles andere bekommt einen Preis.
+ */
+export function isFreeModel(provider: ProviderName, model: string): boolean {
+  if (provider === "ollama") return true;
   const id = model.toLowerCase();
-  if (provider === "anthropic") {
-    if (id.includes("opus")) return { input: 15, output: 75 };
-    if (id.includes("haiku")) return { input: 0.8, output: 4 };
-    return { input: 3, output: 15 };
-  }
-  if (provider === "google") {
-    if (id.includes("flash")) return { input: 0.3, output: 2.5 };
-    return { input: 1.25, output: 10 };
-  }
-  // openai, openrouter und custom Endpoints: am Modellnamen raten.
-  if (id.includes("claude")) return { input: 3, output: 15 };
-  if (id.includes("gemini")) return { input: 1.25, output: 10 };
-  if (id.includes("mini")) return { input: 0.15, output: 0.6 };
-  if (id.includes("gpt-4o")) return { input: 2.5, output: 10 };
-  if (id.includes("gpt-4.1")) return { input: 2, output: 8 };
+  if (id.endsWith("-free") || id.includes("/free") || id === "big-pickle") return true;
+  if (provider === "groq" || provider === "opencode") return true;
+  const dynamic = dynamicPrices.get(id);
+  return !!dynamic && dynamic.input === 0 && dynamic.output === 0;
+}
+
+/** Gepflegte Preisliste (USD pro 1M Tokens) – Basis für die Euro-Anzeige. */
+const STATIC_PRICES: Array<{ match: RegExp; price: Price }> = [
+  { match: /opus/, price: { input: 15, cachedInput: 1.5, output: 75 } },
+  { match: /sonnet/, price: { input: 3, cachedInput: 0.3, output: 15 } },
+  { match: /haiku/, price: { input: 0.8, cachedInput: 0.08, output: 4 } },
+  { match: /gpt-5/, price: { input: 1.25, cachedInput: 0.125, output: 10 } },
+  { match: /gpt-4\.1/, price: { input: 2, cachedInput: 0.5, output: 8 } },
+  { match: /gpt-4o-mini/, price: { input: 0.15, cachedInput: 0.075, output: 0.6 } },
+  { match: /gpt-4o/, price: { input: 2.5, cachedInput: 1.25, output: 10 } },
+  { match: /gemini.*pro/, price: { input: 1.25, cachedInput: 0.31, output: 10 } },
+  { match: /gemini.*flash-lite/, price: { input: 0.075, output: 0.3 } },
+  { match: /gemini.*flash/, price: { input: 0.3, cachedInput: 0.075, output: 2.5 } },
+  { match: /deepseek/, price: { input: 0.27, output: 1.1 } },
+  { match: /qwen/, price: { input: 0.2, output: 0.6 } },
+  { match: /llama/, price: { input: 0.2, output: 0.6 } },
+];
+
+/** Preise pro 1M Tokens (USD) – gepflegte Liste plus Live-Katalog. */
+export function modelPrice(provider: ProviderName, model: string): Price {
+  if (isFreeModel(provider, model)) return FREE;
+  const id = model.toLowerCase();
+  const dynamic = dynamicPrices.get(id);
+  if (dynamic) return dynamic;
+  for (const entry of STATIC_PRICES) if (entry.match.test(id)) return entry.price;
+  // Unbekanntes Bezahlmodell: konservative Schätzung statt 0.
   return { input: 1, output: 4 };
+}
+
+/** Kosten in Euro aus Token-Zahlen (inkl. gecachter Input-Tokens). */
+export function estimateCostEur(
+  price: Price,
+  tokens: { input: number; output: number; cachedInput?: number },
+): number {
+  const cached = Math.max(0, Math.min(tokens.cachedInput ?? 0, tokens.input));
+  const fresh = Math.max(0, tokens.input - cached);
+  const cachedRate = price.cachedInput ?? price.input / 2;
+  const usd =
+    (fresh / 1_000_000) * price.input +
+    (cached / 1_000_000) * cachedRate +
+    (tokens.output / 1_000_000) * price.output;
+  return usd * EUR_PER_USD;
+}
+
+/**
+ * Deutsche Euro-Formatierung: 0,00 € · bei Kleinstbeträgen < 0,01 € ·
+ * ab einem Cent zwei Nachkommastellen mit Komma (0,14 €).
+ */
+export function formatEur(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0,00 €";
+  if (value < 0.005) return "< 0,01 €";
+  return `${value.toFixed(2).replace(".", ",")} €`;
 }
 
 export function formatDuration(ms: number): string {
@@ -95,9 +162,6 @@ export function formatSpeed(value: number | null): string {
   return `${value.toFixed(1)} tok/s`;
 }
 
-const PRICE_PER_TOKEN_ESTIMATE = (price: Price, input: number, output: number): number =>
-  (input / 1_000_000) * price.input + (output / 1_000_000) * price.output;
-
 /**
  * Live-Kennzahlen einer Sitzung: Zeiten, Tokens, Kontext, Tools und Kosten.
  * Schätzungen aus dem Textstrom werden durch echte Usage-Werte ersetzt, sobald
@@ -122,6 +186,12 @@ export class SessionStats {
   toolCalls = 0;
   sessionInputTokens = 0;
   sessionOutputTokens = 0;
+  sessionCachedInputTokens = 0;
+  /** Beim Laden einer Session übernommene Kosten (Basis der Euro-Anzeige). */
+  private costBaseEur = 0;
+  private costBaseInput = 0;
+  private costBaseOutput = 0;
+  private costBaseCached = 0;
 
   /** Fortschritt im laufenden Turn: aktueller Step, Budget und laufendes Tool. */
   step = 0;
@@ -138,6 +208,7 @@ export class SessionStats {
   /** Über alle Steps des Turns aufsummiert (jeder Step schickt den Kontext erneut). */
   private turnServerOutput = 0;
   private turnBillableInput = 0;
+  private turnCachedInput = 0;
   /** Prompt-Tokens des letzten Steps – Basis für den Kontext-Balken. */
   private lastStepInput: number | null = null;
   private turnToolCalls = 0;
@@ -177,6 +248,11 @@ export class SessionStats {
     this.toolCalls = 0;
     this.sessionInputTokens = 0;
     this.sessionOutputTokens = 0;
+    this.sessionCachedInputTokens = 0;
+    this.costBaseEur = 0;
+    this.costBaseInput = 0;
+    this.costBaseOutput = 0;
+    this.costBaseCached = 0;
     this.turnStartedAt = null;
     this.firstTokenAt = null;
     this.lastTurnDurationMs = 0;
@@ -184,6 +260,7 @@ export class SessionStats {
     this.turnEstimatedOutput = 0;
     this.turnServerOutput = 0;
     this.turnBillableInput = 0;
+    this.turnCachedInput = 0;
     this.lastStepInput = null;
     this.turnToolCalls = 0;
     this.contextTokensValue = 0;
@@ -198,14 +275,28 @@ export class SessionStats {
   }
 
   /** Für /sessions: gespeicherte Kennzahlen einer Session übernehmen. */
-  restore(summary: { turns: number; inputTokens: number; outputTokens: number; toolCalls: number; contextTokens?: number }): void {
+  restore(summary: {
+    turns: number;
+    inputTokens: number;
+    outputTokens: number;
+    toolCalls: number;
+    contextTokens?: number;
+    cachedInputTokens?: number;
+    costEur?: number;
+  }): void {
     this.reset();
     this.turns = summary.turns;
     this.sessionInputTokens = summary.inputTokens;
     this.sessionOutputTokens = summary.outputTokens;
+    this.sessionCachedInputTokens = summary.cachedInputTokens ?? 0;
     this.toolCalls = summary.toolCalls;
     this.contextTokensValue = summary.contextTokens ?? summary.inputTokens + summary.outputTokens;
     this.lastOutputTokens = summary.outputTokens;
+    // Gespeicherte Kosten bleiben erhalten; neue Tokens zählen ab hier weiter.
+    this.costBaseEur = summary.costEur ?? 0;
+    this.costBaseInput = summary.inputTokens;
+    this.costBaseOutput = summary.outputTokens;
+    this.costBaseCached = this.sessionCachedInputTokens;
   }
 
   beginTurn(stepBudget = 0): void {
@@ -218,6 +309,7 @@ export class SessionStats {
     this.turnEstimatedOutput = 0;
     this.turnServerOutput = 0;
     this.turnBillableInput = 0;
+    this.turnCachedInput = 0;
     this.turnToolCalls = 0;
     this.status = "Denkt nach…";
   }
@@ -277,6 +369,7 @@ export class SessionStats {
       this.lastStepInput = input;
     }
     if (typeof output === "number") this.turnServerOutput += output;
+    if (typeof usage.cachedInputTokens === "number") this.turnCachedInput += usage.cachedInputTokens;
 
     if (typeof input === "number" || typeof output === "number") {
       this.contextTokensValue = (input ?? this.lastStepInput ?? 0) + (output ?? 0);
@@ -295,6 +388,7 @@ export class SessionStats {
     this.sessionOutputTokens += output;
     this.sessionInputTokens +=
       this.turnBillableInput > 0 ? this.turnBillableInput : Math.max(0, this.contextTokensValue - output);
+    this.sessionCachedInputTokens += this.turnCachedInput;
 
     if (this.firstTokenAt !== null) {
       const ttft = this.firstTokenAt - this.turnStartedAt;
@@ -386,16 +480,18 @@ export class SessionStats {
     return (remaining / speed) * 1000;
   }
 
-  costUsd(): number {
+  /** Laufende Kosten der Sitzung in Euro (inkl. gecachter Input-Tokens). */
+  costEur(): number {
     const price = modelPrice(this.model.provider, this.model.model);
-    return PRICE_PER_TOKEN_ESTIMATE(price, this.sessionInputTokens, this.sessionOutputTokens);
+    const input = Math.max(0, this.sessionInputTokens - this.costBaseInput);
+    const output = Math.max(0, this.sessionOutputTokens - this.costBaseOutput);
+    const cachedInput = Math.max(0, this.sessionCachedInputTokens - this.costBaseCached);
+    return this.costBaseEur + estimateCostEur(price, { input, output, cachedInput });
   }
 
+  /** Fertig formatiert für die Sidebar: 0,00 € · < 0,01 € · 0,14 € */
   costLabel(): string {
-    if (this.model.provider === "ollama") return "$0.00 (lokal)";
-    const cost = this.costUsd();
-    if (cost < 0.01 && cost > 0) return "< $0.01 (geschätzt)";
-    return `$${cost.toFixed(2)} (geschätzt)`;
+    return formatEur(this.costEur());
   }
 
   get totalSessionTokens(): number {
