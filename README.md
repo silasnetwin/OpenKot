@@ -174,7 +174,7 @@ Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter eine
 | Änderungen | `feat/x → main +142 −38` plus die geänderten Dateien mit `+Added / −Deleted` – live aktualisiert |
 | Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep`, erkannte Harness-CLIs (`● Claude Code`) … plus MCP-Server aus `~/.openkot/mcp.json` |
 
-Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames werden in **einem** String gebündelt und mit genau einem `process.stdout.write` in Synchronized-Output-Klammern (`\x1b[?2026h … \x1b[?2026l`) geschrieben – gedrosselt auf max. 60 FPS (16 ms) beim Tippen. Der OSC-Tab-Titel wird nur bei echter Titeländerung gesendet, Maus-Tracking bleibt auf reine Klicks beschränkt (1000/1006); Motion-Events (1002) sind ausschließlich während eines Thumb-Zugs auf der Scrollbar aktiv. Kein Flackern, kein Lag unter Windows Terminal, auch beim Resize.
+Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames werden in **einem** String gebündelt und mit genau einem `process.stdout.write` in Synchronized-Output-Klammern (`\x1b[?2026h … \x1b[?2026l`) geschrieben – gedrosselt auf max. 60 FPS (16 ms) beim Tippen. Mausrad- und Scroll-Events werden pro Frame gebündelt, und fertig gerenderte Nachrichten liegen pro Nachricht, Chatbreite und Theme im Cache – beim Scrollen wird nur noch der sichtbare Ausschnitt ausgeschnitten, ohne erneutes Markdown-Parsing, Highlighting oder Umbrechen. Der OSC-Tab-Titel wird nur bei echter Titeländerung gesendet, Maus-Tracking bleibt auf reine Klicks beschränkt (1000/1006); Motion-Events (1002) sind ausschließlich während eines Thumb-Zugs auf der Scrollbar aktiv. Kein Flackern, kein Lag unter Windows Terminal, auch beim Resize.
 
 ## Sessions & Smart Context
 

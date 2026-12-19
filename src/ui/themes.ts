@@ -18,6 +18,8 @@ export interface ThemeColors {
   surface: string;
   /** Hervorgehobene Fläche (aktiver Tab). */
   surfaceActive: string;
+  /** Dezente, aber sichtbare Schiene der Chat-Scrollbar. */
+  scrollTrack: string;
   /** Blickdichter Hintergrund für schwebende Overlays/Modals. */
   modal: string;
   /** Brand-Verlauf für Banner und Titel. */
@@ -49,6 +51,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
       surface: "#111114",
       modal: "#16161A",
       surfaceActive: "#1C1C22",
+      scrollTrack: "#3A3A42",
       gradient: ["#A47148", "#D4A373", "#F4A261", "#FFD166"],
       bark: "#A47148",
       sand: "#F4A261",
@@ -69,6 +72,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
       surface: "#0F141D",
       modal: "#101827",
       surfaceActive: "#182234",
+      scrollTrack: "#2C3A52",
       gradient: ["#2B6CB0", "#4299E1", "#63B3ED", "#90CDF4"],
       bark: "#2B6CB0",
       sand: "#63B3ED",
@@ -89,6 +93,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
       surface: "#101010",
       modal: "#141414",
       surfaceActive: "#1E1E1E",
+      scrollTrack: "#3A3A3A",
       gradient: ["#555555", "#999999", "#CCCCCC", "#FFFFFF"],
       bark: "#6B6B6B",
       sand: "#A3A3A3",
@@ -109,6 +114,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
       surface: "#0E1511",
       modal: "#101A14",
       surfaceActive: "#16241C",
+      scrollTrack: "#2C4236",
       gradient: ["#2F6F4F", "#4E9F6F", "#7BC496", "#B4E4C4"],
       bark: "#2F6F4F",
       sand: "#7BC496",
@@ -156,6 +162,7 @@ export function applyTheme(name: ThemeName | string | undefined): ThemeName {
   brand.coral = chalk.hex(colors.coral);
   brand.hairline = chalk.hex(colors.warmGray);
   brand.selection = chalk.bgHex(colors.surfaceActive);
+  brand.scrollTrack = chalk.hex(colors.scrollTrack);
   setBrandGradient(colors.gradient);
   return next;
 }

@@ -2595,6 +2595,7 @@ try {
     check(THEMES.monochrome.colors.coral === "#C0C0C0", "Monochrome bleibt ohne bunte Akzente");
     check(THEMES.emerald.colors.background === "#0B0F0D", "Emerald nutzt den Sage-Hintergrund");
     check(THEMES.amber.colors.gradient[0] === "#A47148", "Amber startet im Espresso-Braun");
+    check(THEMES.amber.colors.scrollTrack === "#3A3A42", "Scrollbar-Schiene hat eine sichtbare eigene Farbe");
     check(applyTheme("quatsch") === "amber", "Unbekanntes Theme fällt auf Amber zurück");
 
     const scopeConfig = (mode: "hybrid" | "project-only" | "global-only"): CkConfig => ({

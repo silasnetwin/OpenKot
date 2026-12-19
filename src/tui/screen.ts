@@ -3,7 +3,7 @@ import stringWidth from "string-width";
 import { openKotBanner, openKotVersion } from "../lib/banner.js";
 import type { FileChange } from "../lib/git.js";
 import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
-import { activeTheme } from "../ui/themes.js";
+import { activeTheme, activeThemeName, type ThemeName } from "../ui/themes.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { PermissionMode } from "../agent/config.js";
 import { visualLines, type VisualLine } from "./editor.js";
@@ -221,11 +221,13 @@ export class Screen {
   /** Klickbereich des Zugriffs-Pills (absolute Frame-Zeile/Spalten). */
   private permissionHit: { row: number; start: number; end: number } | null = null;
   /**
-   * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
-   * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
-   * hier aus dem Speicher statt erneut durch Markdown/Wrapping zu laufen.
+   * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen/Scrollen wird das
+   * sichtbare Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge
+   * kommen hier aus dem Speicher statt erneut durch Markdown/Wrapping zu laufen.
+   * Key ist der Eintrag selbst (identisch mit der Nachricht) plus Chatbreite
+   * und Theme-Name – Theme-Wechsel erzeugen so keine veralteten Farben.
    */
-  private entryCache = new Map<LogEntry, { width: number; render: EntryRender }>();
+  private entryCache = new Map<LogEntry, { width: number; theme: ThemeName; render: EntryRender }>();
   private textCache = new Map<string, EntryRender>();
   /** Zeitpunkt des letzten echten Flush – Basis für das Frame-Budget. */
   private lastFlushAt = 0;
@@ -586,9 +588,9 @@ export class Screen {
    * gelesene Stelle nach oben wegzudrücken.
    */
   private effectiveScrollOffset(): number {
-    if (this.scrollPin === null) return this.scrollOffset;
     const height = Math.max(1, this.lastChatHeight);
     const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
+    if (this.scrollPin === null) return Math.max(0, Math.min(this.scrollOffset, max));
     return Math.max(0, Math.min(max, max - this.scrollPin));
   }
 
@@ -600,20 +602,25 @@ export class Screen {
     this.scrollPin = this.scrollOffset > 0 ? max - this.scrollOffset : null;
   }
 
-  /** Scrollt im Chat-Log (positiv = weiter zurück), exakt geklemmt auf [0, maxScroll]. */
-  scrollBy(pages: number): void {
+  /**
+   * Scrollt im Chat-Log (positiv = weiter zurück), exakt geklemmt auf [0, maxScroll].
+   * deferred = true bündelt mehrere Events (Mausrad) zu einem Frame.
+   */
+  scrollBy(pages: number, deferred = false): void {
     const height = Math.max(1, this.lastChatHeight);
     const page = Math.max(1, height - 4);
     this.setScrollOffset(this.effectiveScrollOffset() + pages * page);
     this.invalidate();
-    this.renderNow();
+    if (deferred) this.scheduleRender();
+    else this.renderNow();
   }
 
   /** Scrollt um einzelne Zeilen (Mausrad), positiv = weiter zurück. */
-  scrollLines(lines: number): void {
+  scrollLines(lines: number, deferred = false): void {
     this.setScrollOffset(this.effectiveScrollOffset() + lines);
     this.invalidate();
-    this.renderNow();
+    if (deferred) this.scheduleRender();
+    else this.renderNow();
   }
 
   resetScroll(): void {
@@ -684,7 +691,7 @@ export class Screen {
         cell =
           trackRow >= thumbTop && trackRow < thumbTop + thumbSize
             ? chalk.hex(colors.amber)("█")
-            : chalk.hex(colors.warmGray)("│");
+            : chalk.hex(colors.scrollTrack)("│");
       }
       const index = 2 + row;
       left[index] = `${padAnsi(truncateAnsi(left[index] ?? "", column), column)}${cell}`;
@@ -1001,8 +1008,9 @@ export class Screen {
 
   /** renderEntry mit Cache – mutierende Einträge (btw/race) bleiben immer frisch. */
   private renderEntryCached(entry: LogEntry, width: number): EntryRender {
+    const theme = activeThemeName();
     if (typeof entry === "string") {
-      const key = `${width}\u0000${entry}`;
+      const key = `${theme}\u0000${width}\u0000${entry}`;
       const hit = this.textCache.get(key);
       if (hit) return hit;
       const rendered = this.renderEntry(entry, width);
@@ -1012,10 +1020,10 @@ export class Screen {
     }
     if ("btw" in entry || "race" in entry) return this.renderEntry(entry, width);
     const hit = this.entryCache.get(entry);
-    if (hit && hit.width === width) return hit.render;
+    if (hit && hit.width === width && hit.theme === theme) return hit.render;
     const rendered = this.renderEntry(entry, width);
     if (this.entryCache.size >= 4500) this.entryCache.clear();
-    this.entryCache.set(entry, { width, render: rendered });
+    this.entryCache.set(entry, { width, theme, render: rendered });
     return rendered;
   }
 

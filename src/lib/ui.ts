@@ -23,6 +23,8 @@ export const brand = {
   hairline: chalk.hex("#5C5346"),
   /** Hintergrund der markierten Zeile in Listen. */
   selection: chalk.bgHex("#1C1C22"),
+  /** Schiene der Chat-Scrollbar – sichtbar, aber dezent. */
+  scrollTrack: chalk.hex("#3A3A42"),
 };
 
 /**

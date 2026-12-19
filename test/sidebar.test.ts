@@ -105,6 +105,7 @@ import {
 import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
+import { applyTheme } from "../src/ui/themes.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -1058,6 +1059,47 @@ function check(condition: boolean, label: string): void {
   small.writeLine("nur eine Zeile");
   const smallRows = small.compose().map((line) => stripAnsi(line));
   check(!smallRows.some((row) => /[▲▼│█]/.test(row)), "Ohne Überlauf gibt es keine Scrollbar");
+}
+
+// 7l2) Scroll-Performance: Event-Batching, Theme-fester Render-Cache, Klemmung.
+{
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 24), stats, { title: "Batch" });
+  for (let i = 0; i < 60; i++) screen.writeLine(`Zeile ${i}`);
+  screen.writeCard("eine Nachricht", 7);
+  screen.compose();
+  let renders = 0;
+  (screen as unknown as { renderNow: () => void }).renderNow = () => {
+    renders++;
+  };
+  screen.scrollLines(3, true);
+  screen.scrollLines(3, true);
+  screen.scrollLines(3, true);
+  check(renders === 0, "Deferred Scroll rendert nicht pro Event");
+  check(screen.scrolledBack === 9, "Deferred Scroll summiert die Deltas sofort");
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  check(renders === 1, "Alle Wheel-Events eines Fensters ergeben genau einen Frame");
+
+  // Theme ist Teil des Cache-Keys: nach dem Wechsel wird neu gerendert.
+  const previousLevel = chalk.level;
+  chalk.level = 3;
+  try {
+    applyTheme("amber");
+    const amberFrame = screen.compose().join("\n");
+    applyTheme("cobalt");
+    const cobaltFrame = screen.compose().join("\n");
+    check(amberFrame !== cobaltFrame, "Theme-Wechsel invalidiert den Render-Cache");
+    check(cobaltFrame.includes("38;2;144;205;244"), "Nach dem Wechsel wird in der neuen Theme-Farbe gerendert");
+  } finally {
+    chalk.level = previousLevel;
+    applyTheme("amber");
+  }
+
+  screen.scrollBy(1000);
+  screen.clearLog();
+  check(screen.scrolledBack === 0, "Scroll-Offset wird nach leerem Log auf 0 geklemmt");
 }
 
 // 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.

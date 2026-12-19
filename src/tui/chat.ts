@@ -6291,10 +6291,10 @@ Bei Konflikten gilt diese Datei.
         openPalette();
         break;
       case "page-up":
-        screen.scrollBy(1);
+        screen.scrollBy(1, true);
         return;
       case "page-down":
-        screen.scrollBy(-1);
+        screen.scrollBy(-1, true);
         return;
       case "escape":
         if (selectionRange()) {
@@ -6459,7 +6459,8 @@ Bei Konflikten gilt diese Datei.
       // Nur im linken Chat-Bereich scrollen, nicht über der Sidebar.
       if (!screen.inChatArea(mouse.x - 1)) return;
       // 3 Zeilen pro Raste; hält die Position, wenn gerade gestreamt wird.
-      screen.scrollLines(wheel * 3);
+      // deferred: mehrere Wheel-Events desselben Fensters ergeben einen Frame.
+      screen.scrollLines(wheel * 3, true);
       return;
     }
     // Motion-Events (nur während eines Thumb-Zugs aktiv): Thumb folgt dem Zeiger.
