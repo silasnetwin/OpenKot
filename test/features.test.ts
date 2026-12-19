@@ -157,14 +157,15 @@ import {
   recommendModel,
   type HardwareInfo,
 } from "../src/lib/hardwareScan.js";
-import { stripAnsi, visibleWidth } from "../src/tui/ansi.js";
+import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
+import { describeToolPath } from "../src/tui/render.js";
 import { pickContextItems, renderContextMenu } from "../src/tui/contextPicker.js";
 import { colorizeDiff, createDiffView, renderDiffView, scrollDiffView } from "../src/tui/diffView.js";
 import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
 import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { Screen } from "../src/tui/screen.js";
 import { SessionStats, taskBar } from "../src/tui/stats.js";
-import { renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
+import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
 import type { Key, Terminal } from "../src/tui/term.js";
@@ -2232,6 +2233,53 @@ try {
     check(outline.some((line) => line.includes("Markdown-Titel")), "Struktur zeigt Markdown-Überschriften");
     check(!outline.some((line) => line.includes("if (x)")), "Kontrollfluss zählt nicht als Struktur");
     check(outline.every((line) => /^\s*\d+ │ /.test(line)), "Jede Struktur-Zeile hat eine Zeilennummer");
+  }
+
+  // ── Layout-Fixes: Wortumbruch, Meta-Pills, Tool-Pfade, Footer ─────
+  {
+    const text = "Das ist ein ziemlich langer Text, der sauber an Wortgrenzen umbrechen soll und nicht mitten im Wort zerreißt.";
+    const wrapped = wrapAnsi(text, 24);
+    check(wrapped.every((line) => visibleWidth(line) <= 24), "Wortumbruch hält die Breite ein");
+    const originalWords = text.split(/\s+/);
+    const wrappedWords = wrapped
+      .map((line) => stripAnsi(line).trim())
+      .filter(Boolean)
+      .flatMap((line) => line.split(/\s+/));
+    check(wrappedWords.join(" ") === originalWords.join(" "), "Kein Wort wird mitten im Wort zerrissen");
+
+    const longWord = wrapAnsi("x".repeat(50), 12);
+    check(longWord.every((line) => visibleWidth(line) <= 12), "Überlange Wörter werden hart gekappt");
+    check(longWord.map(stripAnsi).join("") === "x".repeat(50), "Harte Trennung verliert keine Zeichen");
+
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const fakeTerm = (columns: number, rows: number) =>
+      ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+    const pillScreen = new Screen(fakeTerm(80, 20), stats, { title: "Pills" });
+    pillScreen.writeActions("  ▸ qwen · 2.9s · 24 tok/s", [
+      { action: "copy-answer", ref: 1, label: "Kopieren" },
+      { action: "regen-answer", ref: 1, label: "Neu" },
+    ]);
+    const pillRows = pillScreen.compose().map((line) => stripAnsi(line));
+    const metaRow = pillRows.find((row) => row.includes("[Kopieren]"));
+    check(metaRow !== undefined, "Meta-Zeile rendert die Pills");
+    check(
+      metaRow !== undefined && metaRow.indexOf("[Kopieren]") < 60,
+      "Pills sitzen kompakt hinter dem Text statt am rechten Rand",
+    );
+    check(
+      metaRow !== undefined && metaRow.indexOf("[Neu]") - metaRow.indexOf("[Kopieren]") <= 15,
+      "Pills folgen direkt aufeinander",
+    );
+
+    check(describeToolPath(".", true) === "Projekt-Root (verzeichnis)", "readFile '.' wird lesbar angezeigt");
+    check(describeToolPath("src/tui.ts") === "src/tui.ts", "Normale Pfade bleiben unverändert");
+
+    const footerSelect = stripAnsi(
+      renderFooterBar({ folder: process.cwd(), branch: "main", stats, selectMode: true }, 160),
+    );
+    check(footerSelect.includes("Text-Auswahl AN"), "Footer zeigt den aktiven Text-Auswahl-Modus");
+    const footerNormal = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
+    check(footerNormal.includes("Alt+M") && footerNormal.includes("Ctrl+P"), "Footer zeigt die Keybinds");
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────

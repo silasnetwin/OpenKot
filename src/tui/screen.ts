@@ -3,6 +3,7 @@ import stringWidth from "string-width";
 import { openKotBanner, openKotVersion } from "../lib/banner.js";
 import type { FileChange } from "../lib/git.js";
 import { bold, brand, getUiOutput, goldGradient, setUiOutput } from "../lib/ui.js";
+import { activeTheme } from "../ui/themes.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
@@ -194,6 +195,8 @@ export class Screen {
   /** Laufende Sub-Agents für die Sidebar. */
   private subAgents: SubAgentIndicator[] = [];
   private taskState: TaskIndicator[] = [];
+  /** Text-Auswahl-Modus aktiv (Maus-Tracking pausiert)? */
+  private selectMode = false;
   /**
    * Render-Cache pro Log-Eintrag: Beim Tippen/Streamen wird das sichtbare
    * Fenster jeden Frame neu zusammengesetzt – unveränderte Einträge kommen
@@ -481,6 +484,11 @@ export class Screen {
     this.taskState = tasks;
   }
 
+  /** Text-Auswahl-Modus (Maus-Tracking pausiert) für die Footer-Anzeige. */
+  setSelectMode(enabled: boolean): void {
+    this.selectMode = enabled;
+  }
+
   /** Ausgegrauter Vorschlag hinter dem Cursor (Tab übernimmt ihn). */
   setGhost(text: string | null): void {
     this.ghostText = text;
@@ -505,13 +513,18 @@ export class Screen {
   setOverlay(
     render: ((width: number) => string[]) | null,
     placement: { x: number; y: number } | null = null,
-    options: { background?: string } = {},
+    options: { background?: string | null } = {},
   ): void {
     this.overlay = render;
     this.overlayPlacement = render ? placement : null;
-    // Blickdichter Hintergrund (z. B. #16161A): das Overlay verdeckt das
-    // komplette Layout dahinter – kein halbes Logo mehr unter dem Modal.
-    this.overlayBackground = render ? options.background ?? null : null;
+    // Blickdichter Hintergrund: zentrierte Modals maskieren das komplette
+    // Layout dahinter (kein Durchscheinen von Sidebar/Chat). Kleine,
+    // positionierte Menüs bleiben transparent, `background: null` erzwingt das.
+    this.overlayBackground = render
+      ? options.background === null
+        ? null
+        : (options.background ?? (placement ? null : activeTheme().colors.modal))
+      : null;
   }
 
   get overlayOpen(): boolean {
@@ -608,19 +621,19 @@ export class Screen {
     return `${brand.amber("┃")}${chalk.bgHex(CARD_BG)(" ".repeat(Math.max(1, width - 1)))}`;
   }
 
-  /** Eine User-Karte: Gold-Kante, dunkler Grund, volle Breite, 2 Spalten Seitenabstand. */
+  /** Eine User-Karte: Gold-Kante, dunkler Grund, volle Breite, 1 Spalte Innenabstand. */
   private cardLines(text: string, width: number): string[] {
     const edge = brand.amber("┃");
     const background = chalk.bgHex(CARD_BG);
     const backgroundWidth = Math.max(1, width - 1);
-    const contentWidth = Math.max(1, width - 3);
+    const contentWidth = Math.max(1, width - 2);
     // Resets im Inhalt (z. B. von wrapAnsi) würden den Hintergrund beenden – neu öffnen.
     const paint = (value: string): string =>
       value.includes("\x1b[0m") ? value.split("\x1b[0m").map((part) => background(part)).join("\x1b[0m") : background(value);
     const lines = [`${edge}${background(" ".repeat(backgroundWidth))}`];
     for (const source of text.split("\n")) {
       for (const part of wrapAnsi(source, contentWidth)) {
-        const content = `  ${part}`;
+        const content = ` ${part}`;
         const padding = " ".repeat(Math.max(0, backgroundWidth - visibleWidth(content)));
         lines.push(`${edge}${paint(content)}${background(padding)}`);
       }
@@ -841,15 +854,14 @@ export class Screen {
     };
   }
 
-  /** Meta-Zeile: Text links (gekürzt), Pills rechtsbündig und klickbar. */
+  /** Meta-Zeile: Text und klickbare Pills kompakt linksbündig hintereinander. */
   private actionLines(text: string, pills: ScreenPill[], width: number): EntryRender {
     const raw = pills.map((pill) => `[${pill.label}]`);
     const pillsWidth =
       raw.reduce((sum, value) => sum + visibleWidth(value), 0) + Math.max(0, pills.length - 1) * 2;
-    const left = truncateAnsi(text, Math.max(1, width - pillsWidth - 1));
-    const gap = Math.max(1, width - visibleWidth(left) - pillsWidth);
-    let line = `${left}${" ".repeat(gap)}`;
-    let x = visibleWidth(left) + gap;
+    const left = truncateAnsi(text.trimEnd(), Math.max(1, width - pillsWidth - 2));
+    let line = `${left}${pills.length > 0 ? "  " : ""}`;
+    let x = visibleWidth(left) + (pills.length > 0 ? 2 : 0);
     const hits: EntryRender["hits"] = [];
     pills.forEach((pill, index) => {
       const pillWidth = visibleWidth(raw[index]);
@@ -1123,7 +1135,12 @@ export class Screen {
     // Warteschlange direkt über der Eingabe-Card.
     left.push(...queueLines);
     left.push(...input.rows);
-    left.push(renderFooterBar({ folder: this.folder, branch: this.branch, stats: this.stats }, leftWidth));
+    left.push(
+      renderFooterBar(
+        { folder: this.folder, branch: this.branch, stats: this.stats, selectMode: this.selectMode },
+        leftWidth,
+      ),
+    );
 
     // Cursor absolut positionieren (Tab-Leiste + Header + Luft + Chat + Menü + Pills davor).
     this.cursorPosition = input.cursor

@@ -72,7 +72,12 @@ import {
   parseOpenCodeSources,
   prettyModelName,
 } from "../src/tui/opencodeImport.js";
-import { filterPaletteActions, PALETTE_ACTIONS, renderPaletteBox } from "../src/tui/palette.js";
+import {
+  filterPaletteActions,
+  PALETTE_ACTIONS,
+  PRIMARY_PALETTE_VALUES,
+  renderPaletteBox,
+} from "../src/tui/palette.js";
 import { Screen } from "../src/tui/screen.js";
 import {
   contextBar,
@@ -253,7 +258,7 @@ function check(condition: boolean, label: string): void {
   check(cardRows.every((row) => row.includes("┃")), "Eingabe-Card hat die Akzentlinie");
 }
 
-// 7b) User-Karten: volle Panelbreite, dunkler Grund, Padding oben/unten, 2 Spalten Seitenabstand.
+// 7b) User-Karten: volle Panelbreite, dunkler Grund, Padding oben/unten, 1 Spalte Innenabstand.
 {
   const fakeTerm = (columns: number, rows: number) =>
     ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
@@ -264,7 +269,7 @@ function check(condition: boolean, label: string): void {
   const rows = frame.map((line) => stripAnsi(line));
   const cardIndex = rows.findIndex((row) => row.includes("kurz"));
   check(cardIndex > 0, "User-Karte erscheint im Log");
-  check(rows[cardIndex].startsWith("┃  kurz"), "User-Karte hat Gold-Kante und 2 Leerzeichen Abstand");
+  check(rows[cardIndex].startsWith("┃ kurz"), "User-Karte hat Gold-Kante und 1 Leerzeichen Abstand");
   check(rows[cardIndex].length === 80, "User-Karte geht über die volle Panelbreite");
   check(rows[cardIndex - 1].replace(/┃/g, "").trim() === "", "Padding-Zeile über der Karte");
   check(rows[cardIndex + 1].replace(/┃/g, "").trim() === "", "Padding-Zeile unter der Karte");
@@ -275,7 +280,7 @@ function check(condition: boolean, label: string): void {
   check(rows[placeholderIndex + 1].startsWith("┃"), "Eingabe-Card hat Padding unten");
 }
 
-// 7c) Overlay: schwebt zentriert über dem Layout, ohne den Hintergrund zu löschen.
+// 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.
 {
   const fakeTerm = (columns: number, rows: number) =>
     ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
@@ -288,12 +293,18 @@ function check(condition: boolean, label: string): void {
   const text = frame.map((line) => stripAnsi(line)).join("\n");
   check(screen.overlayOpen, "Overlay ist offen");
   check(text.includes("hallo"), "Overlay wird gerendert");
-  check(text.includes("bleibt sichtbar"), "Overlay löscht den Hintergrund nicht");
+  check(!text.includes("bleibt sichtbar"), "Modals maskieren den Hintergrund blickdicht");
   check(frame.every((line) => visibleWidth(line) === 100), "Overlay hält die Terminalbreite exakt");
   const overlayRow = frame.findIndex((line) => stripAnsi(line).includes("hallo"));
   check(stripAnsi(frame[overlayRow]).indexOf("hallo") > 30, "Overlay sitzt horizontal zentriert");
   screen.setOverlay(null);
   check(!screen.overlayOpen, "Overlay lässt sich schließen");
+
+  // Explizit transparent (kleine Menüs): Hintergrund bleibt sichtbar.
+  screen.setOverlay(() => ["MENU"], null, { background: null });
+  const transparentText = screen.compose().map((line) => stripAnsi(line)).join("\n");
+  check(transparentText.includes("bleibt sichtbar"), "background:null lässt den Hintergrund stehen");
+  screen.setOverlay(null);
 
   // Regression: Overlay über dem zentrierten Startscreen – Rahmen bleibt heil.
   const empty = new Screen(fakeTerm(100, 24), stats, { title: "Leer" });
@@ -346,12 +357,17 @@ function check(condition: boolean, label: string): void {
 
 // 7d) Command-Palette: Filter, Auswahl-Highlight und exakte Boxbreite.
 {
-  check(filterPaletteActions("").length === PALETTE_ACTIONS.length, "Leere Query zeigt alle Befehle");
+  check(
+    filterPaletteActions("").length === PRIMARY_PALETTE_VALUES.length &&
+      filterPaletteActions("").length <= 6,
+    "Leere Query zeigt nur die Hauptpunkte",
+  );
+  check(filterPaletteActions("commit").length >= 1, "Tippen zeigt die restlichen Befehle");
   const filtered = filterPaletteActions("commit");
   check(filtered.some((action) => action.value === "commit"), "Query findet den Commit-Befehl");
   check(filtered.some((action) => action.value === "pr"), "Query findet Commit, Push & PR");
   check(filterPaletteActions("pr").some((action) => action.value === "pr"), "PR ist in der Palette");
-  check(filterPaletteActions("/ne").some((action) => action.value === "new"), "Filter greift auch auf den Slash-Hint");
+  check(filterPaletteActions("neuer").some((action) => action.value === "new"), "Filter greift auf das Label");
   check(filterPaletteActions("zzz").length === 0, "Unbekannte Query bleibt leer");
 
   const lines = renderPaletteBox({ query: "co", selected: 1, width: 120 });

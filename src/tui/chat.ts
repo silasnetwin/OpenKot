@@ -569,6 +569,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       palette ||
       settingsView ||
       messagePicker ||
+      sessionPicker ||
       newTabPrompt !== null ||
       initPrompt !== null ||
       keyPrompt !== null ||
@@ -1052,6 +1053,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     });
     screen.setServices([...services, ...contextServiceEntries()]);
     screen.setChanges(repoChanges, changesBase);
+    screen.setSelectMode(selectMode);
     // Leere Tabs zeigen automatisch den zentrierten Startscreen (Screen.isEmptyState).
     replayTranscript(activeTab);
     screen.setInput(inputValue, cursor, selectionRange());
@@ -1178,6 +1180,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       // Text-Auswahl-Modus schaltet das Maus-Reporting ab → natives Markieren/Kopieren.
       selectMode = patch.mouseMode === "text";
       term.setMouse(!selectMode);
+      screen.setSelectMode(selectMode);
     }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
@@ -1243,6 +1246,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   tabs = [firstTab];
   installTab(firstTab);
   screen = new Screen(term, stats, { title: current.title, branch: firstTab.branch, folder: cwd, sidebar: true });
+  screen.setSelectMode(selectMode);
   syncTabBar();
   syncContextNotice();
   refreshChanges();
@@ -1876,32 +1880,87 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   const providerOf = (record: SessionRecord): ProviderName =>
     (PROVIDERS as readonly string[]).includes(record.provider) ? (record.provider as ProviderName) : config.provider;
 
-  const openSession = async (): Promise<void> => {
+  /** In-App Session-Auswahl (blickdichtes Overlay statt clack-Prompt). */
+  let sessionPicker: { items: SessionRecord[]; index: number } | null = null;
+
+  const renderSessionPicker = (width: number): string[] => {
+    const boxWidth = Math.min(84, Math.max(52, width - 12));
+    const inner = boxWidth - 2;
+    const picker = sessionPicker ?? { items: [], index: 0 };
+    const budget = Math.max(4, term.size().rows - 10);
+    const start = Math.max(0, Math.min(picker.index - Math.floor(budget / 2), Math.max(0, picker.items.length - budget)));
+    const rows: string[] = [];
+    for (const [offset, record] of picker.items.slice(start, start + budget).entries()) {
+      const index = start + offset;
+      const active = index === picker.index;
+      const marker = active ? brand.amber("▸") : " ";
+      const title = active ? bold(brand.white(record.title)) : brand.white(record.title);
+      const when = new Date(record.updatedAt).toLocaleString("de-DE");
+      rows.push(padAnsi(` ${marker} ${title}`, inner));
+      rows.push(
+        padAnsi(
+          `     ${chalk.gray(`${when} · ${record.model}${record.cwd ? ` · ${shortenHome(record.cwd)}` : ""}`)}`,
+          inner,
+        ),
+      );
+    }
+    rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
+    rows.push(padAnsi(chalk.gray(" ↑↓ wählen · Enter lädt die Session · Esc schließt"), inner));
+    return renderBox(" SESSIONS ", rows, boxWidth);
+  };
+
+  const refreshSessionPicker = (): void => {
+    screen.setOverlay((width) => (sessionPicker ? renderSessionPicker(width) : []));
+    screen.renderNow();
+  };
+
+  const closeSessionPicker = (): void => {
+    sessionPicker = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const openSession = (): void => {
     // Sessions sind projektisoliert – der aktive Tab bestimmt das Projekt.
-    const sessionDir = sessionsDir(activeTab.cwd);
-    const all = listSessions(sessionDir);
+    const all = listSessions(sessionsDir(activeTab.cwd));
     if (all.length === 0) {
       recorder.line(hint("Noch keine gespeicherten Sessions – starte einfach einen Chat."));
       screen.renderNow();
       return;
     }
-    const picked = await screen.withSuspended(() =>
-      select({
-        message: "Session laden",
-        options: all.slice(0, 25).map((record) => ({
-          value: record.id,
-          label: record.title,
-          hint: `${new Date(record.updatedAt).toLocaleString("de-DE")} · ${record.model}`,
-        })),
-      }),
-    );
-    if (isCancel(picked)) return;
-    const record = loadSession(String(picked), sessionDir);
-    if (!record) {
-      recorder.line(fail("Session konnte nicht geladen werden."));
-      screen.renderNow();
-      return;
+    sessionPicker = { items: all.slice(0, 40), index: 0 };
+    refreshSessionPicker();
+  };
+
+  const handleSessionPickerKey = (key: Key): void => {
+    if (!sessionPicker) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeSessionPicker();
+        return;
+      case "up":
+        sessionPicker.index =
+          (sessionPicker.index - 1 + sessionPicker.items.length) % sessionPicker.items.length;
+        break;
+      case "down":
+        sessionPicker.index = (sessionPicker.index + 1) % sessionPicker.items.length;
+        break;
+      case "enter": {
+        const record = sessionPicker.items[sessionPicker.index];
+        closeSessionPicker();
+        if (record) void loadSessionRecord(record);
+        return;
+      }
+      default:
+        return;
     }
+    refreshSessionPicker();
+  };
+
+  /** Lädt eine gespeicherte Session in den aktiven Tab (ggf. neuer Tab fürs Projekt). */
+  const loadSessionRecord = async (record: SessionRecord): Promise<void> => {
     // Projekt der Session behalten: bei anderem Ordner in einen neuen Tab öffnen.
     if (record.cwd && isDirectory(record.cwd) && record.cwd !== activeTab.cwd) {
       persist();
@@ -5745,6 +5804,8 @@ Bei Konflikten gilt diese Datei.
   const toggleSelectMode = (): void => {
     selectMode = !selectMode;
     term.setMouse(!selectMode);
+    screen.setSelectMode(selectMode);
+    screen.scheduleRender();
     flash(selectMode ? "Text-Auswahl aktiv – Alt+M/Ctrl+S beendet sie" : "Maus-Klick-UI aktiv");
   };
 
@@ -6206,6 +6267,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (messagePicker) {
         handleMessagePickerKey(key);
+        continue;
+      }
+      if (sessionPicker) {
+        handleSessionPickerKey(key);
         continue;
       }
       if (newTabPrompt !== null) {

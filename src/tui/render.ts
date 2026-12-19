@@ -46,13 +46,24 @@ const TOOL_ICONS: Record<string, string> = {
   runCommand: "▸",
 };
 
+/** "." & Co. lesbar machen – sonst steht in der Tool-Zeile nur ein Punkt. */
+export function describeToolPath(value: string, directoryHint = false): string {
+  const clean = value.trim();
+  if (!clean || clean === "." || clean === "./" || clean === ".\\") {
+    return directoryHint ? "Projekt-Root (verzeichnis)" : "Projekt-Root";
+  }
+  return clean;
+}
+
 export function summarizeToolInput(name: string, input: unknown): string {
   if (!input || typeof input !== "object") return "";
   const args = input as Record<string, unknown>;
   switch (name) {
     case "readFile":
+      // readFile auf ein Verzeichnis listet es – "." ist der Projekt-Root.
+      return typeof args.path === "string" ? describeToolPath(args.path, true) : "";
     case "writeFile":
-      return typeof args.path === "string" ? args.path : "";
+      return typeof args.path === "string" ? describeToolPath(args.path) : "";
     case "searchCode":
       return typeof args.pattern === "string" ? `„${args.pattern}“` : "";
     case "gitInfo":

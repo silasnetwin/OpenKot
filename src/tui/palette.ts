@@ -11,17 +11,17 @@ export interface PaletteAction {
 
 /** Alles, was die Palette in der TUI anbieten kann. */
 export const PALETTE_ACTIONS: PaletteAction[] = [
-  { value: "new", label: "Neuer Chat / Projekt öffnen", hint: "/new" },
-  { value: "settings", label: "Einstellungen", hint: "Ctrl+P" },
+  { value: "new", label: "Neuer Chat / Projektordner", hint: "Ctrl+T" },
+  { value: "settings", label: "Einstellungen & Themes", hint: "Ctrl+P" },
+  { value: "models", label: "Modell wechseln", hint: "/models" },
+  { value: "connect", label: "Provider verbinden", hint: "/connect" },
+  { value: "sessions", label: "Sessions laden", hint: "/sessions" },
+  { value: "mcp", label: "MCP-Server", hint: "/mcp" },
   { value: "theme", label: "Theme wechseln", hint: "/theme" },
   { value: "init", label: "Projekt initialisieren (.openkot/AGENTS.md)", hint: "/init" },
   { value: "rewind", label: "Nachricht wählen / Datei-Änderungen rückgängig", hint: "/rewind" },
-  { value: "models", label: "Model-Hub", hint: "/models" },
-  { value: "sessions", label: "Session laden", hint: "/sessions" },
-  { value: "connect", label: "Provider verbinden", hint: "/connect" },
   { value: "setup", label: "Setup-Assistent (Hardware & Modell)", hint: "/setup" },
   { value: "context", label: "CONTEXT.md ansehen/aktualisieren", hint: "/context" },
-  { value: "mcp", label: "MCP-Hub (Server & Tools)", hint: "/mcp" },
   { value: "queue", label: "Prompt-Queue ansehen", hint: "/queue" },
   { value: "media", label: "Medien & Media-Einstellungen", hint: "/media" },
   { value: "soul", label: "SOUL.md ansehen/bearbeiten", hint: "/soul" },
@@ -33,19 +33,27 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "branch", label: "Branch anlegen/wechseln", hint: "/branch" },
   { value: "harnesses", label: "Harness-Engines (Abo-CLIs)", hint: "/harnesses" },
   { value: "compact", label: "Kontext komprimieren", hint: "/compact" },
-  { value: "model", label: "Modell wechseln", hint: "/model" },
+  { value: "model", label: "Modell wechseln (Alias)", hint: "/model" },
   { value: "stats", label: "Stats anzeigen", hint: "/stats" },
   { value: "think", label: "Thinking an/aus", hint: "/think" },
-  { value: "tone", label: "Tonfall wechseln (pro/wurst)", hint: "/tone" },
+  { value: "tone", label: "Tonfall wechseln (pro/balanced/wurst)", hint: "/tone" },
   { value: "update", label: "Update installieren", hint: "/update" },
   { value: "sidebar", label: "Sidebar an/aus", hint: "/sidebar" },
   { value: "exit", label: "Beenden", hint: "/exit" },
 ];
 
-/** Filtert nach Teilstring über Label, Hint und Value – Reihenfolge bleibt stabil. */
+/** Die 6 Hauptpunkte, die beim Öffnen ohne Filter erscheinen. */
+export const PRIMARY_PALETTE_VALUES = ["new", "settings", "models", "connect", "sessions", "mcp"] as const;
+
+/**
+ * Filtert nach Teilstring über Label, Hint und Value. Ohne Query bleiben nur
+ * die Hauptpunkte sichtbar – alles andere kommt erst beim Tippen dazu.
+ */
 export function filterPaletteActions(query: string, actions: readonly PaletteAction[] = PALETTE_ACTIONS): PaletteAction[] {
   const needle = query.trim().toLowerCase();
-  if (!needle) return [...actions];
+  if (!needle) {
+    return actions.filter((action) => (PRIMARY_PALETTE_VALUES as readonly string[]).includes(action.value));
+  }
   return actions.filter((action) => `${action.label} ${action.hint} ${action.value}`.toLowerCase().includes(needle));
 }
 
@@ -91,6 +99,6 @@ export function renderPaletteBox(options: PaletteOptions): string[] {
     }
   }
   rows.push(hairline("─".repeat(panelWidth)));
-  rows.push(padAnsi(chalk.gray(" ↑↓ wählen · enter ausführen · esc schließen"), panelWidth));
+  rows.push(padAnsi(chalk.gray(" ↑↓ wählen · enter · esc schließen · tippen filtert alle"), panelWidth));
   return rows;
 }

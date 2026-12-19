@@ -118,7 +118,11 @@ function activeSgr(history: string): string {
   return active;
 }
 
-/** Bricht Text (inkl. ANSI) auf width Spalten um. Explizite \n bleiben erhalten. */
+/**
+ * Bricht Text (inkl. ANSI) an Wortgrenzen auf width Spalten um. Wörter, die
+ * allein breiter als die Zeile sind, werden hart getrennt. Explizite \n
+ * bleiben erhalten.
+ */
 export function wrapAnsi(text: string, width: number): string[] {
   const max = Math.max(1, width);
   const lines: string[] = [];
@@ -139,6 +143,22 @@ export function wrapAnsi(text: string, width: number): string[] {
       currentWidth = 0;
     };
 
+    /**
+     * Bricht an der letzten Wortgrenze statt mitten im Wort. false = es gibt
+     * keine sinnvolle Lücke (dann hart trennen).
+     */
+    const breakAtSpace = (): boolean => {
+      const index = current.lastIndexOf(" ");
+      if (index <= 0) return false;
+      const head = current.slice(0, index);
+      if (visibleWidth(head) === 0) return false;
+      const tail = current.slice(index + 1);
+      lines.push(`${head}\x1b[0m`);
+      current = `${activeSgr(sgrHistory)}${tail}`;
+      currentWidth = visibleWidth(current);
+      return true;
+    };
+
     for (const token of tokenize(line)) {
       if (token.ansi) {
         sgrHistory += token.value;
@@ -146,7 +166,9 @@ export function wrapAnsi(text: string, width: number): string[] {
         continue;
       }
       const tokenWidth = stringWidth(token.value);
-      if (currentWidth > 0 && currentWidth + tokenWidth > max) flush();
+      if (currentWidth > 0 && currentWidth + tokenWidth > max) {
+        if (!breakAtSpace()) flush();
+      }
       current += token.value;
       currentWidth += tokenWidth;
     }

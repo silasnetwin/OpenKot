@@ -355,6 +355,8 @@ export interface FooterInfo {
   folder: string;
   branch: string | null;
   stats: SessionStats;
+  /** Text-Auswahl-Modus aktiv (Maus-Tracking aus)? */
+  selectMode?: boolean;
 }
 
 /** Einzeilige Footer-Bar unter der Eingabe: Pfad:Branch links, Tokens + Keybinds rechts. */
@@ -364,11 +366,19 @@ export function renderFooterBar(info: FooterInfo, width: number): string {
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const keys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")}`;
+  const select = info.selectMode
+    ? `${brand.amber("Alt+M")} ${chalk.gray("Text-Auswahl AN")}`
+    : `${chalk.gray("Alt+M")} ${chalk.gray("Auswahl")}`;
+  const keys = [
+    `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")}`,
+    `${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")}`,
+    select,
+  ].join(` ${chalk.gray("·")} `);
   // Bei schmalen Terminals zuerst die Keybinds kürzen, Tokens bleiben.
-  const right = visibleWidth(keys) + visibleWidth(tokens) + 4 <= width - visibleWidth(left) - 2
-    ? `${tokens}  ${chalk.gray("·")}  ${keys}`
-    : `${tokens}  ${chalk.gray("·")}  ${brand.amber("Ctrl+P")}`;
+  const right =
+    visibleWidth(keys) + visibleWidth(tokens) + 4 <= width - visibleWidth(left) - 2
+      ? `${tokens}  ${chalk.gray("·")}  ${keys}`
+      : `${tokens}  ${chalk.gray("·")}  ${brand.amber("Ctrl+P")}`;
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
   return ` ${left}${" ".repeat(gap)}${right} `;
 }

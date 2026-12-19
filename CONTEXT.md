@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Checkpoints/Rewind, Nachrichten-Auswahl und Copy-/Select-Workflow für ein flüssiges TUI (v0.24.0)
+- TUI-Visual-Fixes: blickdichte Overlays, Wortumbruch, kompakte Meta-Pills, lesbare Tool-Pfade, Select-Mode im Footer (v0.25.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -91,6 +91,13 @@
 - Bearbeiten/Löschen/Neu nutzen jetzt die Checkpoints (exakte Wiederherstellung inkl. gelöschter Dateien) statt nur des In-Memory-Journals
 - Alt+M/Ctrl+S pausieren das Maus-Tracking temporär (Select-Mode für native Textauswahl), Settings persistiert weiter mouseMode; Ctrl+Y kopiert die letzte Antwort; User-Menü hat Kopieren
 - Clipboard-Fallback erweitert: clip.exe → PowerShell Set-Clipboard → pbcopy/wl-copy/xclip → OSC 52
+- Alle zentrierten Overlays sind jetzt standardmäßig blickdicht: Screen.setOverlay füllt den Frame mit dem Theme-Modal-Hintergrund (#16161A in Amber, eigene Werte pro Theme); positionierte kleine Menüs bleiben transparent (background:null erzwingt das)
+- Ctrl+P-Palette radikal reduziert: ohne Filter nur 6 Hauptpunkte (Neuer Chat/Projektordner, Einstellungen & Themes, Modell, Provider, Sessions, MCP), alle weiteren Befehle erst beim Tippen
+- wrapAnsi bricht jetzt an Wortgrenzen (letzte Lücke in der Zeile), überlange Wörter werden hart getrennt – gilt für Chat, Karten und alle Textblöcke
+- Meta-Zeile unter Antworten: [Kopieren] [Neu] kompakt linksbündig hinter dem Text statt rechts am Rand
+- readFile-Tool-Zeile zeigt "." als „Projekt-Root (verzeichnis)" statt nur eines Punktes
+- User-Karten mit 1 Zeichen Innenabstand und Wortumbruch
+- Footer zeigt den Alt+M-Select-Mode (Text-Auswahl AN) live; /sessions ist jetzt ein In-App-Overlay statt clack-Prompt
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

@@ -18,6 +18,8 @@ export interface ThemeColors {
   surface: string;
   /** Hervorgehobene Fläche (aktiver Tab). */
   surfaceActive: string;
+  /** Blickdichter Hintergrund für schwebende Overlays/Modals. */
+  modal: string;
   /** Brand-Verlauf für Banner und Titel. */
   gradient: readonly string[];
   bark: string;
@@ -45,6 +47,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
     colors: {
       background: "#0D0D0D",
       surface: "#111114",
+      modal: "#16161A",
       surfaceActive: "#1C1C22",
       gradient: ["#A47148", "#D4A373", "#F4A261", "#FFD166"],
       bark: "#A47148",
@@ -64,6 +67,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
     colors: {
       background: "#0B0E14",
       surface: "#0F141D",
+      modal: "#101827",
       surfaceActive: "#182234",
       gradient: ["#2B6CB0", "#4299E1", "#63B3ED", "#90CDF4"],
       bark: "#2B6CB0",
@@ -83,6 +87,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
     colors: {
       background: "#0A0A0A",
       surface: "#101010",
+      modal: "#141414",
       surfaceActive: "#1E1E1E",
       gradient: ["#555555", "#999999", "#CCCCCC", "#FFFFFF"],
       bark: "#6B6B6B",
@@ -102,6 +107,7 @@ export const THEMES: Record<ThemeName, ThemeDefinition> = {
     colors: {
       background: "#0B0F0D",
       surface: "#0E1511",
+      modal: "#101A14",
       surfaceActive: "#16241C",
       gradient: ["#2F6F4F", "#4E9F6F", "#7BC496", "#B4E4C4"],
       bark: "#2F6F4F",
