@@ -13,7 +13,7 @@ import { invalidateFileCache, readTextCached } from "./fileCache.js";
  * Schritte wie install.ps1/install.sh (git pull, npm install, build, link).
  */
 
-export const UPDATE_REPO = "silasnetwin/openKumpel";
+export const UPDATE_REPO = "silasnetwin/OpenKot";
 export const UPDATE_MANIFEST_URL = `https://raw.githubusercontent.com/${UPDATE_REPO}/main/package.json`;
 
 export interface UpdateInfo {

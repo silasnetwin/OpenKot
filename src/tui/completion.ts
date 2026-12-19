@@ -46,6 +46,7 @@ export const SLASH_COMMANDS = [
   "harnesses",
   "engine",
   "race",
+  "tone",
 ] as const;
 
 export interface SlashCompletion {

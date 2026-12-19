@@ -123,6 +123,11 @@ export class SessionStats {
   sessionInputTokens = 0;
   sessionOutputTokens = 0;
 
+  /** Fortschritt im laufenden Turn: aktueller Step, Budget und laufendes Tool. */
+  step = 0;
+  stepBudget = 0;
+  currentTask: string | null = null;
+
   /** Letzter bzw. laufender Turn. */
   turnStartedAt: number | null = null;
   firstTokenAt: number | null = null;
@@ -203,8 +208,11 @@ export class SessionStats {
     this.lastOutputTokens = summary.outputTokens;
   }
 
-  beginTurn(): void {
+  beginTurn(stepBudget = 0): void {
     this.turnStartedAt = this.now();
+    this.step = 0;
+    this.stepBudget = stepBudget;
+    this.currentTask = null;
     this.firstTokenAt = null;
     this.turnChars = 0;
     this.turnEstimatedOutput = 0;
@@ -239,16 +247,26 @@ export class SessionStats {
     return this.speedSamples;
   }
 
+  /** Ein neuer ReAct-Step beginnt – Basis für den Fortschrittsbalken. */
+  noteStep(step: number): void {
+    if (this.turnStartedAt === null) return;
+    this.step = Math.max(this.step, step);
+  }
+
   noteToolStart(name: string): void {
     if (this.turnStartedAt === null) return;
     if (this.firstTokenAt === null) this.firstTokenAt = this.now();
     this.turnToolCalls++;
     this.toolCalls++;
+    this.currentTask = name;
     this.status = `Tool: ${name}`;
   }
 
   noteToolEnd(): void {
-    if (this.turnStartedAt !== null) this.status = "Denkt nach…";
+    if (this.turnStartedAt !== null) {
+      this.currentTask = null;
+      this.status = "Denkt nach…";
+    }
   }
 
   noteUsage(usage: StepUsage): void {
@@ -292,12 +310,14 @@ export class SessionStats {
     }
 
     this.turnStartedAt = null;
+    this.currentTask = null;
     this.status = "Bereit";
   }
 
   abortTurn(): void {
     if (this.turnStartedAt === null) return;
     this.turnStartedAt = null;
+    this.currentTask = null;
     this.status = "Abgebrochen";
   }
 
@@ -388,6 +408,13 @@ export function contextBar(percent: number, cells = 14): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const filled = Math.round((clamped / 100) * cells);
   return `${"▰".repeat(filled)}${"▱".repeat(Math.max(0, cells - filled))}`;
+}
+
+/** Step-Fortschritt eines laufenden Turns: ▰▰▰▱▱▱▱▱ */
+export function progressBar(done: number, total: number, cells = 10): string {
+  if (total <= 0) return "▱".repeat(cells);
+  const filled = Math.max(0, Math.min(cells, Math.round((done / total) * cells)));
+  return `${"▰".repeat(filled)}${"▱".repeat(cells - filled)}`;
 }
 
 const SPARK_LEVELS = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];

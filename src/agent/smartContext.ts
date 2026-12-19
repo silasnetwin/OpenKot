@@ -165,8 +165,11 @@ export interface ExpandedPrompt {
   attachments: SmartAttachment[];
 }
 
-const MAX_FILE_CHARS = 24_000;
-const MAX_TOTAL_CHARS = 60_000;
+// Kontext-Diät: lieber weniger auf einmal laden und bei Bedarf gezielt nachlesen
+// (der Agent hat readFile mit offset/limit) als das halbe Projekt in das
+// Kontextfenster zu kippen.
+const MAX_FILE_CHARS = 12_000;
+const MAX_TOTAL_CHARS = 32_000;
 
 function readTextFile(path: string): string | null {
   try {

@@ -1,6 +1,7 @@
 import {
   generateText,
   isStepCount,
+  pruneMessages,
   streamText,
   type Experimental_Steering,
   type LanguageModel,
@@ -24,6 +25,63 @@ export interface TurnOptions {
   abortSignal?: AbortSignal;
   /** Native Steering: User-Nachrichten werden am nächsten Step-Ende injiziert. */
   steering?: Experimental_Steering;
+  /** Kontextfenster des Modells – ältere Steps werden darunter gehalten (0 = kein Limit). */
+  contextWindow?: number;
+}
+
+/** Ab so vielen Nachrichten bleiben Tool-Calls/-Ergebnisse unangetastet. */
+const KEEP_RECENT_TOOL_MESSAGES = 6;
+/** Ältere Tool-Ausgaben werden auf so viele Zeichen gekappt. */
+const MAX_OLD_TOOL_RESULT_CHARS = 1_500;
+
+/**
+ * Kappt sehr große Tool-Ausgaben in älteren Nachrichten – die letzten
+ * `keepRecent` bleiben unverändert. Tool-Call und Ergebnis bleiben gepaart.
+ */
+export function capOldToolResults(
+  messages: readonly ModelMessage[],
+  keepRecent = KEEP_RECENT_TOOL_MESSAGES,
+  cap = MAX_OLD_TOOL_RESULT_CHARS,
+): ModelMessage[] {
+  const cutoff = messages.length - keepRecent;
+  return messages.map((message, index) => {
+    if (index >= cutoff || message.role !== "tool" || typeof message.content === "string") return message;
+    let changed = false;
+    const content = message.content.map((part) => {
+      if (part.type !== "tool-result") return part;
+      const output = part.output;
+      if (output.type === "text" && output.value.length > cap) {
+        changed = true;
+        return { ...part, output: { ...output, value: `${output.value.slice(0, cap)}\n… (ältere Tool-Ausgabe gekürzt)` } };
+      }
+      if ((output.type === "json" || output.type === "error-json") && JSON.stringify(output.value).length > cap) {
+        changed = true;
+        return {
+          ...part,
+          output: { ...output, value: { hinweis: "ältere Tool-Ausgabe gekürzt", auszug: JSON.stringify(output.value).slice(0, cap) } },
+        };
+      }
+      return part;
+    });
+    return changed ? { ...message, content } : message;
+  });
+}
+
+/**
+ * Kontext-Diät vor jedem Step: Reasoning raus, alte Tool-Calls/-Ergebnisse
+ * prune (die letzten bleiben vollständig), riesige alte Ausgaben kappen und –
+ * bei Bedarf – über dem Schwellwert alte Turns zusammenfassen.
+ */
+export function pruneStepMessages(messages: readonly ModelMessage[], contextWindow = 0): ModelMessage[] {
+  const pruned = pruneMessages({
+    messages: [...messages],
+    reasoning: "all",
+    toolCalls: `before-last-${KEEP_RECENT_TOOL_MESSAGES}-messages`,
+    emptyMessages: "remove",
+  });
+  const capped = capOldToolResults(pruned);
+  if (contextWindow > 0) return compressMessages(capped, contextWindow, 0.85, 0.6).messages;
+  return capped;
 }
 
 export interface TurnResult {
@@ -61,7 +119,7 @@ function contentText(input: string | UserContent): string {
  * bekommt Ergebnisse und antwortet am Ende. Events werden live gemeldet.
  */
 export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
-  const { model, system, messages, tools, maxSteps = 15, onEvent, abortSignal, steering } = options;
+  const { model, system, messages, tools, maxSteps = 15, onEvent, abortSignal, steering, contextWindow } = options;
 
   let text = "";
   let streamError: unknown;
@@ -74,6 +132,10 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     stopWhen: isStepCount(maxSteps),
     abortSignal,
     experimental_steering: steering,
+    // Ab Step 2 fliegt aus dem Request, was der Agent nicht mehr braucht:
+    // altes Reasoning, alte Tool-Ausgaben und notfalls ganze alte Turns.
+    prepareStep: ({ messages: stepMessages, stepNumber }) =>
+      stepNumber === 0 ? undefined : { messages: pruneStepMessages(stepMessages, contextWindow ?? 0) },
     // JSON-Tool-Call-Fallback: kaputte Argumente oder halluzinierte Toolnamen retten.
     repairToolCall: async ({ toolCall, tools: available }) =>
       repairJsonToolCall({ toolCall, tools: available }) as typeof toolCall | null,
@@ -84,9 +146,14 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     },
   });
 
+  let step = 0;
   try {
     for await (const part of result.stream) {
       switch (part.type) {
+        case "start-step":
+          step++;
+          onEvent?.({ type: "step-start", step });
+          break;
         case "text-delta":
           text += part.text;
           onEvent?.({ type: "text", text: part.text });
@@ -175,6 +242,8 @@ export interface RunTurnOptions {
   onEvent?: (event: AgentEvent) => void;
   abortSignal?: AbortSignal;
   steering?: Experimental_Steering;
+  /** Kontextfenster des aktiven Modells für die Step-Diät (0 = kein Limit). */
+  contextWindow?: number;
 }
 
 /** Zustandsbehaftete Unterhaltung: Verlauf, Undo, Clear. */
@@ -192,6 +261,11 @@ export class AgentSession {
     return this.messages;
   }
 
+  /** Step-Budget eines Turns (für die Fortschritts-Anzeige). */
+  get stepBudget(): number {
+    return this.options.maxSteps ?? 15;
+  }
+
   async runTurn(input: string | UserContent, turnOptions: RunTurnOptions = {}): Promise<string> {
     this.undoStack.push([...this.messages]);
     this.messages.push({ role: "user", content: input });
@@ -205,6 +279,7 @@ export class AgentSession {
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
         abortSignal: turnOptions.abortSignal,
         steering: turnOptions.steering,
+        contextWindow: turnOptions.contextWindow,
         messages: this.messages,
       });
       this.messages.push(...result.responseMessages);
@@ -250,6 +325,14 @@ export class AgentSession {
     const { messages, result } = compressMessages(this.messages, maxContextTokens);
     if (result) this.messages = messages;
     return result;
+  }
+
+  /**
+   * Nach dem Turn: Ballast aus dem Verlauf werfen (altes Reasoning, alte
+   * Tool-Calls/-Ergebnisse) – die letzten Nachrichten bleiben vollständig.
+   */
+  pruneHistory(): void {
+    this.messages = pruneStepMessages(this.messages);
   }
 
   /**

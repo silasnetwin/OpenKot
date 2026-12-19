@@ -164,6 +164,22 @@ try {
     choice = "yes";
   }
 
+  // 2b2) autoApprove (TUI-Default): Datei-Tools laufen ohne Rückfrage durch.
+  {
+    const autoRuntime: ToolRuntime = {
+      ...runtime,
+      autoApprove: true,
+      confirm: async () => {
+        throw new Error("autoApprove darf nicht nachfragen");
+      },
+    };
+    const autoTools = createAgentTools("full", autoRuntime);
+    await runWithTool(autoTools, "writeFile", { path: "auto.txt", content: "automatisch\n" });
+    check(readFileSync(join(dir, "auto.txt"), "utf8") === "automatisch\n", "autoApprove schreibt ohne Bestätigung");
+    await runWithTool(autoTools, "deleteFile", { path: "auto.txt" });
+    check(!existsSync(join(dir, "auto.txt")), "autoApprove löscht ohne Bestätigung");
+  }
+
   // 2c) remember: global/projekt merken und wieder vergessen
   {
     const home = join(dir, "home");

@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Multimodale Fähigkeiten (Bild, Audio, Video) für Input und Output umsetzen
+- Professionalisierung (v0.19.0): Repo-Rename openKumpel → OpenKot, Sub-Agent-Fix, Step-Fortschritt, Kontext-Diät, Auto-Approve, Tonfall-Modi, flache Palette
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -53,6 +53,14 @@
 - TUI-Console-Guard: console.warn/error und stderr landen während der Alt-Screen-Sitzung in ~/.config/openkot/debug.log statt im Grid
 - MCP-Tool-Schemas werden beim Laden bereinigt (propertyNames, $schema, additionalProperties:false) – keine SDK-Warnung, weniger Schema-Tokens
 - Sidebar-Layout in Blöcken: DIENSTE ist immer reserviert und bleibt sichtbar, SUB-AGENTS/ÄNDERUNGEN teilen nur den Rest; kompakte Speed-Zeilen bei knapper Höhe
+- Sub-Agent-Crash behoben: opencodeRouter ruft doGenerate/doStream jetzt als Methode auf (this gebunden) – vorher „Cannot read properties of undefined (reading 'getArgs')“
+- Step-Fortschritt: engine emittiert step-start, SessionStats zählt Steps + laufendes Tool, Sidebar zeigt ▸ FORTSCHRITT mit Balken und n/15
+- Kontext-Diät pro Step: prepareStep + pruneMessages entfernt altes Reasoning und alte Tool-Ausgaben, kappt riesige alte Tool-Results und komprimiert bei Bedarf ganze Turns; pruneHistory räumt nach jedem Turn auf
+- Smart-Context-Budgets reduziert (12k pro Datei, 32k gesamt) und System-Prompt angewiesen, nur nötige Dateien/Abschnitte zu laden
+- autoApprove (Default an) überspringt die Ja/Nein-Bestätigung für writeFile/deleteFile in der TUI; CLI-Kommandos fragen weiter
+- Tonfall-Modi: tone "pro" (Default, sachlich) oder "wurst" (locker mit Humor), live per /tone; DEFAULT_SOUL professionalisiert
+- Command-Palette flach statt Kästchen mit Verlauf: Filterkopf, ruhige Zeilen, Amber-Marker statt Hintergrund-Highlight
+- GitHub-Repo umbenannt: silasnetwin/openKumpel → silasnetwin/OpenKot (Remote, install.ps1/install.sh, README, Updater-URLs nachgezogen)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis

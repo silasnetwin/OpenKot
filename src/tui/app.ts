@@ -169,6 +169,7 @@ async function startClassicTui(options: StartTuiOptions = {}): Promise<void> {
           renderer.handle(event);
         },
         abortSignal: controller.signal,
+        contextWindow: stats.contextMax,
       });
     } catch (error) {
       if (isAbortError(error)) log.warn("Abgebrochen – sag einfach, was stattdessen kommen soll.");
@@ -177,6 +178,7 @@ async function startClassicTui(options: StartTuiOptions = {}): Promise<void> {
       process.removeListener("SIGINT", onSigint);
       renderer.finish();
       stats.endTurn();
+      session.pruneHistory();
       journal.commit();
     }
   };

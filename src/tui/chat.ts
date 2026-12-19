@@ -28,9 +28,12 @@ import {
   setOpenCodeSessionId,
   bestOpenCodeFreeModel,
   thinkEnabled,
+  toneMode,
+  autoApproveEnabled,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
+  type ToneMode,
 } from "../agent/config.js";
 import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import {
@@ -609,6 +612,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
       cwd: folder,
+      // Getter statt fester Wert: /config-Änderungen greifen sofort, auch in alten Tabs.
+      get autoApprove() {
+        return autoApproveEnabled(config);
+      },
       confirm: (message, options) => askConfirm(tab, message, options),
       notify: (message) => {
         tab.recorder.line(message);
@@ -745,7 +752,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     };
     tab.session = new AgentSession({
       model: activeModel,
-      system: baseSystemPrompt(folder, { think: thinkEnabled(config) }),
+      system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config) }),
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
@@ -1031,6 +1038,26 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.scheduleRender();
   };
 
+  /**
+   * /tone: Umgangston wechseln – "pro" (Default, sachlich) oder "wurst"
+   * (locker mit Humor). Wird persistiert und gilt sofort für alle Tabs.
+   */
+  const setToneMode = (next: ToneMode): void => {
+    config = { ...config, tone: next };
+    saveConfig(config);
+    for (const tab of tabs) {
+      tab.session.setSystem(
+        baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: next }),
+      );
+    }
+    recorder.line(
+      kot(
+        `Tonfall: ${next === "wurst" ? "WURST – locker, mit Humor" : "PRO – sachlich, seriös"}`,
+      ),
+    );
+    screen.scheduleRender();
+  };
+
   const closeTab = (index: number): void => {
     const tab = tabs[index];
     if (!tab) return;
@@ -1239,6 +1266,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       case "text":
         target.noteText(event.text);
         break;
+      case "step-start":
+        target.noteStep(event.step);
+        break;
       case "tool-start":
         target.noteToolStart(event.name);
         break;
@@ -1276,7 +1306,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.setGhost(null);
     syncTabBar();
     turnJournal.begin();
-    turnStats.beginTurn();
+    turnStats.beginTurn(turnSession.stepBudget);
     screen.setStatus("Denkt nach…");
     const timer = setInterval(() => {
       if (isActive()) screen.scheduleRender();
@@ -1312,7 +1342,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
 
     try {
       // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
-      turnSession.setSystem(`${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config) })}${mcpManager.promptBlock()}`);
+      turnSession.setSystem(
+        `${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config), tone: toneMode(config) })}${mcpManager.promptBlock()}`,
+      );
 
       // Multimodale Anhänge: nativ, per Media-Provider oder per Keyframes zerlegen.
       let userInput: string | UserContent = prompt;
@@ -1347,6 +1379,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       await turnSession.runTurn(userInput, {
         abortSignal: controller.signal,
         steering,
+        contextWindow: turnStats.contextMax,
         onEvent: (event) => {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
@@ -1382,6 +1415,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       if (liveTimer === timer) liveTimer = null;
       if (turnTab.steering === steering) turnTab.steering = null;
       turnStats.endTurn();
+      // Kontext-Diät: alten Ballast sofort aus dem Verlauf werfen.
+      turnSession.pruneHistory();
       // Dezente Meta-Zeile unter jeder Agenten-Antwort, danach Luft bis zum nächsten Turn.
       if (!aborted) {
         const speed = turnStats.liveTokensPerSecond();
@@ -3821,8 +3856,8 @@ Bei Konflikten gilt diese Datei.
       recorder.line(
         hint(
           process.platform === "win32"
-            ? "Installieren/Aktualisieren: irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex"
-            : "Installieren/Aktualisieren: curl -fsSL https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.sh | bash",
+            ? "Installieren/Aktualisieren: irm https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.ps1 | iex"
+            : "Installieren/Aktualisieren: curl -fsSL https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.sh | bash",
         ),
       );
       screen.renderNow();
@@ -3899,6 +3934,7 @@ Bei Konflikten gilt diese Datei.
       "  /undo     – letzten Austausch inkl. Dateiänderungen zurücknehmen",
       "  /update   – auf eine neue openKot-Version aktualisieren (git pull, build, link)",
       "  /think    – Thinking an/aus (schnell vs. tief) · /nothink erzwingt AUS",
+      "  /tone     – Tonfall: pro (seriös, Default) oder wurst (locker mit Humor)",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
       "",
@@ -4317,6 +4353,13 @@ Bei Konflikten gilt diese Datei.
       case "update":
         await runUpdateFlow();
         return;
+      case "tone": {
+        const arg = rest.trim().toLowerCase();
+        const next: ToneMode =
+          arg === "wurst" || arg === "pro" ? arg : toneMode(config) === "pro" ? "wurst" : "pro";
+        setToneMode(next);
+        break;
+      }
       case "think":
       case "nothink": {
         const arg = rest.toLowerCase();

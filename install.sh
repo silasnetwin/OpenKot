@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # openKot (ok) – Installation und Update für macOS/Linux
-# Aufruf: curl -fsSL https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.sh | bash
+# Aufruf: curl -fsSL https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.sh | bash
 # Installiert nach $HOME/.openkot/app und macht `ok` global verfügbar.
 
 set -euo pipefail
 
-REPO_URL="https://github.com/silasnetwin/openKumpel.git"
+REPO_URL="https://github.com/silasnetwin/OpenKot.git"
 APP_DIR="$HOME/.openkot/app"
 MIN_NODE_MAJOR=22
 

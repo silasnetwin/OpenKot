@@ -11,6 +11,7 @@ import {
   formatDuration,
   formatSpeed,
   formatTokens,
+  progressBar,
   sparkline,
   type AgentStatus,
   type SessionStats,
@@ -157,6 +158,27 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
   }
   speedBlock.push(rule(width));
 
+  // ── Fortschritt: Step-Balken des laufenden Turns (nur während der Arbeit)
+  const progressBlock: string[] = [];
+  if (stats.isTurnActive && stats.step > 0) {
+    const total = Math.max(stats.stepBudget, stats.step);
+    const stepText = `${stats.step}/${total}`;
+    const taskText = truncateAnsi(
+      `Schritt${stats.currentTask ? ` · ${stats.currentTask}` : ""}`,
+      Math.max(6, inner - 14),
+    );
+    // Balkenbreite so wählen, dass Step-Zahl und Aufgabe in die Zeile passen.
+    const cells = Math.max(4, inner - visibleWidth(stepText) - visibleWidth(taskText) - 4);
+    progressBlock.push(sectionLabel(" ▸ FORTSCHRITT"));
+    progressBlock.push(
+      padAnsi(
+        ` ${brand.amber(progressBar(stats.step, total, cells))} ${bold(brand.white(stepText))} ${chalk.gray(taskText)}`,
+        width,
+      ),
+    );
+    progressBlock.push(rule(width));
+  }
+
   // ── Sub-Agents: laufende Worker (flexibel – darf DIENSTE nie verdrängen)
   const subAgents = info.subAgents ?? [];
   const subAgentBlock: string[] = [];
@@ -249,6 +271,7 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
   take(headBlock);
   take(contextBlock);
   take(speedBlock);
+  take(progressBlock);
   const servicesReserve = Math.min(servicesBlock.length, remaining);
   // Änderungen bekommen mindestens zwei Zeilen, wenn danach noch Platz für
   // einen Sub-Agent-Eintrag bleibt – so verdrängt beides nie die Dienste.

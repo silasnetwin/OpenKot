@@ -1,7 +1,6 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
 import { padAnsi, visibleWidth } from "./ansi.js";
-import { renderBox } from "./box.js";
 
 /** Ein Eintrag der Command-Palette. */
 export interface PaletteAction {
@@ -33,6 +32,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "model", label: "Modell wechseln", hint: "/model" },
   { value: "stats", label: "Stats anzeigen", hint: "/stats" },
   { value: "think", label: "Thinking an/aus", hint: "/think" },
+  { value: "tone", label: "Tonfall wechseln (pro/wurst)", hint: "/tone" },
   { value: "update", label: "Update installieren", hint: "/update" },
   { value: "sidebar", label: "Sidebar an/aus", hint: "/sidebar" },
   { value: "exit", label: "Beenden", hint: "/exit" },
@@ -52,35 +52,41 @@ export interface PaletteOptions {
   actions?: readonly PaletteAction[];
 }
 
+const hairline = chalk.hex("#3B342B");
+
 /**
- * Schwebendes Palette-Fenster (╭─╮│╰─╯) für das In-App-Overlay:
- * Filterzeile, scrollbare Trefferliste mit Auswahl-Highlight und Tasten-Hilfe.
+ * Flache Befehlsliste für das In-App-Overlay: keine Kästchen-Optik, keine
+ * Verläufe – Kopf mit Filter, ruhige Zeilen und eine feine Trennlinie, wie ein
+ * natives Kommando-Menü.
  */
 export function renderPaletteBox(options: PaletteOptions): string[] {
   const { query, selected, width } = options;
-  const boxWidth = Math.min(68, Math.max(44, width - 16));
-  const inner = boxWidth - 2;
+  const panelWidth = Math.min(68, Math.max(44, width - 16));
   const items = filterPaletteActions(query, options.actions);
   const rows: string[] = [];
 
-  rows.push(` ${brand.amber("›")} ${query ? brand.white(query) : chalk.gray("tippen zum Filtern …")}${brand.amber("▏")}`);
-  rows.push(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`));
+  // Kopf: Filter links, Esc rechts.
+  const filter = query ? brand.white(query) : chalk.gray("tippen zum Filtern");
+  const filterLine = ` ${brand.amber("›")} ${filter}${brand.amber("▏")}`;
+  const escHint = chalk.gray("esc ");
+  const filterGap = Math.max(1, panelWidth - visibleWidth(filterLine) - visibleWidth(escHint));
+  rows.push(padAnsi(`${filterLine}${" ".repeat(filterGap)}${escHint}`, panelWidth));
+  rows.push(hairline("─".repeat(panelWidth)));
 
   const maxVisible = 9;
   const start = Math.max(0, Math.min(selected - Math.floor(maxVisible / 2), Math.max(0, items.length - maxVisible)));
   if (items.length === 0) {
-    rows.push(chalk.gray("   keine Treffer – Esc schließt"));
+    rows.push(chalk.gray("  keine Treffer"));
   } else {
     for (const [offset, item] of items.slice(start, start + maxVisible).entries()) {
       const active = start + offset === selected;
-      const marker = active ? brand.amber("▸") : " ";
-      const label = active ? bold(brand.white(item.label)) : brand.white(item.label);
-      const gap = Math.max(1, inner - 3 - visibleWidth(item.label) - visibleWidth(item.hint));
-      const content = ` ${marker} ${label}${" ".repeat(gap)}${chalk.gray(item.hint)}`;
-      rows.push(active ? chalk.bgHex("#221F1A")(padAnsi(content, inner)) : padAnsi(content, inner));
+      const marker = active ? brand.amber("▌") : " ";
+      const label = active ? bold(brand.white(item.label)) : brand.label(item.label);
+      const gap = Math.max(1, panelWidth - 3 - visibleWidth(item.label) - visibleWidth(item.hint));
+      rows.push(padAnsi(` ${marker} ${label}${" ".repeat(gap)}${chalk.gray(item.hint)}`, panelWidth));
     }
   }
-  rows.push(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`));
-  rows.push(chalk.gray(" ↑↓ wählen · Enter ausführen · Esc schließen"));
-  return renderBox(" BEFEHLE ", rows, boxWidth);
+  rows.push(hairline("─".repeat(panelWidth)));
+  rows.push(padAnsi(chalk.gray(" ↑↓ wählen · enter ausführen · esc schließen"), panelWidth));
+  return rows;
 }

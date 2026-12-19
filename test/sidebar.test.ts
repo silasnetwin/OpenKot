@@ -80,6 +80,7 @@ import {
   formatDuration,
   formatTokens,
   modelPrice,
+  progressBar as stepBar,
   sparkline,
   SessionStats,
 } from "../src/tui/stats.js";
@@ -123,6 +124,22 @@ function check(condition: boolean, label: string): void {
   check(text.includes("Ollama"), "Panel zeigt Dienste");
   check(text.includes("● Ripgrep"), "Panel zeigt rote Punkte für Offline-Dienste");
   check(lines.every((line) => visibleWidth(line) === SIDEBAR_WIDTH), "Panel-Zeilen sind exakt 38 breit");
+
+  // Fortschrittsbalken erscheint nur während eines laufenden Turns mit Steps.
+  check(!text.includes("FORTSCHRITT"), "Ohne laufenden Turn kein Fortschritts-Block");
+  stats.beginTurn(15);
+  stats.noteStep(3);
+  stats.noteToolStart("writeFile");
+  const progressText = renderSidebarPanel(
+    { stats, title: "Mein Chat", services: [] },
+    SIDEBAR_WIDTH,
+  ).join("\n");
+  check(progressText.includes("FORTSCHRITT"), "Laufender Turn zeigt den Fortschritts-Block");
+  check(progressText.includes("3/15"), "Fortschritt zeigt Step und Budget");
+  check(progressText.includes("writeFile"), "Fortschritt zeigt das laufende Tool");
+  stats.endTurn();
+  const afterText = renderSidebarPanel({ stats, title: "Mein Chat", services: [] }, SIDEBAR_WIDTH).join("\n");
+  check(!afterText.includes("FORTSCHRITT"), "Nach dem Turn verschwindet der Fortschritt wieder");
 }
 
 // 3) Kontext-Balken & Sparkline.
@@ -130,6 +147,11 @@ function check(condition: boolean, label: string): void {
   check(contextBar(0, 10) === "▱▱▱▱▱▱▱▱▱▱", "Balken 0%");
   check(contextBar(50, 10) === "▰▰▰▰▰▱▱▱▱▱", "Balken 50%");
   check(contextBar(150, 10) === "▰▰▰▰▰▰▰▰▰▰", "Balken clamped bei >100%");
+
+  check(stepBar(0, 10, 10) === "▱▱▱▱▱▱▱▱▱▱", "Step-Balken startet leer");
+  check(stepBar(5, 10, 10) === "▰▰▰▰▰▱▱▱▱▱", "Step-Balken halb gefüllt");
+  check(stepBar(20, 10, 4) === "▰▰▰▰", "Step-Balken clamped bei Überlauf");
+  check(stepBar(3, 0, 4) === "▱▱▱▱", "Step-Balken ohne Budget bleibt leer");
 
   check(sparkline([], 10) === "", "Leere Sparkline bleibt leer");
   const spark = sparkline([2, 4, 8, 16], 10);
@@ -276,16 +298,14 @@ function check(condition: boolean, label: string): void {
   const empty = new Screen(fakeTerm(100, 24), stats, { title: "Leer" });
   empty.setOverlay((width) => renderPaletteBox({ query: "", selected: 0, width }));
   const emptyRows = empty.compose().map((line) => stripAnsi(line));
-  const boxStart = emptyRows.findIndex((row) => row.includes("BEFEHLE"));
-  const boxEnd = emptyRows.findIndex((row, index) => index > boxStart && row.trimStart().startsWith("╰"));
-  check(boxStart > 0 && boxEnd > boxStart, "Overlay-Box ist auf dem Startscreen vollständig");
+  const boxStart = emptyRows.findIndex((row) => row.includes("›"));
+  const boxEnd = emptyRows.findIndex((row, index) => index > boxStart && row.includes("esc schließen"));
+  check(boxStart > 0 && boxEnd > boxStart, "Overlay-Palette ist auf dem Startscreen vollständig");
+  check(emptyRows[boxStart].indexOf("›") === 17, "Overlay beginnt exakt zentriert (Panel ab Spalte 16)");
+  check(emptyRows[boxStart].indexOf("esc") === 80, "Overlay endet exakt zentriert (rechte Kante Spalte 84)");
   check(
-    emptyRows.slice(boxStart, boxEnd + 1).every((row) => "╭│╰".includes(row[16] ?? "")),
-    "Overlay bleibt exakt zentriert (linker Rahmen bei Spalte 16)",
-  );
-  check(
-    emptyRows.slice(boxStart, boxEnd + 1).every((row) => "╮│╯".includes(row[16 + 68 - 1] ?? "")),
-    "Overlay-Rahmen ist rechts geschlossen",
+    emptyRows.every((row) => visibleWidth(row) === 100),
+    "Overlay hält die Terminalbreite exakt",
   );
 }
 
@@ -334,8 +354,8 @@ function check(condition: boolean, label: string): void {
   check(filterPaletteActions("zzz").length === 0, "Unbekannte Query bleibt leer");
 
   const lines = renderPaletteBox({ query: "co", selected: 1, width: 120 });
-  check(lines[0].startsWith("╭─"), "Palette ist ein Kästchen");
-  check(lines.at(-1)?.startsWith("╰"), "Palette hat einen Abschlussrahmen");
+  check(lines[0].includes("›"), "Palette-Kopf zeigt die Filterzeile");
+  check(lines.some((line) => line.includes("▌")), "Ausgewählte Zeile hat den Amber-Marker");
   check(lines.every((line) => visibleWidth(line) === 68), "Palette-Zeilen sind exakt 68 breit");
   const text = stripAnsi(lines.join("\n"));
   check(text.includes("Commit erstellen"), "Palette zeigt den gefilterten Treffer");
@@ -768,10 +788,15 @@ function check(condition: boolean, label: string): void {
   }
 }
 
-// 7j) System-Prompt: konkretes Du-Beispiel statt „Wie kann ich Ihnen helfen?“.
+// 7j) System-Prompt: professioneller Default, "wurst" nur auf Wunsch.
 {
   const prompt = baseSystemPrompt(process.cwd());
-  check(prompt.includes("Woran arbeiten wir gerade?"), "System-Prompt enthält das lockere Du-Beispiel");
+  check(prompt.includes("Woran arbeiten wir?"), "System-Prompt enthält das sachliche Du-Beispiel (pro)");
+  check(!prompt.includes("Was kloppen wir heute?"), "Standard-Ton ist seriös, nicht flapsig");
+  check(
+    baseSystemPrompt(process.cwd(), { tone: "wurst" }).includes("Was kloppen wir heute?"),
+    "Wurst-Modus bringt den lockeren Ton zurück",
+  );
   check(prompt.includes("niemals") && prompt.includes("Wie kann ich Ihnen helfen?"), "System-Prompt verbietet das Siezen konkret");
 }
 

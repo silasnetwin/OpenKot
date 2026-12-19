@@ -65,14 +65,16 @@ function exhausted(lastError: unknown, tried: readonly string[]): Error {
 async function callGenerate(model: LanguageModel, params: GenerateParams): Promise<GenerateResult> {
   if (typeof model === "string") throw new Error(`Modell ${model} ist nicht auflösbar.`);
   // Der Router wird nur um echte V4-Modelle gelegt – der Cast hält den Retry-Typ sauber.
+  // Wichtig: als Methode auf dem Modell aufrufen (this binden), sonst crasht der
+  // Provider intern mit "Cannot read properties of undefined (reading 'getArgs')".
   const call = model.doGenerate as unknown as (options: GenerateParams) => Promise<GenerateResult>;
-  return call(params);
+  return call.call(model, params);
 }
 
 async function callStream(model: LanguageModel, params: StreamParams): Promise<StreamResult> {
   if (typeof model === "string") throw new Error(`Modell ${model} ist nicht auflösbar.`);
   const call = model.doStream as unknown as (options: StreamParams) => Promise<StreamResult>;
-  return call(params);
+  return call.call(model, params);
 }
 
 /**

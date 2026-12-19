@@ -55,6 +55,23 @@ export interface CkConfig {
   think?: boolean;
   /** Kontextfenster für Ollama im Haupt-Chat (Default 32768; Sub-Agents immer 8192). */
   ollamaNumCtx?: number;
+  /** Datei-Tools ohne Rückfrage ausführen (Default true; false = wieder nachfragen). */
+  autoApprove?: boolean;
+  /** Umgangston: "pro" (Default, sachlich-professionell) oder "wurst" (locker, mit Humor). */
+  tone?: ToneMode;
+}
+
+export const TONE_MODES = ["pro", "wurst"] as const;
+export type ToneMode = (typeof TONE_MODES)[number];
+
+/** Tonfall aus der Config – Default ist bewusst der seriöse Modus. */
+export function toneMode(config: CkConfig): ToneMode {
+  return config.tone === "wurst" ? "wurst" : "pro";
+}
+
+/** Datei-Tools ohne Rückfrage? Default an – der User will, dass der Agent einfach macht. */
+export function autoApproveEnabled(config: CkConfig): boolean {
+  return config.autoApprove !== false;
 }
 
 /** Thinking aktiv? Default ist bewusst AUS (schnelle Tool-Calls). */
@@ -216,6 +233,8 @@ function readStoredConfig(): CkConfig | null {
       media: parsed.media && typeof parsed.media === "object" ? parsed.media : undefined,
       think: parsed.think === true,
       ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
+      autoApprove: typeof parsed.autoApprove === "boolean" ? parsed.autoApprove : undefined,
+      tone: parsed.tone === "wurst" ? "wurst" : parsed.tone === "pro" ? "pro" : undefined,
     };
   } catch {
     return null;
@@ -285,6 +304,8 @@ export function loadConfig(): CkConfig {
     media: stored?.media,
     think: stored?.think,
     ollamaNumCtx: stored?.ollamaNumCtx,
+    autoApprove: stored?.autoApprove,
+    tone: stored?.tone,
   };
 }
 

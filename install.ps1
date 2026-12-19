@@ -1,10 +1,10 @@
 # openKot (ok) – Installation und Update für Windows
-# Aufruf: irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex
+# Aufruf: irm https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.ps1 | iex
 # Installiert nach $env:USERPROFILE\.openkot\app und macht `ok` global verfügbar.
 
 $ErrorActionPreference = "Stop"
 
-$RepoUrl = "https://github.com/silasnetwin/openKumpel.git"
+$RepoUrl = "https://github.com/silasnetwin/OpenKot.git"
 $AppDir = Join-Path $env:USERPROFILE ".openkot\app"
 $MinNodeMajor = 22
 

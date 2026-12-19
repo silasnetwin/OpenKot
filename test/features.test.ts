@@ -4,7 +4,16 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import chalk from "chalk";
-import { asSchema, dynamicTool, generateText, jsonSchema, streamText, type ToolSet } from "ai";
+import {
+  asSchema,
+  dynamicTool,
+  generateText,
+  jsonSchema,
+  streamText,
+  type LanguageModel,
+  type ModelMessage,
+  type ToolSet,
+} from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import { buildSpecialContext, addMemory, loadProjectRules, SPECIAL_CONTEXTS } from "../src/agent/context.js";
 import { pickSttKeys } from "../src/agent/stt.js";
@@ -24,7 +33,7 @@ import {
   updateContextFile,
 } from "../src/agent/contextFile.js";
 import { syncContextFromChat } from "../src/agent/contextSync.js";
-import { AgentSession, stripBinaryContent } from "../src/agent/engine.js";
+import { AgentSession, capOldToolResults, pruneStepMessages, stripBinaryContent } from "../src/agent/engine.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
 import { pickAnalysisFallback, supportsModality } from "../src/media/capabilities.js";
@@ -447,6 +456,34 @@ try {
     const small = new AgentSession({ model, system: "test" });
     small.restore([{ role: "user", content: "kurz" }]);
     check((await small.compact()) === null, "Kurzer Verlauf wird nicht komprimiert");
+  }
+
+  // 12b) Kontext-Diät pro Step: alte Tool-Ausgaben raus, die letzten bleiben.
+  {
+    const toolResult = (id: string, text: string): ModelMessage => ({
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: id, toolName: "readFile", output: { type: "text", value: text } }],
+    });
+    const big = "z".repeat(5000);
+    const messages: ModelMessage[] = [
+      { role: "user", content: "alt" },
+      { role: "assistant", content: [{ type: "tool-call", toolCallId: "a", toolName: "readFile", input: "{}" }] },
+      toolResult("a", big),
+      ...[1, 2, 3, 4, 5, 6, 7].flatMap((n) => [
+        { role: "user" as const, content: `frage ${n}` },
+        { role: "assistant" as const, content: [{ type: "tool-call" as const, toolCallId: `t${n}`, toolName: "readFile", input: "{}" }] },
+        toolResult(`t${n}`, `ergebnis ${n}`),
+      ]),
+    ];
+    const prunedJson = JSON.stringify(pruneStepMessages(messages));
+    check(!prunedJson.includes('"toolCallId":"a"'), "Alter Tool-Call wird aus dem Step-Kontext geprunt");
+    check(prunedJson.includes("t7"), "Die letzten Tool-Ergebnisse bleiben erhalten");
+    check(prunedJson.includes("frage 7"), "User-Nachrichten bleiben unangetastet");
+
+    const cappedJson = JSON.stringify(capOldToolResults(messages, 2, 100));
+    check(cappedJson.includes("ältere Tool-Ausgabe gekürzt"), "Riesige alte Tool-Ausgabe wird gekappt");
+    check(cappedJson.includes("ergebnis 7"), "Die neueste Ausgabe bleibt vollständig");
+    check(!cappedJson.includes("z".repeat(200)), "Die 5000-Zeichen-Ausgabe ist wirklich gekürzt");
   }
 
   // 13) Setup-Assistent: Hardware-Empfehlung, Install-Plan und Modal.
@@ -1254,6 +1291,38 @@ try {
       threw = true;
     }
     check(threw, "Nicht retrybare Fehler werden durchgereicht");
+
+    // Regression: Fallback-Modelle werden als METHODE aufgerufen (this gebunden).
+    // Vorher: "Cannot read properties of undefined (reading 'getArgs')" beim Sub-Agent.
+    const selfBound = {
+      specificationVersion: "v4" as const,
+      provider: "test",
+      modelId: "self-bound",
+      supportedUrls: {},
+      marker: "ok",
+      async doGenerate(this: { marker?: string }) {
+        if (this?.marker !== "ok") throw new Error("this verloren");
+        return {
+          content: [{ type: "text" as const, text: "mit this" }],
+          finishReason: { unified: "stop" as const, raw: undefined },
+          usage,
+          warnings: [],
+        };
+      },
+      async doStream(this: { marker?: string }) {
+        if (this?.marker !== "ok") throw new Error("this verloren");
+        return textStream("mit this");
+      },
+    } as unknown as LanguageModel;
+    const boundRoute = withOpenCodeFallback(failing, {
+      current: "broken-free",
+      candidates: ["self-bound"],
+      create: () => selfBound,
+    });
+    const boundResult = await generateText({ model: boundRoute, prompt: "hi" });
+    check(boundResult.text === "mit this", "Fallback ruft doGenerate mit gebundenem this auf");
+    const boundStream = await streamText({ model: boundRoute, prompt: "hi" });
+    check((await boundStream.text) === "mit this", "Fallback ruft doStream mit gebundenem this auf");
   }
 
   // ── Groq-Fallback: 413 (TPM) wechselt aufs nächste Modell ──────────

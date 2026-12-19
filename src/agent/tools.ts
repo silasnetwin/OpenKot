@@ -16,6 +16,12 @@ export interface ToolRuntime {
   cwd: string;
   /** Home-Verzeichnis für MEMORY.md (Tests setzen hier ein Temp-Verzeichnis). */
   home?: string;
+  /**
+   * true = Datei-Tools (writeFile/deleteFile) laufen ohne Rückfrage durch.
+   * In der TUI standardmäßig an (config.autoApprove, Default true); die
+   * klassischen CLI-Kommandos lassen es aus und fragen weiter nach.
+   */
+  autoApprove?: boolean;
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
   confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
   /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
@@ -221,7 +227,7 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       if (before === content) return `Keine Änderung: ${path} hat bereits diesen Inhalt.`;
 
       runtime.notify(renderDiff(displayPath(runtime.cwd, abs), before, content));
-      if (!alwaysApprove) {
+      if (!alwaysApprove && !runtime.autoApprove) {
         const choice = await runtime.confirm(
           `Änderung an ${displayPath(runtime.cwd, abs)} speichern?`,
           { allowAlways: true },
@@ -274,7 +280,7 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
           `(${stat.size} Bytes${before ? ` · ${before.split(/\r?\n/).length} Zeilen` : ""})`,
         )}`,
       );
-      if (!alwaysApprove) {
+      if (!alwaysApprove && !runtime.autoApprove) {
         const choice = await runtime.confirm(`Datei ${displayPath(runtime.cwd, abs)} wirklich löschen?`, {
           allowAlways: true,
         });

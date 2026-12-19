@@ -46,7 +46,10 @@
 - **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`, auch `Ctrl+P`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
 - **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
-- **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – mit Diff-Vorschau und Bestätigung, bevor etwas geschrieben oder ausgeführt wird.
+- **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – Datei-Änderungen laufen mit Diff-Vorschau direkt durch (`autoApprove`, per Config abschaltbar), Shell-Befehle fragen weiter nach.
+- **Step-Fortschritt** – während der Agent arbeitet, zeigt die Sidebar unter `▸ FORTSCHRITT` einen Balken `▰▰▱▱ 3/15` mit dem laufenden Tool – man sieht auf einen Blick, bei welcher Teilaufgabe er gerade ist.
+- **Kontext-Diät** – vor jedem Step fliegen altes Reasoning, alte Tool-Ausgaben und notfalls ganze alte Turns aus dem Request (`prepareStep` + `pruneMessages`); nach dem Turn wird der Verlauf aufgeräumt. Lange Sessions bleiben dadurch schnell und laufen nicht ins Kontextfenster.
+- **Zwei Tonfälle** – standardmäßig sachlich-professionell (`pro`); mit `/tone wurst` kommt der lockere Kollege mit Humor zurück.
 - **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet.
 - **Projektkontext** – `AGENTS.md` oder `.kotrules` (Legacy: `.kumpelrules`) werden automatisch in den System-Prompt geladen.
 - **Schnell-Modus** – `ok check`, `ok commit`, `ok clean`, `ok was-macht` nutzen dieselbe Engine als Einmal-Befehle.
@@ -59,7 +62,7 @@
 Ein Befehl – holt openKot, baut es und macht `ok` global verfügbar:
 
 ```powershell
-irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.ps1 | iex
 ```
 
 ### Schnellinstallation (macOS / Linux)
@@ -67,7 +70,7 @@ irm https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.ps1 | 
 Dasselbe per Shell:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/silasnetwin/openKumpel/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.sh | bash
 ```
 
 Beide Befehle sind gleichzeitig das **Update**: Existiert die Installation unter `~/.openkot/app` (Windows: `%USERPROFILE%\.openkot\app`) schon, wird sie per `git pull --ff-only` aktualisiert, neu gebaut und neu verlinkt.
@@ -176,8 +179,8 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | Tool | Was es tut |
 | --- | --- |
 | `readFile` | Liest Dateien mit optionalen Zeilenbereichen. Unvollständige Pfade werden automatisch per `git ls-files` gefunden. |
-| `writeFile` | Erstellt/schreibt/editiert Dateien (fehlende Unterordner werden angelegt, `~`/absolute Pfade gehen): farbiger Unified-Diff, dann **Ja / Nein / Alle in dieser Session erlauben**. |
-| `deleteFile` | Löscht Dateien nach farbiger Warn-Vorschau und **Ja / Nein**-Bestätigung (journalisiert für `/undo`). |
+| `writeFile` | Erstellt/schreibt/editiert Dateien (fehlende Unterordner werden angelegt, `~`/absolute Pfade gehen): farbiger Unified-Diff, dann direkt geschrieben – im TUI ohne Rückfrage (`autoApprove`, default an). |
+| `deleteFile` | Löscht Dateien nach farbiger Warn-Vorschau – im TUI ohne Rückfrage (journalisiert für `/undo`). |
 | `searchCode` | Text/Regex-Suche: `ripgrep` → `git grep` → Node-Fallback. Ignoriert `.git`, `node_modules`, `.tools`, `bin`, `obj`. |
 | `gitInfo` | Lesende Git-Befehle: `status`, `diff`, `diff-staged`, `log -n 10`. |
 | `runCommand` | Führt Shell-Befehle aus (Builds, Tests …) – erst nach Erlaubnis, mit farbigem Befehl und Timeout. |
@@ -204,11 +207,15 @@ Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~
     "anthropic": { "apiKey": "sk-ant-…" },
     "google": { "apiKey": "…" },
     "ollama": { "baseURL": "http://localhost:11434" }
-  }
+  },
+  "autoApprove": true,
+  "tone": "pro"
 }
 ```
 
-Ollama läuft über den OpenAI-kompatiblen Endpoint (`/v1`) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
+`autoApprove` (default `true`) lässt Datei-Tools ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `tone` steuert den Umgangston: `pro` (default, sachlich) oder `wurst` (locker mit Humor); live umschaltbar mit `/tone`.
+
+Ollama läuft über den nativen `/api/chat`-Provider (Kontextfenster, Thinking und `keep_alive` pro Request steuerbar) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 
 **OpenCode Free / Zen** ist als Provider `opencode` eingebaut: OpenAI-kompatibel unter `https://opencode.ai/zen/v1`. Free-Modelle (alle `*-free`, z. B. `subq-savant-1.4-free`, und `big-pickle`) laufen **ohne Key** über den öffentlichen Bearer `public` – ein echter Zen-Key ist nur für bezahlte Modelle nötig (`OPENCODE_API_KEY`, `/connect` oder `provider.opencode.options.apiKey` in `opencode.json`). Das interne Passwort aus `~/.config/opencode/service.json` ist bewusst **kein** Zen-API-Key und wird nie verwendet (es führte nur zu `401 Unauthorized`).
 
