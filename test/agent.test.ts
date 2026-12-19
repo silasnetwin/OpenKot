@@ -90,7 +90,10 @@ try {
   let confirmCalls = 0;
   const notifications: string[] = [];
   const writes: Array<{ path: string; before: string | null }> = [];
-  const asks: Array<{ question: string; options?: string[]; allowCustom?: boolean }> = [];
+  const asks: Array<{
+    questions: Array<{ question: string; options: Array<{ label: string; description?: string }> }>;
+    allowCustom?: boolean;
+  }> = [];
   const runtime: ToolRuntime = {
     cwd: dir,
     confirm: async () => {
@@ -101,7 +104,7 @@ try {
     onFileWrite: (path, before) => writes.push({ path, before }),
     askUser: async (input) => {
       asks.push(input);
-      return input.options?.[1] ?? "frei geantwortet";
+      return input.questions[0]?.options[1]?.label ?? "frei geantwortet";
     },
   };
   const tools = createAgentTools("full", runtime);
@@ -348,11 +351,26 @@ try {
   {
     asks.length = 0;
     const { prompt } = await runWithTool(tools, "askUser", {
-      question: "Welches Design?",
-      options: ["Schlicht", "Verspielt"],
+      questions: [
+        {
+          question: "Welches Design?",
+          options: ["Schlicht", { label: "Verspielt", description: "mit Farbe" }],
+        },
+      ],
     });
-    check(asks.length === 1 && asks[0].options?.length === 2, "askUser reicht die Rückfrage an die TUI");
+    check(
+      asks.length === 1 &&
+        asks[0].questions[0]?.options.length === 2 &&
+        asks[0].questions[0]?.options[1]?.label === "Verspielt" &&
+        asks[0].questions[0]?.options[1]?.description === "mit Farbe",
+      "askUser reicht die Rückfrage an die TUI",
+    );
     check(prompt.includes("Verspielt"), "Antwort der Rückfrage landet im Modell-Prompt");
+
+    // Alt-Schema (einzelne question) bleibt abwärtskompatibel.
+    asks.length = 0;
+    await runWithTool(tools, "askUser", { question: "Alt?", options: ["A", "B"] });
+    check(asks[0]?.questions[0]?.question === "Alt?", "Einzelne question bleibt abwärtskompatibel");
   }
 
   // 4) runCommand

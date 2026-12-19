@@ -109,7 +109,7 @@ import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui
 import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 import { applyTheme } from "../src/ui/themes.js";
-import { askHitTest, createAskState, handleAskKey, renderAskBox } from "../src/tui/askView.js";
+import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -1704,45 +1704,79 @@ function check(condition: boolean, label: string): void {
   check(written.length === 0, "restoreTerminal schreibt nichts, wenn die TUI nie gestartet wurde");
 }
 
-// 18) Rückfrage-Karte (askUser): Rendering, Tasten und Maus-Treffer.
+// 18) Rückfrage-Karte (askUser): mehrstufig, Ziffern, Sonstiges, Maus.
 {
-  const state = createAskState({
-    question: "Welchen Stil soll die Seite haben?",
-    options: ["Schlicht", "Verspielt", "Futuristisch"],
-    allowCustom: true,
-  });
-  const lines = renderAskBox(state, 100).map((line) => stripAnsi(line));
-  const text = lines.join("\n");
-  check(text.includes("RÜCKFRAGE"), "Karte trägt den Titel RÜCKFRAGE");
+  const state = createAskState([
+    {
+      question: "Welchen Stil soll die Seite haben?",
+      options: [{ label: "Schlicht" }, { label: "Verspielt", description: "mit Farbe und Icons" }],
+    },
+    { question: "Welche Sprache?", options: [{ label: "Deutsch" }, { label: "Englisch" }] },
+    { question: "Fertig?", options: [{ label: "Ja" }, { label: "Nein" }] },
+  ]);
+  const panel = renderAskPanel(state, 80);
+  const text = panel.lines.map((line) => stripAnsi(line)).join("\n");
+  check(text.includes("1/3"), "Karte zeigt den Fortschritt 1/3");
   check(text.includes("Welchen Stil") && text.includes("Seite haben"), "Frage wird umbrochen angezeigt");
-  check(text.includes("▸ Schlicht") && text.includes("  Verspielt"), "Erste Option ist markiert");
-  check(text.includes("Eigene Antwort eingeben"), "Freies Feld ist sichtbar");
-  check(text.includes("Esc überspringen"), "Hinweis erklärt Esc");
+  check(text.includes("Verspielt") && text.includes("mit Farbe und Icons"), "Option zeigt Titel und Beschreibung");
+  check(text.includes("[1]") && text.includes("[2]") && text.includes("[3]"), "Optionen tragen Ziffern-Badges");
+  check(text.includes("Sonstiges") && text.includes("Gib hier deine eigene Antwort ein"), "Sonstiges-Feld ist da");
+  check(text.includes("[Überspringen]") && text.includes("[Weiter]"), "Fußzeile hat Überspringen und Weiter");
 
-  check(handleAskKey(state, { name: "down" }) === null && state.index === 1, "Pfeil runter wählt die nächste Option");
-  const picked = handleAskKey(state, { name: "enter" });
-  check(picked?.type === "answer" && picked.text === "Verspielt", "Enter übernimmt die Option");
+  // Ziffer wählt, Pfeile navigieren, Enter übernimmt und springt zur nächsten Frage.
+  handleAskKey(state, { name: "char", text: "2" });
+  check(state.selected === 1, "Zifferntaste wählt die Option");
+  handleAskKey(state, { name: "down" });
+  check(state.selected === 2, "Pfeil runter geht zu Sonstiges");
+  handleAskKey(state, { name: "up" });
+  const first = handleAskKey(state, { name: "enter" });
+  check(first === null && state.index === 1 && state.answers[0] === "Verspielt", "Enter übernimmt und springt zu 2/3");
 
-  handleAskKey(state, { name: "char", text: "X" });
-  check(state.index === state.options.length && state.custom === "X", "Tippen wechselt ins freie Feld");
-  const typed = handleAskKey(state, { name: "enter" });
-  check(typed?.type === "answer" && typed.text === "X", "Freie Antwort wird übernommen");
-  check(handleAskKey(state, { name: "escape" })?.type === "cancel", "Esc überspringt die Rückfrage");
+  // Sonstiges: Enter fokussiert, Tippen landet im Feld, Esc verlässt es, Enter sendet.
+  handleAskKey(state, { name: "down" });
+  handleAskKey(state, { name: "down" });
+  handleAskKey(state, { name: "enter" });
+  check(state.editingCustom, "Enter auf Sonstiges fokussiert das Feld");
+  handleAskKey(state, { name: "char", text: "Mix" });
+  check(state.custom[1] === "Mix", "Tippen landet im Sonstiges-Feld");
+  handleAskKey(state, { name: "escape" });
+  check(!state.editingCustom, "Esc verlässt das Feld wieder");
+  handleAskKey(state, { name: "enter" });
+  handleAskKey(state, { name: "enter" });
+  check(state.index === 2 && state.answers[1] === "Mix", "Freie Antwort wird übernommen");
 
-  // Maus: Option und freies Feld an der gerenderten Position treffen.
-  const mouseState = createAskState({ question: "Weiter?", options: ["Ja", "Nein"] });
-  const frame = renderAskBox(mouseState, 100);
-  const boxWidth = Math.max(...frame.map((line) => visibleWidth(line)));
-  const left = Math.floor((100 - boxWidth) / 2);
-  const top = Math.floor((24 - frame.length) / 2);
-  const plain = frame.map((line) => stripAnsi(line));
-  const optionRow = plain.findIndex((line) => line.includes("Ja"));
-  const hit = askHitTest(mouseState, left + 3, top + optionRow, 100, 24);
-  check(hit?.kind === "option" && hit.index === 0, "Maus trifft die erste Option");
-  const customRow = plain.findIndex((line) => line.includes("Eigene Antwort"));
-  const customHit = askHitTest(mouseState, left + 3, top + customRow, 100, 24);
-  check(customHit?.kind === "custom", "Maus trifft das freie Feld");
-  check(askHitTest(mouseState, 0, 0, 100, 24) === null, "Klick außerhalb der Karte trifft nichts");
+  // Überspringen der letzten Frage schließt die Karte strukturiert ab.
+  const skipped = skipAsk(state);
+  check(skipped?.type === "done" && skipped.answers[2] === null, "Überspringen schließt mit offener Antwort ab");
+  const formatted = formatAskResult(state.questions, skipped?.type === "done" ? skipped.answers : []);
+  check(formatted.includes("<antworten>") && formatted.includes("→ Verspielt"), "Ergebnis ist strukturiert fürs Modell");
+
+  // Maus-Hit-Boxen: Option, Sonstiges und Weiter-Button.
+  const mouseState = createAskState([{ question: "Weiter?", options: [{ label: "Ja" }, { label: "Nein" }] }]);
+  const mouseHits = renderAskPanel(mouseState, 80).hits;
+  check(mouseHits.some((hit) => hit.target === "option"), "Optionen haben Hit-Boxes");
+  const customHit = mouseHits.find((hit) => hit.target === "custom");
+  check(customHit !== undefined, "Sonstiges hat eine Hit-Box");
+  check(mouseHits.some((hit) => hit.target === "continue"), "Weiter-Button hat eine Hit-Box");
+  applyAskHit(mouseState, customHit!);
+  check(mouseState.editingCustom, "Mausklick auf Sonstiges fokussiert das Feld");
+
+  // Eingebettet in den Screen: Karte dockt über der Eingabe an, Treffer nutzen echte Zeilen.
+  const fakeTerm = (columns: number, rows: number) =>
+    ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(fakeTerm(80, 30), stats, { title: "Ask" });
+  screen.writeLine("Hallo");
+  screen.setAskState(createAskState([{ question: "Weiter?", options: [{ label: "Ja" }, { label: "Nein" }] }]));
+  const frame = screen.compose().map((line) => stripAnsi(line));
+  const optionRow = frame.findIndex((row) => row.includes("Ja") && row.includes("[1]"));
+  check(optionRow > 0, "Rückfrage-Karte erscheint im Layout");
+  check(screen.askHitAt(3, optionRow)?.target === "option", "Maus-Treffer nutzt die echte Kartenposition");
+  screen.setAskState(null);
+  check(
+    !screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("Sonstiges")),
+    "Karte lässt sich wieder ausblenden",
+  );
 }
 
 console.log(`\n✓ ${checks} Checks bestanden`);

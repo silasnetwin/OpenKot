@@ -202,12 +202,10 @@ import { renderBox } from "./box.js";
 import { installConsoleGuard } from "./consoleGuard.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
 import {
-  askHitTest,
-  askSummary,
+  applyAskHit,
   createAskState,
+  formatAskResult,
   handleAskKey,
-  renderAskBox,
-  type AskRequest,
   type AskState,
 } from "./askView.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
@@ -632,9 +630,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
 
   // ── Rückfragen des Agenten (askUser) ────────────────────────────────
   /** Offene Rückfrage-Karte (null = keine) und die wartende Antwort. */
+  type AskInput = Parameters<NonNullable<ToolRuntime["askUser"]>>[0];
   let askState: AskState | null = null;
   let askAnswer: ((answer: string) => void) | null = null;
-  const askQueue: Array<{ request: AskRequest; resolve: (answer: string) => void }> = [];
+  const askQueue: Array<{ request: AskInput; resolve: (answer: string) => void }> = [];
 
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
@@ -678,52 +677,61 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     showNextConfirm();
   };
 
-  /** Nächste Rückfrage als blickdichte Karte über dem Chat zeigen. */
+  /** Nächste Rückfrage-Karte direkt über der Eingabe zeigen. */
   const showNextAsk = (): void => {
     if (askState || askQueue.length === 0) return;
     const next = askQueue.shift()!;
     askAnswer = next.resolve;
-    askState = createAskState(next.request);
-    screen.setOverlay((width) => (askState ? renderAskBox(askState, width) : []));
+    askState = createAskState(next.request.questions, next.request.allowCustom !== false);
+    screen.setAskState(askState);
     screen.renderNow();
   };
 
-  /** Rückfrage beantworten (oder überspringen) und den Tool-Aufruf auflösen. */
-  const finishAsk = (answer: string): void => {
+  /** Rückfrage abschließen: Antworten dokumentieren und den Tool-Aufruf auflösen. */
+  const finishAsk = (answers: Array<string | null> | null): void => {
     const resolve = askAnswer;
-    const question = askState?.question ?? "";
+    const state = askState;
     askState = null;
     askAnswer = null;
-    screen.setOverlay(null);
-    if (resolve) {
-      if (question) recorder.line(hint(`  ${askSummary(question, answer)}`));
-      resolve(answer);
+    screen.setAskState(null);
+    if (resolve && state) {
+      if (answers === null) {
+        recorder.line(hint("  ▸ Rückfrage abgebrochen – ich entscheide selbst."));
+        resolve("(Rückfrage abgebrochen – entscheide selbst)");
+      } else {
+        const answered = answers.filter((answer) => answer !== null).length;
+        recorder.line(`${brand.amber("▸")} Rückfragen beantwortet (${answered}/${state.questions.length}):`);
+        state.questions.forEach((question, index) => {
+          recorder.line(
+            hint(
+              `  ${index + 1}. ${question.question.replace(/\s+/g, " ").slice(0, 70)} → ${answers[index] ?? "übersprungen"}`,
+            ),
+          );
+        });
+        resolve(formatAskResult(state.questions, answers));
+      }
     }
     showNextAsk();
     screen.renderNow();
   };
 
-  /** askUser aus einem Tool: Karte zeigen und auf die Antwort warten. */
-  const askInTui = (request: AskRequest): Promise<string> =>
+  /** askUser aus einem Tool: Karte zeigen und auf die Antworten warten. */
+  const askInTui = (input: AskInput): Promise<string> =>
     new Promise((resolve) => {
-      askQueue.push({ request, resolve });
+      askQueue.push({ request: input, resolve });
       showNextAsk();
     });
 
-  /** Maus auf der Rückfrage-Karte: Option übernimmt, freies Feld fokussiert. */
+  /** Maus auf der Rückfrage-Karte auswerten (Optionen, Feld, Buttons). */
   const handleAskMouse = (key: Key): void => {
     const mouse = key.mouse;
     if (!mouse || mouse.release || mouse.button !== 0 || !askState) return;
-    const size = term.size();
-    const hit = askHitTest(askState, mouse.x - 1, mouse.y - 1, size.columns, size.rows);
+    const hit = screen.askHitAt(mouse.x - 1, mouse.y - 1);
     if (!hit) return;
-    if (hit.kind === "option") {
-      askState.index = hit.index;
-      finishAsk(askState.options[hit.index]);
-      return;
-    }
-    askState.index = askState.options.length;
-    screen.renderNow();
+    const action = applyAskHit(askState, hit);
+    if (action?.type === "done") finishAsk(action.answers);
+    else if (action?.type === "cancel") finishAsk(null);
+    else screen.renderNow();
   };
 
   // ── MCP: Server, Tools & Bestätigungen ──────────────────────────────
@@ -6864,8 +6872,8 @@ Bei Konflikten gilt diese Datei.
           handleAskMouse(key);
         } else {
           const action = handleAskKey(askState, key);
-          if (action?.type === "answer") finishAsk(action.text);
-          else if (action?.type === "cancel") finishAsk("(übersprungen – entscheide selbst)");
+          if (action?.type === "done") finishAsk(action.answers);
+          else if (action?.type === "cancel") finishAsk(null);
           else screen.renderNow();
         }
         continue;

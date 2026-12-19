@@ -7,6 +7,7 @@ import { activeTheme, activeThemeName, type ThemeName } from "../ui/themes.js";
 import { padAnsi, sliceAnsi, stripAnsi, truncateAnsi, visibleWidth, wrapAnsi } from "./ansi.js";
 import type { PermissionMode } from "../agent/config.js";
 import { visualLines, type VisualLine } from "./editor.js";
+import { renderAskPanel, type AskHit, type AskState } from "./askView.js";
 import { renderPermissionPill } from "./permissionView.js";
 import { queueBarLines, type QueueBarState } from "./queueBar.js";
 import type { ServiceStatus } from "./services.js";
@@ -227,6 +228,10 @@ export class Screen {
   private scrollDrag: { grab: number } | null = null;
   /** Klick-Region der ↓ Zum Neuesten-Pill. */
   private latestHit: { row: number; start: number; end: number } | null = null;
+  /** Docked Rückfrage-Karte über der Eingabe (askUser). */
+  private askState: AskState | null = null;
+  /** Hit-Boxes der Rückfrage-Karte (absolute Frame-Zeilen). */
+  private askHits: Array<AskHit & { row: number }> = [];
   /** Chat-Markieren per Maus aktiv? (Umschalter im Footer) */
   private chatSelectMode = false;
   /** Klick-Region des Markieren-Umschalters im Footer. */
@@ -752,6 +757,19 @@ export class Screen {
   latestAt(x: number, y: number): boolean {
     const hit = this.latestHit;
     return !!hit && y === hit.row && x >= hit.start && x < hit.end;
+  }
+
+  /** Rückfrage-Karte über der Eingabe anzeigen (null blendet sie aus). */
+  setAskState(state: AskState | null): void {
+    this.askState = state;
+  }
+
+  /** Maus-Treffer auf der Rückfrage-Karte (0-basierte Frame-Koordinaten). */
+  askHitAt(x: number, y: number): AskHit | null {
+    for (const hit of this.askHits) {
+      if (hit.row === y && x >= hit.start && x < hit.end) return hit;
+    }
+    return null;
   }
 
   /** Markieren-Umschalter im Footer an/aus (Anzeige; der Modus liegt im Chat). */
@@ -1394,6 +1412,7 @@ export class Screen {
     this.scrollbarHit = null;
     this.latestHit = null;
     this.selectHit = null;
+    this.askHits = [];
     this.chatViewport = null;
     this.chatTextRows = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
@@ -1549,8 +1568,16 @@ export class Screen {
     const menuHeight = this.inputMenu.length;
     const queueLines = this.queueState ? queueBarLines(this.queueState, leftWidth) : [];
     const subAgentLines = this.renderSubAgentBar(leftWidth);
+    const askPanel = this.askState ? renderAskPanel(this.askState, leftWidth) : null;
+    const askLines = askPanel?.lines ?? [];
     const inputHeight =
-      input.inputHeight + input.hintHeight + menuHeight + pillRows.length + queueLines.length + subAgentLines.length;
+      input.inputHeight +
+      input.hintHeight +
+      menuHeight +
+      pillRows.length +
+      queueLines.length +
+      subAgentLines.length +
+      askLines.length;
     // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
     const spacerHeight = 1;
@@ -1590,6 +1617,12 @@ export class Screen {
     });
     // Warteschlange direkt über der Eingabe-Card.
     left.push(...queueLines);
+    // Rückfrage-Karte (askUser) direkt über der Eingabe, mit Hit-Boxes.
+    const askTop = left.length;
+    left.push(...askLines);
+    if (askPanel) {
+      for (const hit of askPanel.hits) this.askHits.push({ ...hit, row: tabHeight + askTop + hit.row });
+    }
     const inputTop = left.length;
     left.push(...input.rows);
     // Zugriffs-Pill als Klickregion merken (absolute Frame-Zeile).
@@ -1617,6 +1650,7 @@ export class Screen {
             menuHeight +
             pillRows.length +
             queueLines.length +
+            askLines.length +
             input.cursor.row,
           col: input.cursor.col,
         }

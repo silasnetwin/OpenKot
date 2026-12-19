@@ -50,8 +50,11 @@ export interface ToolRuntime {
   }): Promise<string>;
   /** Ruft ein verbundenes MCP-Tool zur Laufzeit auf – auch frisch verbundene. */
   callMcpTool?(name: string, input: Record<string, unknown>): Promise<string>;
-  /** Stellt dem Nutzer eine Rückfrage in der TUI und liefert seine Antwort. */
-  askUser?(input: { question: string; options?: string[]; allowCustom?: boolean }): Promise<string>;
+  /** Stellt dem Nutzer Rückfragen in der TUI und liefert seine Antworten. */
+  askUser?(input: {
+    questions: Array<{ question: string; options: Array<{ label: string; description?: string }> }>;
+    allowCustom?: boolean;
+  }): Promise<string>;
   /** Erzeugt ein Bild (optional mit Referenzbild) und speichert es lokal. */
   generateImage?(input: { prompt: string; inputImagePath?: string }): Promise<string>;
   /** Erzeugt Sprache/Audio aus Text und speichert sie lokal. */
@@ -852,18 +855,45 @@ export function isCatastrophicCommand(command: string): boolean {
 }
 
 function makeAskUserTool(runtime: ToolRuntime) {
+  const optionSchema = z.union([
+    z.string(),
+    z.object({ label: z.string(), description: z.string().optional() }),
+  ]);
   return tool({
-    description: "Stellt dem Nutzer eine Rückfrage in der TUI und wartet auf die Antwort.",
+    description: "Stellt dem Nutzer 1–4 Rückfragen in der TUI und wartet auf die Antworten.",
     inputSchema: z.object({
-      question: z.string().min(1).describe("Kurze, klare Rückfrage"),
-      options: z.array(z.string()).optional().describe("2–4 Antwort-Vorschläge"),
+      questions: z
+        .array(
+          z.object({
+            question: z.string().min(1).describe("Konkrete Frage"),
+            options: z.array(optionSchema).optional().describe("2–4 Optionen: Label oder {label, description}"),
+          }),
+        )
+        .optional()
+        .describe("1–4 Fragen auf einmal"),
+      question: z.string().optional().describe("Einzelne Frage (alt)"),
+      options: z.array(z.string()).optional().describe("Optionen zur Einzelfrage (alt)"),
       allowCustom: z.boolean().default(true).describe("Freie Antwort erlauben"),
     }),
-    execute: async ({ question, options, allowCustom }) => {
+    execute: async ({ questions, question, options, allowCustom }) => {
       if (!runtime.askUser) return "Fehler: Rückfragen sind in diesem Modus nicht verfügbar – entscheide selbst.";
-      // Schema bewusst tolerant; die TUI begrenzt auf 2–4 sinnvolle Optionen.
-      const clean = (options ?? []).map((option) => option.trim()).filter(Boolean).slice(0, 4);
-      return runtime.askUser({ question, options: clean, allowCustom });
+      const raw = questions && questions.length > 0 ? questions : question ? [{ question, options }] : [];
+      const normalized = raw
+        .slice(0, 4)
+        .map((entry) => ({
+          question: entry.question.trim(),
+          options: (entry.options ?? [])
+            .map((option) =>
+              typeof option === "string"
+                ? { label: option.trim() }
+                : { label: option.label.trim(), description: option.description?.trim() },
+            )
+            .filter((option) => option.label)
+            .slice(0, 4),
+        }))
+        .filter((entry) => entry.question);
+      if (normalized.length === 0) return "Fehler: keine Frage angegeben.";
+      return runtime.askUser({ questions: normalized, allowCustom });
     },
   });
 }
