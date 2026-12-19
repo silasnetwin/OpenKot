@@ -190,6 +190,7 @@ import {
   settingsContainsPoint,
   settingsHitTest,
   settingsLineCount,
+  settingsMouseClick,
   settingsRows,
   SETTINGS_SECTIONS,
   type SettingsPatch,
@@ -2479,6 +2480,74 @@ try {
         (memoryPick.actions[0] as { patch: SettingsPatch }).patch.memoryScope === "hybrid",
       "Gedächtnis-Speicherort ist wählbar",
     );
+
+    // Integrationstest: Modal wirklich rendern und auf die gerenderten
+    // Bildschirmzeilen klicken (x/y exakt aus dem Frame) – so kann kein
+    // Zeilen-Offset zwischen Render und Hitbox entstehen.
+    {
+      const fakeTerm = (columns: number, rows: number) =>
+        ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+      const stats = new SessionStats({ provider: "ollama", model: "qwen3.5:9b" });
+      const renderRows = (section: "theme" | "model"): string[] => {
+        const screen = new Screen(fakeTerm(120, 40), stats, { title: "Settings" });
+        screen.setOverlay(
+          (width) => renderSettingsBox({ state: createSettingsState(section), values, width }),
+          null,
+          { background: null },
+        );
+        return screen.compose().map((line) => stripAnsi(line));
+      };
+      const click = (rows: string[], needle: string): { x: number; y: number } => {
+        const y = rows.findIndex((row) => row.includes(needle));
+        return { x: y >= 0 ? rows[y].indexOf(needle) : -1, y };
+      };
+
+      const themeRows = renderRows("theme");
+      const themeClick = click(themeRows, "Blau");
+      const themeResult = settingsMouseClick(
+        themeClick.x,
+        themeClick.y,
+        120,
+        40,
+        createSettingsState("theme"),
+        values,
+      );
+      check(
+        themeResult?.kind === "row" &&
+          themeResult.actions[0]?.type === "apply" &&
+          (themeResult.actions[0] as { patch: SettingsPatch }).patch.theme === "cobalt",
+        "Mausklick auf die gerenderte Theme-Zeile schaltet das Theme",
+      );
+
+      const footerClick = click(themeRows, "Speichern & Schließen");
+      check(
+        settingsMouseClick(footerClick.x, footerClick.y, 120, 40, createSettingsState("theme"), values)?.kind ===
+          "footer",
+        "Mausklick auf Speichern & Schließen trifft den Footer",
+      );
+
+      const modelRows = renderRows("model");
+      const modelClick = click(modelRows, "Lokal installiert");
+      const modelResult = settingsMouseClick(
+        modelClick.x,
+        modelClick.y,
+        120,
+        40,
+        createSettingsState("model"),
+        values,
+      );
+      check(
+        modelResult?.kind === "row" &&
+          modelResult.actions[0]?.type === "select-model" &&
+          (modelResult.actions[0] as { model: string }).model === "qwen3.5:9b",
+        "Mausklick auf die gerenderte Modell-Zeile wählt das Modell",
+      );
+
+      check(
+        settingsMouseClick(0, 0, 120, 40, createSettingsState("theme"), values)?.kind === "outside",
+        "Klick außerhalb der Karte wird als outside erkannt",
+      );
+    }
 
     // Maus-Hit-Test nutzt dasselbe Layout wie das Rendering.
     const hitState = createSettingsState("theme");

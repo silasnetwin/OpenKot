@@ -396,6 +396,37 @@ export type SettingsHit =
   | { kind: "row"; index: number }
   | { kind: "footer" };
 
+/**
+ * Ergebnis eines Mausklicks auf das gerenderte Modal. Die Koordinaten werden
+ * über dieselben Layout-Funktionen aufgelöst, die auch das Rendering nutzt –
+ * dadurch können Hitbox und sichtbare Zeile nie auseinanderlaufen.
+ */
+export type SettingsClickResult =
+  | { kind: "section"; index: number }
+  | { kind: "row"; index: number; actions: SettingsAction[] }
+  | { kind: "footer" }
+  | { kind: "outside" }
+  | null;
+
+/** Ein Linksklick (x/y 0-basiert) auf das Settings-Modal. */
+export function settingsMouseClick(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  state: SettingsState,
+  values: SettingsValues,
+): SettingsClickResult {
+  const hit = settingsHitTest(x, y, width, height, state, values);
+  if (!hit) {
+    return settingsContainsPoint(x, y, width, height, state, values) ? null : { kind: "outside" };
+  }
+  if (hit.kind === "section") return { kind: "section", index: hit.index };
+  if (hit.kind === "footer") return { kind: "footer" };
+  const rows = settingsRows(SETTINGS_SECTIONS[state.section].id, values);
+  return { kind: "row", index: hit.index, actions: activateRow(rows[hit.index], values) };
+}
+
 /** Position und Größe der Settings-Karte im Terminal (0-basiert). */
 export function settingsCardBounds(
   width: number,

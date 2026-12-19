@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Maus-Tracking bleibt standardmäßig an, [Auswahl]-Sperrbutton entfernt (v0.33.0)
+- Mausklicks in den Optionszeilen des Settings-Modals (Routing-Fix + Integrationstest) (v0.34.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -124,6 +124,9 @@
 - Footer zeigt ohne Select-Mode „Shift+Maus markiert“; im Modus „[Auswahl: AN · Alt+M zum Beenden]“ (fett/amber) – der klickbare [Auswahl: AUS]-Button und die zugehörige Hitbox-Mechanik wurden entfernt
 - Settings-Zeile „Text markieren“ erklärt Shift+Maus/Rechtsklick statt eines Maus-Modus-Toggles; config.mouseMode ist entfernt
 - Alt+M bleibt als temporärer Umschalter erhalten (Mouse 1000h/1006h aus/an)
+- Ursache der toten Options-Klicks: der Haupt-Loop schickte ALLE Keys an handleSettingsViewKey (inkl. "mouse"), bevor handleMouse lief – Maus-Events gehen jetzt am Modal-Handler vorbei zum Klick-Handler
+- settingsMouseClick (settingsView.ts) bündelt Hit-Test + Aktionen (section/row/footer/outside); chat.handleMouse nutzt nur noch diese Auswertung, dadurch bleibt sie am Rendering-Layout gekoppelt
+- Integrationstest rendert das Modal im echten Screen und klickt auf die gerenderten Zeilen (Theme, Modell, Footer, außerhalb); Mausrad scrollt nicht mehr hinter dem offenen Modal
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

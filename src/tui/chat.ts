@@ -42,12 +42,10 @@ import {
 } from "../agent/config.js";
 import { applyTheme, isThemeName, activeThemeName, type ThemeName } from "../ui/themes.js";
 import {
-  activateSettingsRow,
   createSettingsState,
   handleSettingsKey,
   renderSettingsBox,
-  settingsContainsPoint,
-  settingsHitTest,
+  settingsMouseClick,
   type SettingsAction,
   type SettingsModelOption,
   type SettingsSectionId,
@@ -6409,42 +6407,51 @@ Bei Konflikten gilt diese Datei.
     // Rad scrollt den Chat und pausiert das Auto-Scrollen nach oben automatisch
     // (scrollOffset > 0); PageDown bzw. eine neue Nachricht aktiviert es wieder.
     if (mouse.button === 64) {
+      if (settingsView) return;
       if (diffView) { scrollDiffView(diffView, 3, term.size().rows); screen.renderNow(); return; }
       if (!screen.isEmptyState) screen.scrollBy(1);
       return;
     }
     if (mouse.button === 65) {
+      if (settingsView) return;
       if (diffView) { scrollDiffView(diffView, -3, term.size().rows); screen.renderNow(); return; }
       if (!screen.isEmptyState) screen.scrollBy(-1);
       return;
     }
 
     // Offenes Einstellungs-Modal: Klick auf Reiter, Option, Footer oder daneben.
+    // Die Auswertung nutzt exakt das Layout des Renderings (settingsMouseClick).
     if (settingsView) {
       if (mouse.button !== 0) return;
       const size = term.size();
-      const x = mouse.x - 1;
-      const y = mouse.y - 1;
-      const hit = settingsHitTest(x, y, size.columns, size.rows, settingsView, settingsValues());
-      if (!hit) {
+      const result = settingsMouseClick(
+        mouse.x - 1,
+        mouse.y - 1,
+        size.columns,
+        size.rows,
+        settingsView,
+        settingsValues(),
+      );
+      if (!result) return;
+      if (result.kind === "outside") {
         // Klick außerhalb der Karte schließt das Modal sauber.
-        if (!settingsContainsPoint(x, y, size.columns, size.rows, settingsView, settingsValues())) {
-          closeSettings();
-        }
+        closeSettings();
         return;
       }
-      if (hit.kind === "section") {
-        settingsView.section = hit.index;
+      if (result.kind === "section") {
+        settingsView.section = result.index;
         settingsView.row = 0;
         refreshSettingsOverlay();
         screen.renderNow();
-      } else if (hit.kind === "footer") {
+        return;
+      }
+      if (result.kind === "footer") {
         // Alles ist bereits gespeichert – der Button schließt nur.
         closeSettings();
-      } else {
-        settingsView.row = hit.index;
-        void runSettingsActions(activateSettingsRow(settingsView, settingsValues()));
+        return;
       }
+      settingsView.row = result.index;
+      void runSettingsActions(result.actions);
       return;
     }
 
@@ -6600,7 +6607,8 @@ Bei Konflikten gilt diese Datei.
         await handleHubKey(key);
         continue;
       }
-      if (settingsView) {
+      // Maus-Events müssen zum Klick-Handler durch – nur Tasten gehen ans Modal.
+      if (settingsView && key.name !== "mouse") {
         handleSettingsViewKey(key);
         continue;
       }
