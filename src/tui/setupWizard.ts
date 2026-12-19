@@ -104,7 +104,7 @@ export function formatSpeed(bytesPerSecond: number | undefined): string {
   return `${formatGB(bytesPerSecond)}/s`;
 }
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 function headerLine(left: string, right: string, inner: number): string {
   const rightText = chalk.gray(right);

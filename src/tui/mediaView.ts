@@ -45,7 +45,7 @@ export type MediaKeyAction =
   | { type: "remove"; id: number }
   | { type: "cycle"; setting: MediaSettingKey; delta: number };
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 export function createMediaViewState(): MediaViewState {
   return { section: "list", index: 0, settingIndex: 0, status: null };
@@ -158,7 +158,7 @@ export function renderMediaBox(input: MediaBoxInput): string[] {
         .filter(Boolean)
         .join(" · ");
       const line = ` ${marker} ${chalk.gray(`${mediaTag(entry.kind)}`)} ${brand.white(truncateAnsi(entry.name, Math.max(10, inner - 30)))} ${chalk.gray(meta)}`;
-      rows.push(active ? chalk.bgHex("#221F1A")(padAnsi(truncateAnsi(line, inner), inner)) : padAnsi(truncateAnsi(line, inner), inner));
+      rows.push(active ? brand.selection(padAnsi(truncateAnsi(line, inner), inner)) : padAnsi(truncateAnsi(line, inner), inner));
     }
   }
 
@@ -170,7 +170,7 @@ export function renderMediaBox(input: MediaBoxInput): string[] {
       const value = setting.key === "outputDir" ? settings.outputDir : (settings[setting.key] ?? "auto");
       const marker = active ? brand.amber("▸") : " ";
       const line = ` ${marker} ${brand.label(setting.label.padEnd(14))} ${brand.white(truncateAnsi(value, Math.max(10, inner - 24)))}`;
-      rows.push(active ? chalk.bgHex("#221F1A")(padAnsi(line, inner)) : padAnsi(line, inner));
+      rows.push(active ? brand.selection(padAnsi(line, inner)) : padAnsi(line, inner));
     }
   } else if (selectedEntry) {
     rows.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));

@@ -19,10 +19,24 @@ export const brand = {
   white: chalk.hex("#F2EADF"),
   /** Korallrot für Warnungen / vollen Kontext. */
   coral: chalk.hex("#E85D4A"),
+  /** Feine Trennlinien in Modals und Panels. */
+  hairline: chalk.hex("#5C5346"),
+  /** Hintergrund der markierten Zeile in Listen. */
+  selection: chalk.bgHex("#1C1C22"),
 };
 
-/** Amber-Gold-Verlauf für Überschriften und Box-Titel. */
-export const goldGradient = gradient(["#F4A261", "#FFD166"]);
+/**
+ * Brand-Verlauf für Überschriften und Box-Titel. Der aktive Verlauf kommt
+ * aus dem Theme (src/ui/themes.ts) und wird zur Laufzeit ausgetauscht.
+ */
+let activeGradient = gradient(["#F4A261", "#FFD166"]);
+
+export const goldGradient = (text: string): string => activeGradient(text);
+
+/** Setzt den Brand-Verlauf neu (wird von applyTheme aufgerufen). */
+export function setBrandGradient(stops: readonly string[]): void {
+  if (stops.length >= 2) activeGradient = gradient([...stops]);
+}
 
 /** Kurze, lockere openKot-Ansage. */
 export function kot(text: string): string {

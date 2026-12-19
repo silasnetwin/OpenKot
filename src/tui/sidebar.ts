@@ -21,7 +21,7 @@ export const SIDEBAR_WIDTH = 38;
 /** Ab dieser Terminalbreite erscheint die Sidebar (Spec). */
 export const SIDEBAR_MIN_COLUMNS = 100;
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 function statusColor(status: AgentStatus): (text: string) => string {
   if (status === "Bereit") return chalk.green;
@@ -313,13 +313,18 @@ export interface FooterInfo {
   stats: SessionStats;
 }
 
-/** Einzeilige Footer-Bar unter der Eingabe: Pfad:Branch links, Tokens + Ctrl+P rechts. */
+/** Einzeilige Footer-Bar unter der Eingabe: Pfad:Branch links, Tokens + Keybinds rechts. */
 export function renderFooterBar(info: FooterInfo, width: number): string {
   const path = shortenHome(info.folder);
   const left = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
-  const right = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
+  const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
-  )}  ${chalk.gray("·")}  ${brand.amber("Ctrl+P")} ${chalk.gray("Befehle")}`;
+  )}`;
+  const keys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")}`;
+  // Bei schmalen Terminals zuerst die Keybinds kürzen, Tokens bleiben.
+  const right = visibleWidth(keys) + visibleWidth(tokens) + 4 <= width - visibleWidth(left) - 2
+    ? `${tokens}  ${chalk.gray("·")}  ${keys}`
+    : `${tokens}  ${chalk.gray("·")}  ${brand.amber("Ctrl+P")}`;
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
   return ` ${left}${" ".repeat(gap)}${right} `;
 }

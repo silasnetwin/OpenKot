@@ -11,7 +11,9 @@ export interface PaletteAction {
 
 /** Alles, was die Palette in der TUI anbieten kann. */
 export const PALETTE_ACTIONS: PaletteAction[] = [
-  { value: "new", label: "Neuer Chat", hint: "/new" },
+  { value: "new", label: "Neuer Chat / Projekt öffnen", hint: "/new" },
+  { value: "settings", label: "Einstellungen", hint: "Ctrl+P" },
+  { value: "theme", label: "Theme wechseln", hint: "/theme" },
   { value: "models", label: "Model-Hub", hint: "/models" },
   { value: "sessions", label: "Session laden", hint: "/sessions" },
   { value: "connect", label: "Provider verbinden", hint: "/connect" },
@@ -52,7 +54,7 @@ export interface PaletteOptions {
   actions?: readonly PaletteAction[];
 }
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 /**
  * Flache Befehlsliste für das In-App-Overlay: keine Kästchen-Optik, keine

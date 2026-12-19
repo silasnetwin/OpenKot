@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Professionalisierung (v0.19.0): Repo-Rename openKumpel → OpenKot, Sub-Agent-Fix, Step-Fortschritt, Kontext-Diät, Auto-Approve, Tonfall-Modi, flache Palette
+- Multi-Projekt-Tabs, Settings-Modal (Ctrl+P) und vier umschaltbare Farb-Themes (v0.20.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -61,8 +61,18 @@
 - Tonfall-Modi: tone "pro" (Default, sachlich) oder "wurst" (locker mit Humor), live per /tone; DEFAULT_SOUL professionalisiert
 - Command-Palette flach statt Kästchen mit Verlauf: Filterkopf, ruhige Zeilen, Amber-Marker statt Hintergrund-Highlight
 - GitHub-Repo umbenannt: silasnetwin/openKumpel → silasnetwin/OpenKot (Remote, install.ps1/install.sh, README, Updater-URLs nachgezogen)
+- Theme-System src/ui/themes.ts mit vier Presets (amber, cobalt, monochrome, emerald); applyTheme schreibt live in brand + Brand-Gradient
+- Settings-Modal (Ctrl+P, /settings, /theme): Sektionen Theme, Tonfall, Kontext, Rechte, Memory; Werte werden sofort angewendet und gespeichert
+- Tonfall jetzt dreistufig: pro (Default), balanced, wurst (Hardcore-Wurst-Koter) – per /tone oder Settings
+- Neue Config-Felder: theme, autoCompress, compressThreshold, memoryScope; remember-Tool nutzt den Memory-Scope als Default
+- Neuer-Tab-Prompt: Pfad-Vorschau, Validierung, Vorschlagsliste offener Projekte und rekursives Anlegen fehlender Ordner
+- Sessions speichern ihren cwd; Laden einer Session aus anderem Projekt öffnet einen neuen Tab im richtigen Ordner
+- Ctrl+P = Einstellungen, Ctrl+K = Command-Palette; Footer, Empty-Hints und README entsprechend aktualisiert
+- Hairlines und Auswahl-Hintergründe laufen über brand.hairline/brand.selection (theme-dynamisch statt hartcodiert)
 
 ## Wichtige Architektur- & Design-Entscheidungen
+- Themes mutieren das bestehende brand-Objekt (statt jeden Aufrufer umzubauen) und setzen den Gradient über setBrandGradient neu; Banner cached pro Theme
+- Das Settings-Modal ist ein eigenes Overlay mit reiner Render-/Key-Handler-Logik (settingsView.ts) und einem apply-Callback in chat.ts – testbar ohne TUI
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
 - Append ist Standard – bestehende Einträge und fremde Sektionen werden nie blind überschrieben
 - Transporte kommen von @ai-sdk/mcp (StdioMCPTransport über cross-spawn für Windows-cmd.exe/PATH); @modelcontextprotocol/sdk bleibt als kompatible Dependency verfügbar

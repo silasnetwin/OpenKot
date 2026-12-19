@@ -509,8 +509,9 @@ function check(condition: boolean, label: string): void {
   const frame = screen.compose();
   const rows = frame.map((line) => stripAnsi(line));
   check(rows.every((row) => visibleWidth(row) === 120), "Empty-State-Zeilen sind exakt terminalbreit");
-  const hintRow = rows.findIndex((row) => row.includes("Ctrl+P Befehle"));
+  const hintRow = rows.findIndex((row) => row.includes("Ctrl+P Einstellungen"));
   check(hintRow > 0, "Schnellstart-Hints erscheinen unter der Eingabe");
+  check(rows[hintRow].includes("Ctrl+K Befehle"), "Ctrl+K öffnet die Befehle");
   check(rows[hintRow].includes("/models Modelle") && rows[hintRow].includes("/connect Provider") && rows[hintRow].includes("@ Datei anhängen"), "Alle Schnellstart-Hints sind da");
   const logoRow = rows.findIndex((row) => row.trim().length > 0);
   const inputRow = rows.findIndex((row) => row.includes("Frage, Aufgabe oder /command"));
@@ -528,8 +529,10 @@ function check(condition: boolean, label: string): void {
   check(rows.length === 32 && logoRow >= 6, "Logo-Card-Hint-Block ist vertikal zentriert");
   check(!rows.join("\n").includes("KONTEXT") && !rows.join("\n").includes("Befehle\n"), "Startscreen zeigt keine Sidebar");
 
-  const hit = screen.emptyActionAt(rows[hintRow].indexOf("Ctrl+P Befehle") + 1, hintRow);
-  check(hit === "palette", "Klick auf Ctrl+P-Hint liefert die Palette-Aktion");
+  const hit = screen.emptyActionAt(rows[hintRow].indexOf("Ctrl+P Einstellungen") + 1, hintRow);
+  check(hit === "settings", "Klick auf Ctrl+P-Hint liefert die Einstellungen");
+  const paletteHit = screen.emptyActionAt(rows[hintRow].indexOf("Ctrl+K Befehle") + 1, hintRow);
+  check(paletteHit === "palette", "Klick auf Ctrl+K-Hint liefert die Palette-Aktion");
   const modelsHit = screen.emptyActionAt(rows[hintRow].indexOf("/models Modelle") + 2, hintRow);
   check(modelsHit === "models", "Klick auf /models-Hint liefert die Modell-Aktion");
   check(screen.emptyActionAt(1, 1) === null, "Klick außerhalb der Hints trifft nichts");
@@ -796,6 +799,10 @@ function check(condition: boolean, label: string): void {
   check(
     baseSystemPrompt(process.cwd(), { tone: "wurst" }).includes("Was kloppen wir heute?"),
     "Wurst-Modus bringt den lockeren Ton zurück",
+  );
+  check(
+    baseSystemPrompt(process.cwd(), { tone: "balanced" }).includes("Womit machen wir weiter?"),
+    "Ausgewogener Ton ist freundlich",
   );
   check(prompt.includes("niemals") && prompt.includes("Wie kann ich Ihnen helfen?"), "System-Prompt verbietet das Siezen konkret");
 }

@@ -35,7 +35,9 @@
 - **Sub-Agents** – der Haupt-Agent delegiert über `spawnSubAgent` an isolierte Worker (`research`, `coder`, `reviewer`, `blender`, `mcp`, `general`): eigener Verlauf, eigenes Step-Limit, nur das kompakte Endergebnis plus geänderte Dateien kommen zurück. Mehrere Aufrufe im selben Step laufen parallel, Schreibzugriffe gehen durch dieselbe Bestätigungs-Queue wie im Haupt-Chat, und ein Abbruch des Tabs reißt alle Worker mit. Live-Status im Chat (`┃ ▸ Sub-Agent [research] …`) und in der Sidebar (`SUB-AGENTS (2 aktiv)` mit Spinner); `/subagent <rolle> <aufgabe>` startet auch manuell.
 - **Prompt-Queue** – während der Agent streamt, bleibt die Eingabe offen: `Enter` reiht die Nachricht in die Tab-eigene Warteschlange, `Alt+Enter` (oder `/steer <text>`) injiziert sie per nativem Steering am nächsten Step-Ende als Zwischenanweisung. Die Queue-Leiste über der Eingabe zeigt alle Einträge (`Alt+↑/↓` sortieren, `Alt+X` löschen, `Alt+E` zurück in den Editor), `/queue` öffnet die Verwaltung (`clear`, `pause`, `resume`), und nach dem Turn läuft Element 1 automatisch weiter. `Esc` bricht den Lauf ab, die Queue bleibt erhalten.
 - **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
-- **Command-Palette** – `Ctrl+P` oder `/commands` öffnet alle Aktionen (neuer Chat, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay über dem Chat.
+- **Command-Palette & Einstellungen** – `Ctrl+K` oder `/commands` öffnet die Palette mit allen Aktionen (neuer Chat, Einstellungen, Theme, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay. `Ctrl+P`, `/settings` oder `/theme` öffnen das Einstellungs-Modal mit Sektionen für Theme, Tonfall, Kontext/Kompression, Berechtigungen und Memory-Scope – alles sofort wirksam und in `~/.config/openkot/config.json` gespeichert.
+- **Vier Farb-Themes live** – `amber` (Espresso-Amber-Gold, Standard), `cobalt` (Clean Blue/Slate auf `#0B0E14`), `monochrome` (Minimal Black & White) und `emerald` (Matrix/Terminal Sage auf `#0B0F0D`). Banner, Borders, Badges, Fortschrittsbalken und Highlights folgen dem aktiven Theme ohne Neustart.
+- **Multi-Projekt-Tabs** – jeder Tab hat seinen eigenen Arbeitsordner, eigene Session-History und eigenen Projekt-Kontext. Über `+`/`Ctrl+T`/`/new` lässt sich ein Zielverzeichnis wählen oder per `mkdir -p` direkt neu anlegen (Pfad-Vorschau, Validierung, Vorschlagsliste der offenen Projekte); Sessions merken sich ihren Ordner und öffnen beim Laden wieder im richtigen Projekt.
 - **Multimodal (Input & Output)** – Bilder (`png/jpg/webp/gif`), Audio (`mp3/wav/m4a/ogg/flac`) und Videos (`mp4/mov/webm/mkv/avi`) landen per Drag & Drop, Paste, `@datei`, `/attach` oder Clipboard (`Win+Shift+S` → `Alt+V`) als entfernbare Pills an der Nachricht. Native Modelle (Gemini, GPT-4o, Claude, Ollama-Vision) bekommen echte `image`/`file`-Parts; text-only Modelle nutzen automatisch den Media-Provider oder ffmpeg-Keyframes + Audiospur. Umgekehrt erzeugen `generateImage`, `generateAudio` und `generateVideo` (bzw. `/image`, `/audio`, `/video`) echte Dateien mit ANSI-Vorschau, Wellenform, Thumbnail und `[Öffnen]/[Abspielen]`-Pills. `/media` verwaltet die Bibliothek und die Backend-Einstellungen.
 - **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.config/openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. Bei vielen verbundenen Tools lädt der Haupt-Chat nur die Server mit, die zur Nachricht passen – `callMcpTool` bleibt immer erreichbar. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
@@ -43,7 +45,7 @@
 - **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
 - **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
 - **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
-- **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`, auch `Ctrl+P`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
+- **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
 - **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – Datei-Änderungen laufen mit Diff-Vorschau direkt durch (`autoApprove`, per Config abschaltbar), Shell-Befehle fragen weiter nach.
@@ -114,10 +116,12 @@ ok check        # oder direkt: Änderungen prüfen
 | `/new` | Neuen leeren Chat starten |
 | `/sessions` | Gespeicherte Chats laden (interaktive Liste) |
 | `/rename <titel>` | Session umbenennen |
-| `/commands` | Command-Palette öffnen (auch `Ctrl+P`) |
+| `/commands` | Command-Palette öffnen (auch `Ctrl+K`) |
+| `/settings` | Einstellungen öffnen: Theme, Tonfall, Kontext, Rechte, Memory (auch `Ctrl+P`) |
+| `/theme` | Theme wechseln (`amber`, `cobalt`, `monochrome`, `emerald`) – ohne Argument öffnet das Modal |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
 | `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
-| `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` oder `Ctrl+P` |
+| `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
 | `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
 | `/mcp [list\|reload\|add\|reconnect]` | MCP-Hub: Server verbinden/an/aus, Presets, Tools inspizieren – `add <name> <command> [args…]` oder `reconnect <name>` |
@@ -148,13 +152,13 @@ ok check        # oder direkt: Änderungen prüfen
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
 
-Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Context-Dropdown (Dateien/Ordner + `@diff`, `@staged`, `@log`, `@tree`, `@memory`; `↑↓` wählt, `Tab`/`Enter` hängt an), angehängte Pills lassen sich per Klick auf `[× …]` oder `Backspace` bei leerer Eingabe entfernen. `Ctrl+P` öffnet die Palette, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9` und `Ctrl+Tab` wechseln, `Ctrl+←/→` springt wortweise, `Ctrl+A` wählt alles aus, `Ctrl+U` leert die Zeile, `Ctrl+C` bricht einen laufenden Turn ab, `PageUp/PageDown` scrollt im Verlauf.
+Tastatur: `Enter` sendet, `Ctrl+J` macht eine neue Zeile, `@` öffnet das Context-Dropdown (Dateien/Ordner + `@diff`, `@staged`, `@log`, `@tree`, `@memory`; `↑↓` wählt, `Tab`/`Enter` hängt an), angehängte Pills lassen sich per Klick auf `[× …]` oder `Backspace` bei leerer Eingabe entfernen. `Ctrl+K` öffnet die Palette, `Ctrl+P` die Einstellungen, `Ctrl+T`/`Ctrl+W` öffnet/schließt Tabs, `Alt+1…9` und `Ctrl+Tab` wechseln, `Ctrl+←/→` springt wortweise, `Ctrl+A` wählt alles aus, `Ctrl+U` leert die Zeile, `Ctrl+C` bricht einen laufenden Turn ab, `PageUp/PageDown` scrollt im Verlauf.
 
 ## TUI-Workspace
 
-Links: **Top-Bar** (Session-Titel + Git-Branch, rechts der Live-Status), der scrollbare **Chat-Verlauf** und darunter die **Eingabe-Card** (mehrzeilig, goldene Akzentlinie `┃`). Ganz unten die **Footer-Bar**: `~/pfad:branch` links, Token-Auslastung und `Ctrl+P` rechts.
+Links: **Top-Bar** (Session-Titel + Git-Branch, rechts der Live-Status), der scrollbare **Chat-Verlauf** und darunter die **Eingabe-Card** (mehrzeilig, goldene Akzentlinie `┃`). Ganz unten die **Footer-Bar**: `~/pfad:branch` links, Token-Auslastung sowie `Ctrl+P Einstellungen` und `Ctrl+K Befehle` rechts.
 
-Der **Startscreen** (leerer Tab) zentriert Logo, Eingabe-Card (`#18181C`, max. 76 Spalten, 1 Zeile Padding oben/unten, Gold-Kante `┃`) und eine dezente Hinweiszeile (`Ctrl+P Befehle · /models Modelle · /connect Provider · /setup Auto-Setup · @ Datei anhängen`). Im **aktiven Chat** stehen Top-Bar und eine Zeile Luft oben, User-Nachrichten erscheinen als dunkle Karten (`#18181C`) mit Gold-Kante über die volle Panelbreite, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
+Der **Startscreen** (leerer Tab) zentriert Logo, Eingabe-Card (`#18181C`, max. 76 Spalten, 1 Zeile Padding oben/unten, Gold-Kante `┃`) und eine dezente Hinweiszeile (`Ctrl+P Einstellungen · Ctrl+K Befehle · /models Modelle · /connect Provider · @ Datei anhängen`). Im **aktiven Chat** stehen Top-Bar und eine Zeile Luft oben, User-Nachrichten erscheinen als dunkle Karten (`#18181C`) mit Gold-Kante über die volle Panelbreite, Tool-Aufrufe als kompakte Status-Zeilen (`▸ readFile · src/agent/engine.ts · 14 ms`), Agenten-Antworten mit Markdown und Syntax-Highlighting. Bewusst ohne Emojis – nur minimale Geometrie (`▸ • ◆ ─ │`).
 
 Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter einer feinen Trennlinie `│`:
 
@@ -209,11 +213,15 @@ Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~
     "ollama": { "baseURL": "http://localhost:11434" }
   },
   "autoApprove": true,
-  "tone": "pro"
+  "tone": "pro",
+  "theme": "amber",
+  "autoCompress": true,
+  "compressThreshold": 0.8,
+  "memoryScope": "global"
 }
 ```
 
-`autoApprove` (default `true`) lässt Datei-Tools ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `tone` steuert den Umgangston: `pro` (default, sachlich) oder `wurst` (locker mit Humor); live umschaltbar mit `/tone`.
+`autoApprove` (default `true`) lässt Datei-Tools ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `tone` steuert den Umgangston: `pro` (default, sachlich), `balanced` (freundlich) oder `wurst` (Hardcore-Wurst-Koter); live umschaltbar mit `/tone`. `theme` wählt das Farbschema, `autoCompress`/`compressThreshold` steuern die automatische Verlaufs-Komprimierung, `memoryScope` den Standard-Scope für gemerkte Fakten – alles auch im Settings-Modal (`Ctrl+P`).
 
 Ollama läuft über den nativen `/api/chat`-Provider (Kontextfenster, Thinking und `keep_alive` pro Request steuerbar) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 

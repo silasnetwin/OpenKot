@@ -7,6 +7,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { openKotVersionNumber } from "../lib/banner.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
+import type { ThemeName } from "../ui/themes.js";
 import { createOllamaChatModel } from "./ollamaProvider.js";
 import { isRetryableGroqError, withModelFallback, withOpenCodeFallback } from "./opencodeRouter.js";
 
@@ -57,21 +58,53 @@ export interface CkConfig {
   ollamaNumCtx?: number;
   /** Datei-Tools ohne Rückfrage ausführen (Default true; false = wieder nachfragen). */
   autoApprove?: boolean;
-  /** Umgangston: "pro" (Default, sachlich-professionell) oder "wurst" (locker, mit Humor). */
+  /** Umgangston: "pro" (Default), "balanced" oder "wurst" (Hardcore-Wurst-Koter). */
   tone?: ToneMode;
+  /** Farb-Theme der TUI (Default "amber"). */
+  theme?: ThemeName;
+  /** Verlauf automatisch komprimieren, wenn das Kontextfenster voll läuft (Default true). */
+  autoCompress?: boolean;
+  /** Schwelle (0–1) ab der komprimiert wird (Default 0.8). */
+  compressThreshold?: number;
+  /** Standard-Scope für „merk dir …“: global (Default) oder project. */
+  memoryScope?: MemoryScope;
 }
 
-export const TONE_MODES = ["pro", "wurst"] as const;
+export const TONE_MODES = ["pro", "balanced", "wurst"] as const;
 export type ToneMode = (typeof TONE_MODES)[number];
+
+export type MemoryScope = "global" | "project";
 
 /** Tonfall aus der Config – Default ist bewusst der seriöse Modus. */
 export function toneMode(config: CkConfig): ToneMode {
-  return config.tone === "wurst" ? "wurst" : "pro";
+  const tone = config.tone;
+  return tone === "wurst" || tone === "balanced" ? tone : "pro";
 }
 
 /** Datei-Tools ohne Rückfrage? Default an – der User will, dass der Agent einfach macht. */
 export function autoApproveEnabled(config: CkConfig): boolean {
   return config.autoApprove !== false;
+}
+
+/** Auto-Komprimierung des Verlaufs? Default an. */
+export function autoCompressEnabled(config: CkConfig): boolean {
+  return config.autoCompress !== false;
+}
+
+/** Kompressions-Schwelle als Anteil des Kontextfensters (geklemmt auf 0.5–0.95). */
+export function compressThreshold(config: CkConfig): number {
+  const value = config.compressThreshold;
+  return typeof value === "number" && value >= 0.5 && value <= 0.95 ? value : 0.8;
+}
+
+/** Standard-Scope beim Merken von Fakten. */
+export function memoryScope(config: CkConfig): MemoryScope {
+  return config.memoryScope === "project" ? "project" : "global";
+}
+
+/** Theme-Name aus der Config (Validierung passiert in applyTheme). */
+export function themeName(config: CkConfig): string | undefined {
+  return config.theme;
 }
 
 /** Thinking aktiv? Default ist bewusst AUS (schnelle Tool-Calls). */
@@ -234,7 +267,15 @@ function readStoredConfig(): CkConfig | null {
       think: parsed.think === true,
       ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
       autoApprove: typeof parsed.autoApprove === "boolean" ? parsed.autoApprove : undefined,
-      tone: parsed.tone === "wurst" ? "wurst" : parsed.tone === "pro" ? "pro" : undefined,
+      tone:
+        parsed.tone === "wurst" || parsed.tone === "balanced" || parsed.tone === "pro"
+          ? parsed.tone
+          : undefined,
+      theme: typeof parsed.theme === "string" ? (parsed.theme as ThemeName) : undefined,
+      autoCompress: typeof parsed.autoCompress === "boolean" ? parsed.autoCompress : undefined,
+      compressThreshold:
+        typeof parsed.compressThreshold === "number" ? parsed.compressThreshold : undefined,
+      memoryScope: parsed.memoryScope === "project" ? "project" : parsed.memoryScope === "global" ? "global" : undefined,
     };
   } catch {
     return null;
@@ -306,6 +347,10 @@ export function loadConfig(): CkConfig {
     ollamaNumCtx: stored?.ollamaNumCtx,
     autoApprove: stored?.autoApprove,
     tone: stored?.tone,
+    theme: stored?.theme,
+    autoCompress: stored?.autoCompress,
+    compressThreshold: stored?.compressThreshold,
+    memoryScope: stored?.memoryScope,
   };
 }
 

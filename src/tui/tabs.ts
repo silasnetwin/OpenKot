@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
+import { activeTheme } from "../ui/themes.js";
 import { truncateAnsi, visibleWidth } from "./ansi.js";
 
 /**
@@ -13,8 +14,6 @@ import { truncateAnsi, visibleWidth } from "./ansi.js";
 export const TAB_BAR_HEIGHT = 3;
 
 const MAX_TAB_LABEL = 18;
-const BAR_BG = "#111114";
-const ACTIVE_BG = "#1C1C22";
 
 export type TabHit =
   | { kind: "tab"; index: number }
@@ -46,8 +45,9 @@ function fill(text: string, width: number, background: (value: string) => string
 }
 
 export function renderTabBar(labels: readonly string[], active: number, width: number): TabBarRender {
-  const background = chalk.bgHex(BAR_BG);
-  const activeBackground = chalk.bgHex(ACTIVE_BG);
+  const colors = activeTheme().colors;
+  const background = chalk.bgHex(colors.surface);
+  const activeBackground = chalk.bgHex(colors.surfaceActive);
 
   const segments: Segment[] = labels.map((label, index) => {
     const name = shortLabel(`${index + 1}: ${label}`);

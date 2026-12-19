@@ -21,7 +21,7 @@ export function createShipView(): ShipViewState {
 }
 
 function section(label: string, inner: number): string {
-  return padAnsi(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`), inner) + brand.label(` ${label}`);
+  return padAnsi(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`), inner) + brand.label(` ${label}`);
 }
 
 /** Mehrzeiliger Text eingerückt und farbig, auf ein Zeilenbudget gekappt. */
@@ -68,10 +68,10 @@ export function renderShipBox(state: ShipViewState, width: number, height = 30):
   }
 
   if (state.status) {
-    rows.push(padAnsi(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`), inner));
+    rows.push(padAnsi(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`), inner));
     rows.push(padAnsi(` ${brand.sand(state.status)}`, inner));
   }
-  rows.push(padAnsi(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`), inner));
+  rows.push(padAnsi(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`), inner));
   rows.push(
     padAnsi(
       state.phase === "preview"

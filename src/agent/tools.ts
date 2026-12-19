@@ -22,6 +22,8 @@ export interface ToolRuntime {
    * klassischen CLI-Kommandos lassen es aus und fragen weiter nach.
    */
   autoApprove?: boolean;
+  /** Standard-Scope für „merk dir …“ (global/project) – aus den Einstellungen. */
+  defaultMemoryScope?: "global" | "project";
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
   confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
   /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
@@ -307,10 +309,11 @@ function makeRememberTool(runtime: ToolRuntime) {
     description: "Merkt einen Fakt dauerhaft in MEMORY.md (global/projekt) oder vergisst ihn wieder.",
     inputSchema: z.object({
       fact: z.string().min(1).describe("Kurzer, eigenständiger Fakt"),
-      scope: z.enum(["global", "project"]).default("global").describe("global = persönlich, project = Repo"),
+      scope: z.enum(["global", "project"]).optional().describe("global = persönlich, project = Repo (Default aus den Einstellungen)"),
       action: z.enum(["add", "remove"]).default("add").describe("add merkt, remove vergisst"),
     }),
-    execute: async ({ fact, scope, action }) => {
+    execute: async ({ fact, scope: requestedScope, action }) => {
+      const scope = requestedScope ?? runtime.defaultMemoryScope ?? "global";
       if (action === "remove") {
         const result = removeMemory(fact, scope, runtime.cwd, runtime.home);
         runtime.notify(

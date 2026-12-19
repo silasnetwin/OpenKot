@@ -46,7 +46,7 @@ export function renderHarnessBox(
   const entries = harnessEntries(harnesses);
   const rows: string[] = [
     padAnsi(` ${brand.amber("◆")} ${brand.white("Bring dein eigenes Abo mit")} ${chalk.gray("– erkannte CLI-Agenten")}`, inner),
-    chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`),
+    brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
   ];
 
   entries.forEach((entry, index) => {
@@ -57,14 +57,14 @@ export function renderHarnessBox(
     const name = selected ? bold(brand.white(entry.name)) : entry.installed ? brand.white(entry.name) : chalk.gray(entry.name);
     const detail = entry.installed ? chalk.gray(entry.description) : chalk.gray("nicht installiert");
     const line = ` ${marker} ${dot} ${name}  ${detail}`;
-    rows.push(selected ? chalk.bgHex("#221F1A")(padAnsi(line, inner)) : padAnsi(line, inner));
+    rows.push(selected ? brand.selection(padAnsi(line, inner)) : padAnsi(line, inner));
   });
 
   if (state.status) {
-    rows.push(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`));
+    rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
     rows.push(padAnsi(` ${brand.sand(state.status)}`, inner));
   }
-  rows.push(chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`));
+  rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
   rows.push(padAnsi(chalk.gray(" ↑↓ wählen · Enter als Engine setzen · Esc schließt"), inner));
   return renderBox(" HARNESSES ", rows, boxWidth);
 }

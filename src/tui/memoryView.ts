@@ -14,8 +14,8 @@ export interface MemoryViewState {
   status: string | null;
 }
 
-const hairline = chalk.hex("#3B342B");
-const selectionBg = chalk.bgHex("#221F1A");
+const hairline = (text: string): string => brand.hairline(text);
+const selectionBg = (text: string): string => brand.selection(text);
 
 function scopeTag(scope: "global" | "project"): string {
   return scope === "global" ? brand.amber("global ") : brand.sand("projekt");

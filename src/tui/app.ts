@@ -2,12 +2,14 @@ import { isCancel, log, note, outro, text } from "@clack/prompts";
 import type { LanguageModel } from "ai";
 import {
   ConfigError,
+  compressThreshold,
   describeModel,
   loadConfig,
   resolveModel,
   saveConfig,
   type CkConfig,
 } from "../agent/config.js";
+import { applyTheme } from "../ui/themes.js";
 import { ensureGlobalMemory, ensureGlobalSoul } from "../agent/context.js";
 import { AgentSession, runAgentTurn } from "../agent/engine.js";
 import { ensureProviderEnvSetup } from "../agent/providerPresets.js";
@@ -91,6 +93,7 @@ export async function runChatOnce(prompt: string): Promise<number> {
 async function startClassicTui(options: StartTuiOptions = {}): Promise<void> {
   const cwd = process.cwd();
   let config: CkConfig = loadConfig();
+  applyTheme(config.theme);
   await prepareOllama(config);
 
   // First-Run im klassischen Modus: ohne Modell und ohne Cloud-Key direkt fragen.
@@ -170,6 +173,7 @@ async function startClassicTui(options: StartTuiOptions = {}): Promise<void> {
         },
         abortSignal: controller.signal,
         contextWindow: stats.contextMax,
+        compressThreshold: compressThreshold(config),
       });
     } catch (error) {
       if (isAbortError(error)) log.warn("Abgebrochen – sag einfach, was stattdessen kommen soll.");

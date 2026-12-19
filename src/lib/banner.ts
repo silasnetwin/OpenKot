@@ -1,10 +1,7 @@
 import figlet from "figlet";
 import gradient from "gradient-string";
 import { createRequire } from "node:module";
-
-/** openKot-Brand: sattes Braun → Amber → Gold. */
-export const BRAND_COLORS = ["#A47148", "#F4A261", "#FFD166"] as const;
-export const BRAND_BG = "#0D0D0D";
+import { activeTheme } from "../ui/themes.js";
 
 const require = createRequire(import.meta.url);
 // src/lib bzw. dist/lib → ../../package.json ist immer die Projekt-Root.
@@ -20,17 +17,21 @@ export function openKotVersionNumber(): string {
   return pkg.version;
 }
 
-// FIGlet + Gradient sind teuer und ändern sich nie: einmal berechnen, dann
-// aus dem Speicher bedienen. Der Startscreen rendert damit in Mikrosekunden.
+// FIGlet + Gradient sind teuer: einmal pro Theme berechnen, dann aus dem
+// Speicher bedienen. Der Startscreen rendert damit in Mikrosekunden.
 let asciiCache: string | null = null;
-let bannerCache: string | null = null;
+let bannerCache: { theme: string; text: string } | null = null;
 
 /** Reine ASCII-Art (FIGlet "Standard") – ohne Farben, z. B. für die README. */
 export function openKotAscii(): string {
   return (asciiCache ??= figlet.textSync("openKot", { font: "Standard" }));
 }
 
-/** ASCII-Art mit horizontalem Braun-zu-Amber-Verlauf fürs Terminal. */
+/** ASCII-Art im Verlauf des aktiven Themes (wechselt live mit). */
 export function openKotBanner(): string {
-  return (bannerCache ??= gradient([...BRAND_COLORS])(openKotAscii()));
+  const theme = activeTheme();
+  if (bannerCache?.theme === theme.name) return bannerCache.text;
+  const text = gradient([...theme.colors.gradient])(openKotAscii());
+  bannerCache = { theme: theme.name, text };
+  return text;
 }

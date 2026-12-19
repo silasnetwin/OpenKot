@@ -25,6 +25,8 @@ export interface SessionRecord {
   updatedAt: number;
   provider: string;
   model: string;
+  /** Arbeitsordner des Projekts, in dem die Session lief (für Multi-Projekt-Tabs). */
+  cwd?: string;
   messages: ModelMessage[];
   transcript: string[];
   stats: SessionSummary;

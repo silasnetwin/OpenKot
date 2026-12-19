@@ -37,8 +37,8 @@ export type McpKeyAction =
   | { type: "add-custom"; draft: string }
   | { type: "connect-blender" };
 
-const hairline = chalk.hex("#3B342B");
-const selectionBg = chalk.bgHex("#221F1A");
+const hairline = (text: string): string => brand.hairline(text);
+const selectionBg = (text: string): string => brand.selection(text);
 
 function headerLine(left: string, right: string, inner: number): string {
   const rightText = chalk.gray(right);

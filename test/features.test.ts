@@ -148,6 +148,16 @@ import { renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
 import type { Key, Terminal } from "../src/tui/term.js";
+import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
+import {
+  createSettingsState,
+  handleSettingsKey,
+  renderSettingsBox,
+  settingsRows,
+  SETTINGS_SECTIONS,
+  type SettingsPatch,
+  type SettingsValues,
+} from "../src/tui/settingsView.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -1886,6 +1896,75 @@ try {
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
+  }
+
+  // ── Theme-System & Settings-Modal ─────────────────────────────────
+  {
+    check(THEME_NAMES.length === 4, "Vier Theme-Presets");
+    check(applyTheme("cobalt") === "cobalt" && activeThemeName() === "cobalt", "Theme wechselt auf Cobalt");
+    check(THEMES.cobalt.colors.background === "#0B0E14", "Cobalt nutzt den dunklen Blau-Hintergrund");
+    check(THEMES.monochrome.colors.coral === "#C0C0C0", "Monochrome bleibt ohne bunte Akzente");
+    check(THEMES.emerald.colors.background === "#0B0F0D", "Emerald nutzt den Sage-Hintergrund");
+    check(THEMES.amber.colors.gradient[0] === "#A47148", "Amber startet im Espresso-Braun");
+    check(applyTheme("quatsch") === "amber", "Unbekanntes Theme fällt auf Amber zurück");
+
+    const values: SettingsValues = {
+      theme: "amber",
+      tone: "pro",
+      autoCompress: true,
+      compressThreshold: 80,
+      autoApprove: true,
+      memoryScope: "global",
+    };
+    check(SETTINGS_SECTIONS.length === 5, "Settings hat fünf Sektionen");
+    check(settingsRows("theme", values).length === 4, "Theme-Sektion listet alle Presets");
+    check(settingsRows("context", values).some((row) => row.value === "an"), "Kontext-Sektion zeigt Auto-Komprimierung");
+    check(
+      settingsRows("memory", values).find((row) => row.id === "memory-global")?.current === true,
+      "Memory-Scope ist global",
+    );
+
+    const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });
+    const text = stripAnsi(lines.join("\n"));
+    check(text.includes("EINSTELLUNGEN"), "Settings-Modal hat einen Titel");
+    check(
+      text.includes("Theme") && text.includes("Tonfall") && text.includes("Memory"),
+      "Settings zeigt alle Sektionen",
+    );
+    check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Settings-Zeilen sind gleich breit");
+
+    const state = createSettingsState("theme");
+    const applied: SettingsPatch[] = [];
+    let closed = false;
+    const handlers = {
+      values,
+      apply: (patch: SettingsPatch) => applied.push(patch),
+      close: () => {
+        closed = true;
+      },
+    };
+    handleSettingsKey(state, { name: "down" }, handlers);
+    handleSettingsKey(state, { name: "enter" }, handlers);
+    check(applied[0]?.theme === "cobalt", "Enter wählt das markierte Theme");
+    handleSettingsKey(state, { name: "tab" }, handlers);
+    check(state.section === 1, "Tab wechselt die Sektion");
+    handleSettingsKey(state, { name: "escape" }, handlers);
+    check(closed, "Esc schließt das Modal");
+
+    const contextState = createSettingsState("context");
+    const contextApplied: SettingsPatch[] = [];
+    const contextHandlers = {
+      values,
+      apply: (patch: SettingsPatch) => contextApplied.push(patch),
+      close: () => {},
+    };
+    handleSettingsKey(contextState, { name: "enter" }, contextHandlers);
+    handleSettingsKey(contextState, { name: "down" }, contextHandlers);
+    handleSettingsKey(contextState, { name: "enter" }, contextHandlers);
+    check(contextApplied[0]?.autoCompress === false, "Auto-Komprimierung lässt sich umschalten");
+    check(contextApplied[1]?.compressThreshold === 90, "Schwelle wird durchgeschaltet (80 → 90)");
+
+    applyTheme("amber");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

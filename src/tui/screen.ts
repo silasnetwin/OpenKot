@@ -102,7 +102,7 @@ const EMPTY_GAP = 2;
 const EMPTY_SLOGAN = "was willst du heute koten";
 const EMPTY_META_HEIGHT = 2;
 
-export type EmptyAction = "palette" | "models" | "connect" | "setup" | "mention";
+export type EmptyAction = "palette" | "settings" | "models" | "connect" | "setup" | "mention";
 
 interface EmptyHint {
   key: string;
@@ -111,10 +111,10 @@ interface EmptyHint {
 }
 
 const EMPTY_HINTS: readonly EmptyHint[] = [
-  { key: "Ctrl+P", label: "Befehle", action: "palette" },
+  { key: "Ctrl+P", label: "Einstellungen", action: "settings" },
+  { key: "Ctrl+K", label: "Befehle", action: "palette" },
   { key: "/models", label: "Modelle", action: "models" },
   { key: "/connect", label: "Provider", action: "connect" },
-  { key: "/setup", label: "Auto-Setup", action: "setup" },
   { key: "@", label: "Datei anhängen", action: "mention" },
 ];
 
@@ -771,7 +771,7 @@ export class Screen {
   /** /race-Vergleich: zwei Spalten mit eigenem Kopf, bei schmaler Breite gestapelt. */
   private raceLines(race: RaceEntry, width: number): EntryRender {
     const gap = 3;
-    const hairline = chalk.hex("#3B342B");
+    const hairline = (text: string): string => brand.hairline(text);
     const header = (side: RaceSide, color: (value: string) => string): string =>
       `${brand.amber("◆")} ${bold(color(side.label))} ${side.done ? chalk.gray("· fertig") : brand.amber("· …")}`;
     const body = (side: RaceSide, columnWidth: number): string[] => {
@@ -1040,7 +1040,7 @@ export class Screen {
     width: number,
     row: number,
   ): { line: string; hits: Array<{ action: EmptyAction; row: number; start: number; end: number }> } {
-    const separator = chalk.hex("#3B342B")(" · ");
+    const separator = brand.hairline(" · ");
     const separatorWidth = visibleWidth(separator);
     const partsFor = (compact: boolean) =>
       EMPTY_HINTS.map((hint) => ({
@@ -1171,7 +1171,7 @@ export class Screen {
         continue;
       }
       const rightLine = padAnsi(right[row] ?? "", sidebarWidth);
-      frame.push(`${leftLine}${chalk.hex("#3B342B")("│")}${rightLine}`);
+      frame.push(`${leftLine}${brand.hairline("│")}${rightLine}`);
     }
     if (this.overlay) this.paintOverlay(frame, width, height);
     return frame;

@@ -11,7 +11,7 @@ export interface SoulViewState {
   status: string | null;
 }
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 /** Wortweiser Umbruch für Prosa (wrapAnsi bricht sonst mitten im Wort). */
 function wrapWords(text: string, width: number): string[] {

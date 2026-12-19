@@ -9,7 +9,7 @@ import {
 } from "ai";
 import chalk from "chalk";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, statSync, writeFileSync , rmSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -30,11 +30,23 @@ import {
   thinkEnabled,
   toneMode,
   autoApproveEnabled,
+  autoCompressEnabled,
+  compressThreshold,
+  memoryScope,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
   type ToneMode,
 } from "../agent/config.js";
+import { applyTheme, isThemeName, activeThemeName, type ThemeName } from "../ui/themes.js";
+import {
+  createSettingsState,
+  handleSettingsKey,
+  renderSettingsBox,
+  type SettingsSectionId,
+  type SettingsState,
+  type SettingsValues,
+} from "./settingsView.js";
 import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import {
   addMemory,
@@ -181,7 +193,7 @@ import {
   setupWizardKey,
   type SetupWizardState,
 } from "./setupWizard.js";
-import { renderStatsReport, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { renderStatsReport, shortenHome, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
 import { isInstantSlashCommand, isSlashCommand } from "./slash.js";
 import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
@@ -352,6 +364,8 @@ export interface ChatTuiOptions {
 export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let cwd = process.cwd();
   let config: CkConfig = loadConfig();
+  // Theme vor dem ersten Render aktivieren – Banner, Borders, Badges folgen ihm.
+  applyTheme(config.theme);
   await prepareOllama(config);
 
   // Ohne nutzbares Modell (kein Key, kein lokales Modell) startet die TUI
@@ -395,7 +409,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let hub: HubState | null = null;
   let hubPullController: AbortController | null = null;
   let hubResumeAfterConnect = false;
-  let newTabPrompt: string | null = null;
+  /** Offener „Neuer Tab“-Prompt: Pfad, gewählte Suggestion und Validierungsfehler. */
+  let newTabPrompt: { value: string; index: number; error: string | null } | null = null;
   /** Kurzes In-App-Feld für einen echten OpenCode-Zen-Key (nur wenn nötig). */
   let keyPrompt: { model: string; value: string } | null = null;
   let lastActivationError: string | null = null;
@@ -506,7 +521,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
     // Erst wenn kein Overlay im Weg ist – die Bestätigung geht sonst verloren.
-    if (hub || palette || newTabPrompt !== null || keyPrompt !== null || connectState !== null || setupWizard !== null || userMenu) {
+    if (hub || palette || settingsView || newTabPrompt !== null || keyPrompt !== null || connectState !== null || setupWizard !== null || userMenu) {
       return;
     }
     const request = confirmQueue[0];
@@ -615,6 +630,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       // Getter statt fester Wert: /config-Änderungen greifen sofort, auch in alten Tabs.
       get autoApprove() {
         return autoApproveEnabled(config);
+      },
+      get defaultMemoryScope() {
+        return memoryScope(config);
       },
       confirm: (message, options) => askConfirm(tab, message, options),
       notify: (message) => {
@@ -1038,24 +1056,54 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.scheduleRender();
   };
 
+  /** Frische Einstellungs-Werte aus der Config (für das Settings-Modal). */
+  const settingsValues = (): SettingsValues => ({
+    theme: isThemeName(config.theme ?? "") ? (config.theme as ThemeName) : activeThemeName(),
+    tone: toneMode(config),
+    autoCompress: autoCompressEnabled(config),
+    compressThreshold: Math.round(compressThreshold(config) * 100),
+    autoApprove: autoApproveEnabled(config),
+    memoryScope: memoryScope(config),
+  });
+
   /**
-   * /tone: Umgangston wechseln – "pro" (Default, sachlich) oder "wurst"
-   * (locker mit Humor). Wird persistiert und gilt sofort für alle Tabs.
+   * Wendet Einstellungen sofort an und persistiert sie. Theme wird live
+   * umgeschaltet, Tonfall zieht die System-Prompts aller Tabs nach.
    */
-  const setToneMode = (next: ToneMode): void => {
-    config = { ...config, tone: next };
-    saveConfig(config);
-    for (const tab of tabs) {
-      tab.session.setSystem(
-        baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: next }),
-      );
+  const applySettings = (patch: Partial<SettingsValues>): void => {
+    if (patch.theme) {
+      applyTheme(patch.theme);
+      config = { ...config, theme: patch.theme };
     }
-    recorder.line(
-      kot(
-        `Tonfall: ${next === "wurst" ? "WURST – locker, mit Humor" : "PRO – sachlich, seriös"}`,
-      ),
-    );
-    screen.scheduleRender();
+    if (patch.tone) config = { ...config, tone: patch.tone };
+    if (patch.autoApprove !== undefined) config = { ...config, autoApprove: patch.autoApprove };
+    if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
+    if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
+    if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
+    saveConfig(config);
+    if (patch.tone) {
+      for (const tab of tabs) {
+        tab.session.setSystem(
+          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config) }),
+        );
+      }
+    }
+    screen.invalidate();
+  };
+
+  /** /tone: Umgangston wechseln (pro/balanced/wurst), persistiert und sofort aktiv. */
+  const setToneMode = (next: ToneMode): void => {
+    applySettings({ tone: next });
+    const label = next === "wurst" ? "WURST – locker, mit Humor" : next === "balanced" ? "AUSGEWOGEN – freundlich" : "PRO – sachlich, seriös";
+    recorder.line(kot(`Tonfall: ${label}`));
+    screen.renderNow();
+  };
+
+  /** /theme: Theme wechseln (Argument oder durchschalten), sofort sichtbar. */
+  const setThemeMode = (next: ThemeName): void => {
+    applySettings({ theme: next });
+    recorder.line(kot(`Theme: ${next}`));
+    screen.renderNow();
   };
 
   const closeTab = (index: number): void => {
@@ -1121,6 +1169,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     tab.current.messages = stripBinaryContent(tab.session.history) as ModelMessage[];
     tab.current.provider = config.provider;
     tab.current.model = config.model;
+    tab.current.cwd = tab.cwd;
     try {
       saveSession(tab.current);
     } catch {
@@ -1327,8 +1376,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     let aborted = false;
     let contextUpdated = false;
 
-    // Bei 80 % Kontext-Auslastung alte Turns zusammenfassen.
-    const compression = turnSession.compressHistory(turnStats.contextMax);
+    // Bei konfigurierter Auslastung (Default 80 %) alte Turns zusammenfassen.
+    const compression = autoCompressEnabled(config)
+      ? turnSession.compressHistory(turnStats.contextMax, compressThreshold(config))
+      : null;
     if (compression) {
       // Turn-Anker verschieben sich, wenn alte Nachrichten zusammengefasst werden.
       const shift = Math.max(0, compression.removed - 1);
@@ -1380,6 +1431,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         abortSignal: controller.signal,
         steering,
         contextWindow: turnStats.contextMax,
+        compressThreshold: compressThreshold(config),
         onEvent: (event) => {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
@@ -1727,7 +1779,15 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       screen.renderNow();
       return;
     }
-    persist();
+    // Projekt der Session behalten: bei anderem Ordner in einen neuen Tab öffnen.
+    if (record.cwd && isDirectory(record.cwd) && record.cwd !== activeTab.cwd) {
+      persist();
+      const tab = createTab(record.cwd);
+      tabs.push(tab);
+      switchTab(tab);
+    } else {
+      persist();
+    }
     current = record;
     session.restore(record.messages);
     journal.clear();
@@ -2984,7 +3044,7 @@ Bei Konflikten gilt diese Datei.
     rows.push(padAnsi(chalk.gray(" Commit-Message (Conventional Commit):"), inner));
     const msgLine = view.editing ? view.draft + "▌" : view.message;
     rows.push(padAnsi(" " + brand.white(truncateAnsi(msgLine, inner - 2)), inner));
-    rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+    rows.push(padAnsi(brand.hairline("─".repeat(inner)), inner));
     rows.push(padAnsi(chalk.gray(" Betroffene Dateien:"), inner));
     const maxFiles = 8;
     const files = view.files.slice(0, maxFiles);
@@ -2994,7 +3054,7 @@ Bei Konflikten gilt diese Datei.
     }
     if (view.files.length === 0) rows.push(padAnsi(chalk.gray("  (keine Änderungen gefunden)"), inner));
     if (view.files.length > maxFiles) rows.push(padAnsi(chalk.gray("  +" + (view.files.length - maxFiles) + " weitere"), inner));
-    rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+    rows.push(padAnsi(brand.hairline("─".repeat(inner)), inner));
     if (view.busy) rows.push(padAnsi(brand.amber("  Arbeite..."), inner));
     else if (view.editing) rows.push(padAnsi(chalk.gray(" Enter: übernehmen  Esc: abbrechen"), inner));
     else rows.push(padAnsi(chalk.gray(" [Enter] Commit  [P] Commit+Push  [E] Bearbeiten  [Esc] Abbrechen"), inner));
@@ -3594,7 +3654,7 @@ Bei Konflikten gilt diese Datei.
     const masked = "•".repeat(keyPrompt?.value.length ?? 0);
     const rows = [
       padAnsi(` ${brand.amber("›")} ${masked}${brand.amber("▏")}`, inner),
-      chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
       padAnsi(` ${chalk.gray("Zen-Key für")} ${brand.white(model)} ${chalk.gray(isFreeOpenCodeModel(model) ? "(optional – Free läuft ohne)" : "(nötig)")}`, inner),
       padAnsi(` ${chalk.gray("Key erstellen/verwalten:")} ${brand.sand("https://opencode.ai")}`, inner),
       padAnsi(chalk.gray(" Enter übernimmt & testet · Esc bricht ab · Eingabe wird maskiert"), inner),
@@ -3916,7 +3976,9 @@ Bei Konflikten gilt diese Datei.
       "  /queue    – eingereihte Nachrichten ansehen, sortieren, bearbeiten (clear/pause/resume)",
       "  /steer <text> – High-Priority-Hinweis in den laufenden Turn einschieben (auch Alt+Enter)",
       "  /subagent <rolle> <aufgabe> – manuellen Sub-Agent starten (research, coder, reviewer, blender, mcp, general)",
-      "  /commands – Command-Palette (auch Ctrl+P)",
+      "  /commands – Command-Palette (auch Ctrl+K)",
+      "  /settings – Einstellungen: Theme, Tonfall, Kontext, Rechte, Memory (auch Ctrl+P)",
+      "  /theme    – Theme wechseln (amber, cobalt, monochrome, emerald)",
       "  /stats    – detaillierte Session-Statistik",
       "  /sidebar  – Sidebar ein-/ausblenden",
       "  /check    – Änderungen prüfen lassen (Diff-Review)",
@@ -3940,7 +4002,7 @@ Bei Konflikten gilt diese Datei.
       "",
       hint(
         "Tabs: Ctrl+T neu · Ctrl+W schließen · Ctrl+Tab/Alt+1…9 wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Palette.",
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle.",
       ),
     ]);
     screen.renderNow();
@@ -3971,6 +4033,8 @@ Bei Konflikten gilt diese Datei.
 
   // ── Command-Palette: schwebendes In-App-Overlay statt Screen-Clear ──
   let palette: { query: string; selected: number } | null = null;
+  /** Offenes Einstellungs-Modal (Ctrl+P, /settings, /theme). */
+  let settingsView: SettingsState | null = null;
 
   const paletteItems = (): PaletteAction[] => (palette ? filterPaletteActions(palette.query) : []);
 
@@ -3994,6 +4058,7 @@ Bei Konflikten gilt diese Datei.
     const items = paletteItems();
     switch (key.name) {
       case "escape":
+      case "ctrl-k":
       case "ctrl-p":
       case "ctrl-c":
         closePalette();
@@ -4028,28 +4093,104 @@ Bei Konflikten gilt diese Datei.
     screen.renderNow();
   };
 
-  // ── Neuer Tab: Projektordner wählen (In-App-Prompt) ────────────────
+  // ── Einstellungen: schwebendes Modal mit Sektionen (Ctrl+P) ────────
+  const refreshSettingsOverlay = (): void => {
+    screen.setOverlay((width) =>
+      settingsView
+        ? renderSettingsBox({ state: settingsView, values: settingsValues(), width })
+        : [],
+    );
+  };
+
+  const openSettings = (section?: SettingsSectionId): void => {
+    settingsView = createSettingsState(section);
+    refreshSettingsOverlay();
+    screen.renderNow();
+  };
+
+  const closeSettings = (): void => {
+    settingsView = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleSettingsViewKey = (key: Key): void => {
+    if (!settingsView) return;
+    const handled = handleSettingsKey(settingsView, key, {
+      values: settingsValues(),
+      apply: (patch) => applySettings(patch),
+      close: closeSettings,
+    });
+    if (!handled || !settingsView) return;
+    refreshSettingsOverlay();
+    screen.renderNow();
+  };
+
+  // ── Neuer Tab: Projektordner wählen oder anlegen (In-App-Prompt) ───
+  /** Bekannte Projektordner: offene Tabs zuerst, dann cwd und Home. */
+  const projectSuggestions = (): string[] => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const folder of [...tabs.map((tab) => tab.cwd), cwd, homedir()]) {
+      const key = folder.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(folder);
+    }
+    return out;
+  };
+
+  /** Prüft einen Zielpfad für einen neuen Tab – null = in Ordnung. */
+  const validateProjectFolder = (folder: string): string | null => {
+    if (!folder.trim()) return "Pfad ist leer";
+    if (folder.length > 240) return "Pfad ist zu lang";
+    if (process.platform === "win32" && /[<>"|?*]/.test(folder)) {
+      return 'Ungültige Zeichen im Pfad: < > " | ? *';
+    }
+    try {
+      if (existsSync(folder) && !statSync(folder).isDirectory()) return "Das ist eine Datei, kein Ordner";
+    } catch (error) {
+      return `Pfad nicht lesbar: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    return null;
+  };
+
   const renderNewTabPrompt = (width: number): string[] => {
-    const boxWidth = Math.min(64, Math.max(44, width - 20));
+    const boxWidth = Math.min(72, Math.max(48, width - 20));
     const inner = boxWidth - 2;
-    const raw = newTabPrompt ?? "";
-    const folder = resolveFolder(raw);
+    const prompt = newTabPrompt ?? { value: "", index: 0, error: null };
+    const folder = resolveFolder(prompt.value);
     const exists = isDirectory(folder);
+    const invalid = prompt.error ?? validateProjectFolder(folder);
+    const suggestions = projectSuggestions().slice(0, 5);
     const rows: string[] = [
-      ` ${brand.amber("›")} ${raw ? brand.white(raw) : chalk.gray("Projektordner – Enter = aktueller Ordner")}${brand.amber("▏")}`,
-      chalk.hex("#3B342B")(` ${"─".repeat(Math.max(0, inner - 2))}`),
-      padAnsi(` ${chalk.gray("Pfad")}  ${brand.white(folder)}`, inner),
+      ` ${brand.amber("›")} ${prompt.value ? brand.white(prompt.value) : chalk.gray("Projektordner – Enter = aktueller Ordner")}${brand.amber("▏")}`,
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      padAnsi(` ${chalk.gray("Pfad")}  ${brand.white(truncateAnsi(folder, Math.max(10, inner - 9)))}`, inner),
       padAnsi(
-        ` ${exists ? chalk.green("✓ Ordner existiert") : chalk.red("✗ Ordner nicht gefunden")}`,
+        invalid
+          ? ` ${brand.coral("✗")} ${chalk.red(invalid)}`
+          : exists
+            ? ` ${chalk.green("✓ Ordner existiert – wird als Tab geöffnet")}`
+            : ` ${brand.amber("+")} Ordner wird beim Öffnen angelegt ${chalk.gray("(rekursiv)")}`,
         inner,
       ),
-      padAnsi(chalk.gray(` Enter erstellt den Tab · Esc abbricht · ~ = Home`), inner),
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      ...suggestions.map((suggestion, index) =>
+        padAnsi(
+          ` ${index === prompt.index ? brand.amber("▸") : " "} ${index === prompt.index ? bold(brand.white(shortenHome(suggestion))) : brand.label(shortenHome(suggestion))}`,
+          inner,
+        ),
+      ),
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      padAnsi(chalk.gray(" ↑↓ Vorschlag · Enter öffnet/erstellt · Esc abbricht · ~ = Home"), inner),
     ];
-    return renderBox(" NEUER TAB ", rows, boxWidth);
+    return renderBox(" NEUER TAB · PROJEKT ", rows, boxWidth);
   };
 
   const openNewTabPrompt = (): void => {
-    newTabPrompt = cwd;
+    newTabPrompt = { value: cwd, index: 0, error: null };
     screen.setOverlay((width) => renderNewTabPrompt(width));
     screen.renderNow();
   };
@@ -4063,16 +4204,39 @@ Bei Konflikten gilt diese Datei.
 
   const handleNewTabPromptKey = (key: Key): void => {
     if (newTabPrompt === null) return;
+    const prompt = newTabPrompt;
     switch (key.name) {
       case "escape":
       case "ctrl-c":
         closeNewTabPrompt();
         return;
+      case "up":
+      case "down": {
+        const count = projectSuggestions().slice(0, 5).length;
+        if (count > 0) prompt.index = (prompt.index + (key.name === "up" ? -1 : 1) + count) % count;
+        prompt.error = null;
+        break;
+      }
+      case "tab": {
+        const suggestion = projectSuggestions().slice(0, 5)[prompt.index];
+        if (suggestion) prompt.value = suggestion;
+        prompt.error = null;
+        break;
+      }
       case "enter": {
-        const folder = resolveFolder(newTabPrompt);
+        const folder = resolveFolder(prompt.value || cwd);
+        const invalid = validateProjectFolder(folder);
+        if (invalid) {
+          prompt.error = invalid;
+          break;
+        }
         if (!isDirectory(folder)) {
-          screen.renderNow();
-          return;
+          try {
+            mkdirSync(folder, { recursive: true });
+          } catch (error) {
+            prompt.error = `Ordner konnte nicht angelegt werden: ${error instanceof Error ? error.message : String(error)}`;
+            break;
+          }
         }
         // Der alte Tab startet neu – seinen Stand vorher sichern.
         maybeSyncContext(activeTab, "/new");
@@ -4083,16 +4247,20 @@ Bei Konflikten gilt diese Datei.
         return;
       }
       case "char":
-        newTabPrompt += key.text ?? "";
+        prompt.value += key.text ?? "";
+        prompt.error = null;
         break;
       case "paste":
-        newTabPrompt += (key.text ?? "").replace(/\r\n|\r|\n/g, "");
+        prompt.value += (key.text ?? "").replace(/\r\n|\r|\n/g, "");
+        prompt.error = null;
         break;
       case "backspace":
-        newTabPrompt = newTabPrompt.slice(0, -1);
+        prompt.value = prompt.value.slice(0, -1);
+        prompt.error = null;
         break;
       case "ctrl-u":
-        newTabPrompt = "";
+        prompt.value = "";
+        prompt.error = null;
         break;
       default:
         return;
@@ -4356,8 +4524,30 @@ Bei Konflikten gilt diese Datei.
       case "tone": {
         const arg = rest.trim().toLowerCase();
         const next: ToneMode =
-          arg === "wurst" || arg === "pro" ? arg : toneMode(config) === "pro" ? "wurst" : "pro";
+          arg === "wurst" || arg === "pro" || arg === "balanced"
+            ? arg
+            : toneMode(config) === "pro"
+              ? "balanced"
+              : toneMode(config) === "balanced"
+                ? "wurst"
+                : "pro";
         setToneMode(next);
+        break;
+      }
+      case "settings":
+        openSettings();
+        return;
+      case "theme": {
+        const arg = rest.trim().toLowerCase();
+        if (!arg) {
+          openSettings("theme");
+          return;
+        }
+        if (!isThemeName(arg)) {
+          recorder.line(hint(`Unbekanntes Theme: ${arg} – verfügbar: amber, cobalt, monochrome, emerald`));
+          break;
+        }
+        setThemeMode(arg);
         break;
       }
       case "think":
@@ -4981,7 +5171,7 @@ Bei Konflikten gilt diese Datei.
         const inner = 28;
         const rows = USER_MENU_ITEMS.map((item, index) =>
           index === userMenu?.index
-            ? chalk.bgHex("#221F1A")(padAnsi(` ▸ ${item.label}`, inner))
+            ? brand.selection(padAnsi(` ▸ ${item.label}`, inner))
             : padAnsi(`   ${item.label}`, inner),
         );
         return renderBox(" NACHRICHT ", rows, inner + 2);
@@ -5266,6 +5456,9 @@ Bei Konflikten gilt diese Datei.
         screen.invalidate();
         break;
       case "ctrl-p":
+        openSettings();
+        break;
+      case "ctrl-k":
         openPalette();
         break;
       case "page-up":
@@ -5413,6 +5606,7 @@ Bei Konflikten gilt diese Datei.
       const action = screen.emptyActionAt(mouse.x - 1, mouse.y - 1);
       if (!action) return;
       if (action === "palette") openPalette();
+      else if (action === "settings") openSettings();
       else if (action === "models") openHub("cloud");
       else if (action === "connect") openConnectModal();
       else if (action === "setup") openSetupWizard();
@@ -5522,6 +5716,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (hub) {
         await handleHubKey(key);
+        continue;
+      }
+      if (settingsView) {
+        handleSettingsViewKey(key);
         continue;
       }
       if (palette) {

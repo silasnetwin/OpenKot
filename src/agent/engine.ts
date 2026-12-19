@@ -27,6 +27,8 @@ export interface TurnOptions {
   steering?: Experimental_Steering;
   /** Kontextfenster des Modells – ältere Steps werden darunter gehalten (0 = kein Limit). */
   contextWindow?: number;
+  /** Ab welcher Auslastung (0–1) während des Turns komprimiert wird (Default 0.85). */
+  compressThreshold?: number;
 }
 
 /** Ab so vielen Nachrichten bleiben Tool-Calls/-Ergebnisse unangetastet. */
@@ -72,7 +74,11 @@ export function capOldToolResults(
  * prune (die letzten bleiben vollständig), riesige alte Ausgaben kappen und –
  * bei Bedarf – über dem Schwellwert alte Turns zusammenfassen.
  */
-export function pruneStepMessages(messages: readonly ModelMessage[], contextWindow = 0): ModelMessage[] {
+export function pruneStepMessages(
+  messages: readonly ModelMessage[],
+  contextWindow = 0,
+  threshold = 0.85,
+): ModelMessage[] {
   const pruned = pruneMessages({
     messages: [...messages],
     reasoning: "all",
@@ -80,7 +86,9 @@ export function pruneStepMessages(messages: readonly ModelMessage[], contextWind
     emptyMessages: "remove",
   });
   const capped = capOldToolResults(pruned);
-  if (contextWindow > 0) return compressMessages(capped, contextWindow, 0.85, 0.6).messages;
+  if (contextWindow > 0) {
+    return compressMessages(capped, contextWindow, threshold, Math.max(0.4, threshold - 0.25)).messages;
+  }
   return capped;
 }
 
@@ -119,7 +127,18 @@ function contentText(input: string | UserContent): string {
  * bekommt Ergebnisse und antwortet am Ende. Events werden live gemeldet.
  */
 export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
-  const { model, system, messages, tools, maxSteps = 15, onEvent, abortSignal, steering, contextWindow } = options;
+  const {
+    model,
+    system,
+    messages,
+    tools,
+    maxSteps = 15,
+    onEvent,
+    abortSignal,
+    steering,
+    contextWindow,
+    compressThreshold = 0.85,
+  } = options;
 
   let text = "";
   let streamError: unknown;
@@ -135,7 +154,9 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     // Ab Step 2 fliegt aus dem Request, was der Agent nicht mehr braucht:
     // altes Reasoning, alte Tool-Ausgaben und notfalls ganze alte Turns.
     prepareStep: ({ messages: stepMessages, stepNumber }) =>
-      stepNumber === 0 ? undefined : { messages: pruneStepMessages(stepMessages, contextWindow ?? 0) },
+      stepNumber === 0
+        ? undefined
+        : { messages: pruneStepMessages(stepMessages, contextWindow ?? 0, compressThreshold) },
     // JSON-Tool-Call-Fallback: kaputte Argumente oder halluzinierte Toolnamen retten.
     repairToolCall: async ({ toolCall, tools: available }) =>
       repairJsonToolCall({ toolCall, tools: available }) as typeof toolCall | null,
@@ -244,6 +265,8 @@ export interface RunTurnOptions {
   steering?: Experimental_Steering;
   /** Kontextfenster des aktiven Modells für die Step-Diät (0 = kein Limit). */
   contextWindow?: number;
+  /** Kompressions-Schwelle während des Turns (0–1). */
+  compressThreshold?: number;
 }
 
 /** Zustandsbehaftete Unterhaltung: Verlauf, Undo, Clear. */
@@ -280,6 +303,7 @@ export class AgentSession {
         abortSignal: turnOptions.abortSignal,
         steering: turnOptions.steering,
         contextWindow: turnOptions.contextWindow,
+        compressThreshold: turnOptions.compressThreshold,
         messages: this.messages,
       });
       this.messages.push(...result.responseMessages);
@@ -321,8 +345,8 @@ export class AgentSession {
    * Komprimiert alte Turns, wenn der Verlauf 80 % des Kontextfensters erreicht
    * hat – Tool-Calls und Ergebnisse bleiben dabei paarweise zusammen.
    */
-  compressHistory(maxContextTokens: number): CompressionResult | null {
-    const { messages, result } = compressMessages(this.messages, maxContextTokens);
+  compressHistory(maxContextTokens: number, threshold = 0.8): CompressionResult | null {
+    const { messages, result } = compressMessages(this.messages, maxContextTokens, threshold, Math.max(0.4, threshold - 0.25));
     if (result) this.messages = messages;
     return result;
   }

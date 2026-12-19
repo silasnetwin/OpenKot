@@ -220,8 +220,8 @@ export function handleConnectKey(state: ConnectState, key: Key, config: CkConfig
   }
 }
 
-const hairline = chalk.hex("#3B342B");
-const selectionBg = chalk.bgHex("#221F1A");
+const hairline = (text: string): string => brand.hairline(text);
+const selectionBg = (text: string): string => brand.selection(text);
 
 function statusStyle(status: string): string {
   if (/fehl|401|403|abgelehnt|ungültig/i.test(status)) return chalk.red(status);

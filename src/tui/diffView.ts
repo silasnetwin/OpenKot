@@ -130,7 +130,7 @@ export function renderDiffView(state: DiffViewState, width: number, height = 30)
     ? `${state.files[state.index].path}  ${chalk.green("+" + state.files[state.index].added)} ${brand.coral("-" + state.files[state.index].removed)}`
     : "Keine Datei gewählt";
   rightRows.push(padAnsi(truncateAnsi(brand.sand(header), rightWidth), rightWidth));
-  rightRows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(Math.max(1, rightWidth))), rightWidth));
+  rightRows.push(padAnsi(brand.hairline("─".repeat(Math.max(1, rightWidth))), rightWidth));
   const diffBudget = Math.max(1, bodyHeight - 2);
   const slice = state.lines.slice(start, start + diffBudget);
   for (const line of slice) rightRows.push(padAnsi(truncateAnsi(line, rightWidth), rightWidth));
@@ -139,15 +139,15 @@ export function renderDiffView(state: DiffViewState, width: number, height = 30)
   const rows: string[] = [];
   rows.push(
     padAnsi(
-      `${bold(brand.white(" Dateien"))}${" ".repeat(Math.max(1, leftWidth - 8))}${chalk.hex("#3B342B")("│")} ${bold(brand.white("Diff"))}`,
+      `${bold(brand.white(" Dateien"))}${" ".repeat(Math.max(1, leftWidth - 8))}${brand.hairline("│")} ${bold(brand.white("Diff"))}`,
       inner,
     ),
   );
-  rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+  rows.push(padAnsi(brand.hairline("─".repeat(inner)), inner));
   for (let i = 0; i < bodyHeight; i++) {
-    rows.push(`${leftRows[i]} ${chalk.hex("#3B342B")("│")} ${rightRows[i]}`);
+    rows.push(`${leftRows[i]} ${brand.hairline("│")} ${rightRows[i]}`);
   }
-  rows.push(padAnsi(chalk.hex("#3B342B")("─".repeat(inner)), inner));
+  rows.push(padAnsi(brand.hairline("─".repeat(inner)), inner));
 
   const pos = `${Math.min(start + 1, Math.max(1, state.lines.length))}/${state.lines.length}`;
   const filePos = state.files.length > 0 ? `${state.index + 1}/${state.files.length}` : "0/0";

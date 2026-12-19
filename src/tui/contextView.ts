@@ -12,7 +12,7 @@ export interface ContextViewState {
   syncing: boolean;
 }
 
-const hairline = chalk.hex("#3B342B");
+const hairline = (text: string): string => brand.hairline(text);
 
 function styleLine(line: string): string {
   if (/^#\s/.test(line)) return bold(brand.amber(line));

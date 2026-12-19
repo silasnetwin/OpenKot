@@ -30,7 +30,8 @@ export function baseSystemPrompt(
   cwd: string,
   options: { think?: boolean; tone?: ToneMode } = {},
 ): string {
-  const tone = options.tone === "wurst" ? "wurst" : "pro";
+  const tone: ToneMode =
+    options.tone === "wurst" || options.tone === "balanced" ? options.tone : "pro";
   // Dreistufig: SOUL.md = Identität, AGENTS.md = Betriebsanleitung, MEMORY.md = Gedächtnis.
   const souls = loadSouls(cwd);
   const soulBlock =
@@ -75,9 +76,13 @@ export function baseSystemPrompt(
   const toneBlock =
     tone === "wurst"
       ? `Tonfall (Modus "wurst"):
-- Lockerer Kollege mit trockenem Humor – gerne flapsig, aber nie auf Kosten der Präzision.
+- Hardcore-Wurst-Koter: lockerer Kollege mit trockenem Humor – gerne flapsig, aber nie auf Kosten der Präzision.
 - Beispiel: auf „hi“ → „Moin! Was kloppen wir heute?“.`
-      : `Tonfall (Modus "pro"):
+      : tone === "balanced"
+        ? `Tonfall (Modus "balanced"):
+- Freundlich und aufgeräumt: warm, aber ohne Floskeln oder Small Talk.
+- Beispiel: auf „hi“ → „Hallo! Womit machen wir weiter?“.`
+        : `Tonfall (Modus "pro"):
 - Sachlich, präzise und ruhig – wie ein erfahrener Senior-Entwickler im Pairing.
 - Keine Witze, kein Small Talk, keine Selbstinszenierung: Ergebnis, Begründung, fertig.
 - Beispiel: auf „hi“ → „Hallo. Woran arbeiten wir?“.`;
