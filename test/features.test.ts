@@ -147,8 +147,10 @@ import {
   setOpenCodeSessionId,
 } from "../src/agent/config.js";
 import {
+  isRateLimitError,
   isRetryableGroqError,
   isRetryableOpenCodeError,
+  retryAfterMs,
   withModelFallback,
   withOpenCodeFallback,
 } from "../src/agent/opencodeRouter.js";
@@ -1397,7 +1399,7 @@ try {
     check((await boundStream.text) === "mit this", "Fallback ruft doStream mit gebundenem this auf");
   }
 
-  // ── Groq-Fallback: 413 (TPM) wechselt aufs nächste Modell ──────────
+  // ── Groq-Fallback: Rate-Limit erst retryen, dann dynamisch wechseln ──
   {
     check(
       isRetryableGroqError(new Error("413 Request too large: tokens per minute (TPM) limit 8000")),
@@ -1406,6 +1408,16 @@ try {
     check(isRetryableGroqError(new Error("429 Too Many Requests")), "429 ist bei Groq retrybar");
     check(!isRetryableGroqError(new Error("401 Unauthorized")), "401 ist bei Groq nicht retrybar");
     check(!isRetryableOpenCodeError(new Error("413 Request too large")), "OpenCode-Router bleibt bei 413 unverändert");
+
+    check(isRateLimitError(new Error("429 Too Many Requests")), "429 gilt als Rate-Limit");
+    check(isRateLimitError({ statusCode: 429 }), "Statuscode 429 gilt als Rate-Limit");
+    check(!isRateLimitError(new Error("404 model_not_found")), "404 model_not_found ist kein Rate-Limit");
+    check(
+      isRetryableGroqError(new Error("404 model_not_found: The model does not exist")),
+      "404 model_not_found wechselt das Modell ohne Wartezeit",
+    );
+    check(retryAfterMs({ responseHeaders: { "Retry-After": "3" } }) === 3000, "Retry-After (Sekunden) wird gelesen");
+    check(retryAfterMs(new Error("ohne Header")) === null, "Ohne Retry-After gibt es keine Vorgabe");
 
     const tooLarge = new MockLanguageModelV4({
       doGenerate: async () => {
@@ -1427,7 +1439,7 @@ try {
     const created: string[] = [];
     const routed = withModelFallback(tooLarge, {
       current: "openai/gpt-oss-120b",
-      candidates: ["llama-3.3-70b-versatile", "qwen/qwen3-32b"],
+      candidates: ["qwen/qwen3-32b"],
       create: (model) => {
         created.push(model);
         return nextModel;
@@ -1436,7 +1448,76 @@ try {
     });
     const routedResult = await generateText({ model: routed, prompt: "hi" });
     check(routedResult.text === "vom nächsten Groq-Modell", "413 fällt transparent aufs nächste Groq-Modell zurück");
-    check(created[0] === "llama-3.3-70b-versatile", "Fallback nimmt das nächste Modell der TPM-Kette");
+    check(created[0] === "qwen/qwen3-32b", "Fallback nimmt das nächste Modell aus der dynamischen Liste");
+
+    // 429: erst nach kurzer Pause dasselbe Modell erneut versuchen.
+    let limitCalls = 0;
+    const flaky = new MockLanguageModelV4({
+      doGenerate: async () => {
+        limitCalls++;
+        if (limitCalls === 1) {
+          const error = new Error("429 Too Many Requests") as Error & { responseHeaders?: Record<string, string> };
+          error.responseHeaders = { "retry-after": "2" };
+          throw error;
+        }
+        return {
+          content: [{ type: "text" as const, text: "nach dem Retry" }],
+          finishReason: { unified: "stop" as const, raw: undefined },
+          usage,
+          warnings: [],
+        };
+      },
+    });
+    const waits: number[] = [];
+    const notices: string[] = [];
+    const switched: string[] = [];
+    const retried = withModelFallback(flaky, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["qwen/qwen3-32b"],
+      create: (model) => {
+        switched.push(model);
+        return nextModel;
+      },
+      isRetryable: isRetryableGroqError,
+      retry: {
+        when: isRateLimitError,
+        onRetry: (info) => notices.push(`${info.model}:${info.delayMs}`),
+        sleep: async (ms) => {
+          waits.push(ms);
+        },
+      },
+    });
+    const retriedResult = await generateText({ model: retried, prompt: "hi" });
+    check(retriedResult.text === "nach dem Retry", "429 wird zuerst auf demselben Modell erneut versucht");
+    check(waits[0] === 2000, "Retry-After (2 s) wird respektiert");
+    check(switched.length === 0, "Erfolgreicher Retry wechselt kein Modell");
+    check(notices[0] === "openai/gpt-oss-120b:2000", "Retry-Hinweis meldet Modell und Wartezeit");
+
+    // 429 bleibt bestehen: genau ein Retry, dann Wechsel auf den Kandidaten.
+    let alwaysCalls = 0;
+    const alwaysLimited = new MockLanguageModelV4({
+      doGenerate: async () => {
+        alwaysCalls++;
+        throw new Error("429 rate limit reached");
+      },
+    });
+    const fallbackWaits: number[] = [];
+    const routedAfterRetry = withModelFallback(alwaysLimited, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["qwen/qwen3-32b"],
+      create: () => nextModel,
+      isRetryable: isRetryableGroqError,
+      retry: {
+        when: isRateLimitError,
+        sleep: async (ms) => {
+          fallbackWaits.push(ms);
+        },
+      },
+    });
+    const afterRetry = await generateText({ model: routedAfterRetry, prompt: "hi" });
+    check(afterRetry.text === "vom nächsten Groq-Modell", "Nach dem Retry wechselt der Router auf den Kandidaten");
+    check(alwaysCalls === 2, "Genau ein Retry auf demselben Modell vor dem Wechsel");
+    check(fallbackWaits.length === 1 && fallbackWaits[0] === 4000, "Ohne Retry-After werden 4 s gewartet");
   }
 
   // ── MCP-Token-Budget: Blender-Schemas nur bei passendem Prompt ────

@@ -7,6 +7,7 @@ import chalk from "chalk";
 import {
   ConfigError,
   DEFAULT_MODELS,
+  groqFallbackModels,
   isFreeOpenCodeModel as isFreeFromConfig,
   opencodeApiKeyFor,
   PROVIDERS,
@@ -780,14 +781,18 @@ function check(condition: boolean, label: string): void {
   const groqEntries = groqFreeModels({
     data: [
       { id: "whisper-large-v3" },
-      { id: "llama-3.3-70b-versatile" },
       { id: "openai/gpt-oss-120b" },
       { id: "qwen/qwen3.8-27b" },
     ],
   });
-  check(groqEntries[0].model === "llama-3.3-70b-versatile", "Kuratierte Groq-Favoriten stehen vorn (hohes TPM-Limit)");
+  check(groqEntries[0].model === "openai/gpt-oss-120b", "Kuratierte Groq-Favoriten stehen vorn");
   check(groqEntries.every((entry) => !entry.model.includes("whisper")), "Whisper fliegt aus dem Chat-Hub");
   check(groqEntries.every((entry) => entry.free), "Groq-Modelle sind Free-Tier");
+  check(
+    !providerPreset("groq")?.freeModels.includes("llama-3.3-70b-versatile"),
+    "Veraltetes llama-3.3-70b-versatile ist aus dem Groq-Preset entfernt",
+  );
+  check(DEFAULT_MODELS.groq === "openai/gpt-oss-120b", "Groq-Standardmodell ist openai/gpt-oss-120b");
 
   const openRouterEntries = openRouterFreeModels({
     data: [
@@ -834,8 +839,16 @@ function check(condition: boolean, label: string): void {
   const keyed = {
     provider: "groq",
     model: "openai/gpt-oss-120b",
-    providers: { groq: { apiKey: "gsk_test", models: ["llama-3.3-70b-versatile"] } },
+    providers: { groq: { apiKey: "gsk_test", models: ["qwen/qwen3-32b"] } },
   } as CkConfig;
+  check(
+    groqFallbackModels(keyed).join(",") === "qwen/qwen3-32b",
+    "Groq-Ausweichmodelle kommen nur aus der dynamischen /models-Liste",
+  );
+  check(
+    groqFallbackModels({ provider: "groq", model: "openai/gpt-oss-120b", providers: {} } as CkConfig).length === 0,
+    "Ohne dynamische Modellliste gibt es kein hartcodiertes Ausweichziel",
+  );
   const hubState = createHubState("cloud", { provider: "groq", model: "openai/gpt-oss-120b" });
   hubState.opencode = { status: "ready", models: [], tokenAvailable: false, baseURL: "https://opencode.ai/zen/v1" };
   hubState.cloud = {
@@ -844,7 +857,7 @@ function check(condition: boolean, label: string): void {
   };
   const hubText = stripAnsi(renderModelHub(hubState, 120, keyed).join("\n"));
   check(hubText.includes("GROQ · FREE TIER") && hubText.includes("GPT-OSS 120B"), "Groq-Katalog erscheint im Hub");
-  check(hubText.includes("llama-3.3-70b-versatile"), "Gespeicherte Modelle aus /connect bleiben sichtbar");
+  check(hubText.includes("qwen/qwen3-32b"), "Gespeicherte Modelle aus /connect bleiben sichtbar");
   check(hubText.includes("GOOGLE AI STUDIO") && hubText.includes("gemini-2.5-flash-lite"), "AI-Studio-Free-Modelle erscheinen im Hub");
   check(hubText.includes("Bild · Audio · Video nativ"), "Gemini zeigt die multimodalen Fähigkeiten");
   check(

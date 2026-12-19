@@ -8,9 +8,15 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { openKotVersionNumber } from "../lib/banner.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
+import { getUiOutput, hint } from "../lib/ui.js";
 import type { ThemeName } from "../ui/themes.js";
 import { createOllamaChatModel } from "./ollamaProvider.js";
-import { isRetryableGroqError, withModelFallback, withOpenCodeFallback } from "./opencodeRouter.js";
+import {
+  isRateLimitError,
+  isRetryableGroqError,
+  withModelFallback,
+  withOpenCodeFallback,
+} from "./opencodeRouter.js";
 
 export const PROVIDERS = [
   "ollama",
@@ -142,12 +148,6 @@ export function thinkEnabled(config: CkConfig): boolean {
   return config.think === true;
 }
 
-/**
- * Groq-Fallback-Kette bei 413/429: vom starken Modell zu den schnellen mit
- * höherem TPM-Limit. gpt-oss-120b hat im Free Tier nur ein kleines TPM-Limit.
- */
-export const GROQ_FALLBACK_MODELS = ["llama-3.3-70b-versatile", "qwen/qwen3-32b", "llama-3.1-8b-instant"] as const;
-
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
   ollama: "qwen2.5-coder",
   opencode: "big-pickle",
@@ -155,7 +155,7 @@ export const DEFAULT_MODELS: Record<ProviderName, string> = {
   anthropic: "claude-sonnet-4-5",
   // AI Studio Free Tier: Flash kann Bild, Audio und Video nativ lesen.
   google: "gemini-2.5-flash",
-  groq: GROQ_FALLBACK_MODELS[0],
+  groq: "openai/gpt-oss-120b",
   openrouter: "openrouter/free",
   custom: "gpt-4o-mini",
 };
@@ -538,6 +538,21 @@ function requireApiKey(config: CkConfig, provider: ProviderName, hint: string): 
   return key;
 }
 
+/**
+ * Ausweichmodelle für Groq: ausschließlich Modelle aus der dynamischen
+ * /models-Liste des Keys (bei /connect gespeichert) – niemals hartcodierte
+ * IDs, die beim Provider inzwischen 404 model_not_found liefern.
+ */
+export function groqFallbackModels(config: CkConfig, current = config.model): string[] {
+  const catalog = config.providers.groq?.models ?? [];
+  return [...new Set(catalog.filter((model) => model && model !== current))];
+}
+
+/** Kurzer TUI-Hinweis, bevor auf ein Rate-Limit gewartet wird. */
+function groqRateLimitNotice(): void {
+  getUiOutput()?.write(`${hint("▸ Rate-Limit (429) – warte kurz und setze fort…")}\n`);
+}
+
 /** Baut aus der Config ein Sprachmodell für den aktiven Provider. */
 export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
   const base = resolveModelBase(config);
@@ -550,19 +565,20 @@ export function resolveModel(config: CkConfig = loadConfig()): LanguageModel {
       create: (model) => resolveModelBase({ ...config, provider: "opencode", model }, model),
     });
   }
-  // Groq: 413 („Request too large“ / TPM) und 429 wechseln automatisch aufs
-  // nächste Modell mit höherem TPM-Limit.
+  // Groq: Bei 429/TPM erst kurz warten und dasselbe Modell erneut versuchen.
+  // Ausweichen nur auf Modelle aus der dynamischen /models-Liste des Keys.
   if (config.provider === "groq") {
-    const index = (GROQ_FALLBACK_MODELS as readonly string[]).indexOf(modelId);
-    const candidates = index >= 0 ? GROQ_FALLBACK_MODELS.slice(index + 1) : GROQ_FALLBACK_MODELS;
-    if (candidates.length > 0) {
-      return withModelFallback(base, {
-        current: modelId,
-        candidates,
-        create: (model) => resolveModelBase({ ...config, provider: "groq", model }, model),
-        isRetryable: isRetryableGroqError,
-      });
-    }
+    return withModelFallback(base, {
+      current: modelId,
+      candidates: groqFallbackModels(config, modelId),
+      create: (model) => resolveModelBase({ ...config, provider: "groq", model }, model),
+      isRetryable: isRetryableGroqError,
+      retry: {
+        when: isRateLimitError,
+        attempts: 2,
+        onRetry: groqRateLimitNotice,
+      },
+    });
   }
   return base;
 }

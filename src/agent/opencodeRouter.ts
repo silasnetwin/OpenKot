@@ -18,6 +18,24 @@ export interface ModelFallbackOptions {
   onFallback?: (info: { from: string; to: string; reason: string }) => void;
   /** Welche Fehler einen Modellwechsel rechtfertigen (Default: OpenCode-Regeln). */
   isRetryable?: (error: unknown) => boolean;
+  /** Rate-Limit: erst kurz warten und dasselbe Modell erneut versuchen. */
+  retry?: ModelRetryOptions;
+}
+
+/** Wartezeit vor einem Retry auf demselben Modell, wenn der Provider nichts vorgibt. */
+export const DEFAULT_RETRY_WAIT_MS = 4000;
+/** Obergrenze: lieber kurz warten und dann wechseln als lange hängen. */
+export const MAX_RETRY_WAIT_MS = 10_000;
+
+export interface ModelRetryOptions {
+  /** Nur diese Fehler werden auf demselben Modell erneut versucht (Default: isRetryable). */
+  when?: (error: unknown) => boolean;
+  /** Versuche pro Modell inkl. dem ersten (Default 2 = ein Retry). */
+  attempts?: number;
+  /** Status-Hinweis (TUI/Log) vor dem Warten. */
+  onRetry?: (info: { model: string; attempt: number; delayMs: number; reason: string }) => void;
+  /** Test-Hook statt echtem Warten. */
+  sleep?: (ms: number) => Promise<void>;
 }
 
 /** Bestehender Name für den OpenCode-Free-Router. */
@@ -36,6 +54,70 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
+/** HTTP-Status aus dem Fehler selbst oder seinem cause (APICallError-Shape). */
+function statusCodeOf(error: unknown): number | null {
+  const read = (node: unknown): number | null => {
+    if (!node || typeof node !== "object") return null;
+    const value = (node as { statusCode?: unknown; status?: unknown }).statusCode ?? (node as { status?: unknown }).status;
+    return typeof value === "number" ? value : null;
+  };
+  const direct = read(error);
+  if (direct !== null) return direct;
+  return read((error as { cause?: unknown } | null)?.cause);
+}
+
+/** 429/Rate-Limit/TPM – kurz warten und dasselbe Modell erneut versuchen. */
+export function isRateLimitError(error: unknown): boolean {
+  if (statusCodeOf(error) === 429) return true;
+  const text = errorText(error);
+  return /(^|\D)429(\D|$)|rate.?limit|too many requests|tokens per minute|\bTPM\b/i.test(text);
+}
+
+/** Retry-After (Sekunden oder HTTP-Datum) aus den Fehler-Headern, falls vorhanden. */
+export function retryAfterMs(error: unknown): number | null {
+  const seen = new Set<unknown>();
+  let node: unknown = error;
+  while (node && typeof node === "object" && !seen.has(node)) {
+    seen.add(node);
+    const record = node as {
+      responseHeaders?: Record<string, string | undefined>;
+      headers?: Record<string, string | undefined>;
+      cause?: unknown;
+    };
+    const headers = record.responseHeaders ?? record.headers;
+    if (headers) {
+      for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() !== "retry-after" || !value) continue;
+        const seconds = Number(value);
+        if (Number.isFinite(seconds)) return Math.max(0, Math.round(seconds * 1000));
+        const date = Date.parse(value);
+        if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+      }
+    }
+    node = record.cause;
+  }
+  return null;
+}
+
+/** Wartezeit für einen Retry: Retry-After, sonst 4 s – gedeckelt für die TUI. */
+function retryDelayMs(error: unknown): number {
+  return Math.min(MAX_RETRY_WAIT_MS, Math.max(0, retryAfterMs(error) ?? DEFAULT_RETRY_WAIT_MS));
+}
+
+/** Kurz warten; ein Abbruch (Esc) beendet die Pause sofort. */
+function wait(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal?.aborted) return resolve();
+    const done = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal?.addEventListener("abort", done, { once: true });
+  });
+}
+
 /** 429/Rate-Limit, 5xx oder „Model unavailable“ – ein anderes Free-Modell hilft. */
 export function isRetryableOpenCodeError(error: unknown): boolean {
   const text = errorText(error);
@@ -50,7 +132,7 @@ export function isRetryableOpenCodeError(error: unknown): boolean {
  */
 export function isRetryableGroqError(error: unknown): boolean {
   const text = errorText(error);
-  return /\b(413|429|500|502|503|504)\b|rate.?limit|too many requests|request too large|tokens per minute|\bTPM\b|payload too large|context.?length|model.?(un)?available|unavailable|overloaded|capacity|no such model|not found/i.test(
+  return /\b(413|429|500|502|503|504)\b|rate.?limit|too many requests|request too large|tokens per minute|\bTPM\b|payload too large|context.?length|model.?(un)?available|unavailable|overloaded|capacity|no such model|model_not_found|does not exist|not found/i.test(
     text,
   );
 }
@@ -80,13 +162,29 @@ async function callStream(model: LanguageModel, params: StreamParams): Promise<S
 /**
  * Wickelt ein Modell in einen Fallback-Verbund. Das zuletzt erfolgreiche Modell
  * bleibt bevorzugt, damit ein einmaliger Ausfall nicht bei jedem Turn erneut den
- * Fehlversuch kostet.
+ * Fehlversuch kostet. Bei Rate-Limits wird – wenn konfiguriert – zuerst dasselbe
+ * Modell nach kurzer Pause erneut versucht, erst danach ein Kandidat.
  */
 export function withModelFallback(model: LanguageModel, options: ModelFallbackOptions): LanguageModel {
   const chain = [options.current, ...options.candidates.filter((id) => id !== options.current)];
   const retryable = options.isRetryable ?? isRetryableOpenCodeError;
+  const retry = options.retry;
+  const retryWhen = retry?.when ?? retryable;
+  const attempts = retry ? Math.max(1, retry.attempts ?? 2) : 1;
   let preferred = 0;
   const order = (): number[] => [preferred, ...chain.map((_, index) => index).filter((index) => index !== preferred)];
+
+  const waitBeforeRetry = async (
+    error: unknown,
+    modelId: string,
+    attempt: number,
+    signal?: AbortSignal,
+  ): Promise<void> => {
+    const delayMs = retryDelayMs(error);
+    retry?.onRetry?.({ model: modelId, attempt, delayMs, reason: errorText(error) });
+    if (retry?.sleep) await retry.sleep(delayMs);
+    else await wait(delayMs, signal);
+  };
 
   const middleware: LanguageModelMiddleware = {
     wrapGenerate: async ({ doGenerate, params }) => {
@@ -94,17 +192,21 @@ export function withModelFallback(model: LanguageModel, options: ModelFallbackOp
       const tried: string[] = [];
       for (const index of order()) {
         tried.push(chain[index]);
-        try {
-          const result =
-            index === preferred ? await doGenerate() : await callGenerate(options.create(chain[index]), params);
-          if (index !== preferred) {
-            options.onFallback?.({ from: chain[preferred], to: chain[index], reason: errorText(lastError) });
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          try {
+            const result =
+              index === preferred ? await doGenerate() : await callGenerate(options.create(chain[index]), params);
+            if (index !== preferred) {
+              options.onFallback?.({ from: chain[preferred], to: chain[index], reason: errorText(lastError) });
+            }
+            preferred = index;
+            return result;
+          } catch (error) {
+            lastError = error;
+            if (!retryable(error)) throw error;
+            if (attempt >= attempts || !retryWhen(error)) break;
+            await waitBeforeRetry(error, chain[index], attempt, params.abortSignal);
           }
-          preferred = index;
-          return result;
-        } catch (error) {
-          lastError = error;
-          if (!retryable(error)) throw error;
         }
       }
       throw exhausted(lastError, tried);
@@ -114,16 +216,20 @@ export function withModelFallback(model: LanguageModel, options: ModelFallbackOp
       const tried: string[] = [];
       for (const index of order()) {
         tried.push(chain[index]);
-        try {
-          const result = index === preferred ? await doStream() : await callStream(options.create(chain[index]), params);
-          if (index !== preferred) {
-            options.onFallback?.({ from: chain[preferred], to: chain[index], reason: errorText(lastError) });
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+          try {
+            const result = index === preferred ? await doStream() : await callStream(options.create(chain[index]), params);
+            if (index !== preferred) {
+              options.onFallback?.({ from: chain[preferred], to: chain[index], reason: errorText(lastError) });
+            }
+            preferred = index;
+            return result;
+          } catch (error) {
+            lastError = error;
+            if (!retryable(error)) throw error;
+            if (attempt >= attempts || !retryWhen(error)) break;
+            await waitBeforeRetry(error, chain[index], attempt, params.abortSignal);
           }
-          preferred = index;
-          return result;
-        } catch (error) {
-          lastError = error;
-          if (!retryable(error)) throw error;
         }
       }
       throw exhausted(lastError, tried);

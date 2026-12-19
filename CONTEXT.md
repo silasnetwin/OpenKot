@@ -151,6 +151,7 @@
 - Screen.scrollLines(Zeilen) für Mausrad; scrollPin hält die erste sichtbare Log-Zeile fest, während Stream-Text wächst – Auto-Scroll kehrt erst bei Offset 0 (resetScroll beim Senden) zurück
 - Tests: SGR-Rad-Sequenzen 64/65 (auch m-Release, Modifier), Scroll-Pin bleibt bei neuem Stream-Text stehen
 - Eingabebox: Pfeil Hoch/Runter wandern über visuelle Zeilen (echte \n-Umbrüche UND umbrochene lange Zeilen) mit gemerkter Zielspalte desiredCol; Reset erst bei horizontaler Bewegung oder Texteingabe; History erst am oberen/unteren Rand (editor.ts visualLines/visualVerticalTarget, screen.inputWidth, Tests in sidebar.test.ts, v0.41.1)
+- Groq 404-Fix: llama-3.3-70b-versatile aus Presets/Hub entfernt; Default ist openai/gpt-oss-120b. Bei 429/TPM wartet der Router zuerst (Retry-After oder 4 s, TUI-Hinweis ▸ Rate-Limit (429) …) und wiederholt dasselbe Modell; ausgewichen wird nur auf Modelle aus der dynamischen /models-Liste des Groq-Keys (groqFallbackModels, config.ts; opencodeRouter.ts retry-Option; v0.41.2)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

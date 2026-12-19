@@ -236,7 +236,7 @@ Im **Cloud-Tab des Model-Hubs** (`/models`) liest openKot automatisch `~/.config
 
 **Free-Tier-Presets** verbindest du mit `/connect` (in der TUI) oder `ok config` – ein Key genügt, URL und Modellliste kommen automatisch:
 
-- **Groq** (`gsk_…`): `https://api.groq.com/openai/v1`; nach der Key-Eingabe wird `GET /models` abgefragt und die Free-Tier-Modelle landen direkt im `/models`-Hub. Standard ist `llama-3.3-70b-versatile`; bei HTTP `413`/`429` wechselt der Fallback-Router automatisch auf `qwen/qwen3-32b` und dann `llama-3.1-8b-instant` (höheres TPM-Limit).
+- **Groq** (`gsk_…`): `https://api.groq.com/openai/v1`; nach der Key-Eingabe wird `GET /models` abgefragt und die Free-Tier-Modelle landen direkt im `/models`-Hub. Standard ist `openai/gpt-oss-120b`; bei HTTP `429`/TPM-Limit wartet der Router zuerst kurz (Retry-After oder 4 s, Hinweis in der TUI) und wiederholt denselben Schritt. Erst danach weicht er aus – ausschließlich auf Modelle aus der dynamischen `/models`-Liste des Keys, nie auf hartcodierte IDs (die können `404 model_not_found` liefern).
 - **OpenRouter** (`sk-or-…`): `https://openrouter.ai/api/v1`; `openrouter/free` plus alle `:free`-Modelle aus `GET /models`.
 - **Google AI Studio** (`AIza…`): `gemini-2.5-flash` und `gemini-2.5-flash-lite` stehen sofort bereit – inklusive nativer Bild-, Audio- und Video-Eingabe.
 
