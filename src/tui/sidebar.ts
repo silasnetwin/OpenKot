@@ -369,7 +369,7 @@ export function renderFooterBar(info: FooterInfo, width: number): string {
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
-  const select = chalk.gray("Shift+Maus markiert");
+  const select = chalk.gray("Maus markiert Chat");
   const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
   const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
   // Bei schmalen Terminals zuerst die Keybinds kürzen, der Markier-Hinweis bleibt.

@@ -54,6 +54,29 @@ function errorText(error: unknown): string {
   return String(error);
 }
 
+/** Fehlertext inklusive cause/responseBody – Provider verstecken Details dort. */
+function errorChainText(error: unknown, depth = 0): string {
+  if (error === null || error === undefined || depth > 4) return "";
+  if (typeof error === "string") return error;
+  if (error instanceof Error) {
+    const record = error as { cause?: unknown; responseBody?: unknown };
+    const body = typeof record.responseBody === "string" ? record.responseBody : "";
+    return [error.message, body, errorChainText(record.cause, depth + 1)].filter(Boolean).join(" ");
+  }
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/** 413 / „Request too large": Payload schrumpfen und einmal erneut versuchen. */
+export function isPayloadTooLargeError(error: unknown): boolean {
+  return /\b413\b|request too large|payload too large|too large for model|maximum context|context.?length exceeded/i.test(
+    errorChainText(error),
+  );
+}
+
 /** HTTP-Status aus dem Fehler selbst oder seinem cause (APICallError-Shape). */
 function statusCodeOf(error: unknown): number | null {
   const read = (node: unknown): number | null => {

@@ -328,7 +328,7 @@ function check(condition: boolean, label: string): void {
     !rows.some((row) => row.includes("Auswahl:")),
     "Footer hat keinen sperrenden Auswahl-Modus",
   );
-  check(rows.some((row) => row.includes("Shift+Maus markiert")), "Footer erklärt Shift+Maus");
+  check(rows.some((row) => row.includes("Maus markiert Chat")), "Footer erklärt die Chat-Markierung");
 }
 
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.
@@ -919,6 +919,20 @@ function check(condition: boolean, label: string): void {
     groqFallbackModels({ provider: "groq", model: "openai/gpt-oss-120b", providers: {} } as CkConfig).length === 0,
     "Ohne dynamische Modellliste gibt es kein hartcodiertes Ausweichziel",
   );
+  const ranked = groqFallbackModels({
+    provider: "groq",
+    model: "openai/gpt-oss-120b",
+    providers: {
+      groq: {
+        models: ["qwen/qwen3-32b", "openai/gpt-oss-20b", "openai/gpt-oss-120b", "moonshotai/kimi-k2-instruct"],
+      },
+    },
+  } as CkConfig);
+  check(
+    ranked.join(",") === "moonshotai/kimi-k2-instruct,qwen/qwen3-32b",
+    "TPM-starke Modelle stehen vorn in der Ausweich-Kette",
+  );
+  check(!ranked.includes("openai/gpt-oss-20b"), "gpt-oss-20b ist aus der automatischen Fallback-Kette entfernt");
   const hubState = createHubState("cloud", { provider: "groq", model: "openai/gpt-oss-120b" });
   hubState.opencode = { status: "ready", models: [], tokenAvailable: false, baseURL: "https://opencode.ai/zen/v1" };
   hubState.cloud = {

@@ -148,6 +148,7 @@ import {
 } from "../src/agent/config.js";
 import {
   isModelUnsuitable,
+  isPayloadTooLargeError,
   isRateLimitError,
   isRetryableGroqError,
   isRetryableOpenCodeError,
@@ -1433,6 +1434,11 @@ try {
     );
     check(retryAfterMs({ responseHeaders: { "Retry-After": "3" } }) === 3000, "Retry-After (Sekunden) wird gelesen");
     check(retryAfterMs(new Error("ohne Header")) === null, "Ohne Retry-After gibt es keine Vorgabe");
+    check(
+      isPayloadTooLargeError(new Error("413 Request too large for model 'openai/gpt-oss-20b'")),
+      "413 Request too large wird erkannt",
+    );
+    check(!isPayloadTooLargeError(new Error("429 Too Many Requests")), "429 ist kein Payload-Fehler");
 
     const tooLarge = new MockLanguageModelV4({
       doGenerate: async () => {
@@ -2697,7 +2703,7 @@ try {
 
     const footer = stripAnsi(renderFooterBar({ folder: process.cwd(), branch: "main", stats }, 160));
     check(
-      footer.includes("Shift+Maus markiert") && footer.includes("Ctrl+P"),
+      footer.includes("Maus markiert Chat") && footer.includes("Ctrl+P"),
       "Footer erklärt Shift+Maus und zeigt die Keybinds",
     );
     check(!footer.includes("Auswahl:"), "Footer hat keinen sperrenden Auswahl-Modus mehr");

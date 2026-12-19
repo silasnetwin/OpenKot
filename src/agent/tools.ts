@@ -257,13 +257,13 @@ export function structureOutline(lines: readonly string[], maxEntries = MAX_OUTL
 function makeReadFileTool(runtime: ToolRuntime) {
   return tool({
     description:
-      "Liest einen gezielten Ausschnitt einer Textdatei (startLine/endLine) oder listet ein Verzeichnis. Große Dateien liefern automatisch eine Struktur-Vorschau + Chunk statt des ganzen Inhalts.",
+      "Liest eine Textdatei (Ausschnitt per startLine/endLine) oder listet ein Verzeichnis; große Dateien als Struktur + Chunk.",
     inputSchema: z.object({
-      path: z.string().describe("Pfad relativ zum cwd, absolut oder ~/…"),
-      startLine: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert) – bevorzugt"),
-      endLine: z.number().int().min(1).optional().describe("Letzte Zeile – bevorzugt zusammen mit startLine"),
+      path: z.string().describe("Pfad (relativ, absolut oder ~/…)"),
+      startLine: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert)"),
+      endLine: z.number().int().min(1).optional().describe("Letzte Zeile"),
       offset: z.number().int().min(1).optional().describe("Alias für startLine"),
-      limit: z.number().int().positive().optional().describe("Alias für Zeilenanzahl"),
+      limit: z.number().int().positive().optional().describe("Zeilenanzahl"),
     }),
     execute: async ({ path, startLine, endLine, offset, limit }) => {
       const resolution = resolveExistingPath(runtime.cwd, path);
@@ -325,10 +325,10 @@ function makeWriteFileTool(runtime: ToolRuntime) {
   let alwaysApprove = false;
 
   return tool({
-    description: "Schreibt/editiert eine Datei nach Diff und Bestätigung; content ist der komplette Inhalt.",
+    description: "Schreibt eine Datei (kompletter Inhalt) nach Diff und Bestätigung.",
     inputSchema: z.object({
-      path: z.string().describe("Pfad relativ, absolut oder ~/…"),
-      content: z.string().describe("Kompletter neuer Dateiinhalt"),
+      path: z.string().describe("Pfad"),
+      content: z.string().describe("Kompletter neuer Inhalt"),
     }),
     execute: async ({ path, content }) => {
       let abs = resolveInCwd(runtime.cwd, path);
@@ -380,7 +380,7 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
   let alwaysApprove = false;
 
   return tool({
-    description: "Löscht eine Datei nach Warn-Vorschau und Bestätigung.",
+    description: "Löscht eine Datei nach Vorschau und Bestätigung.",
     inputSchema: z.object({
       path: z.string().describe("Pfad zur Datei"),
     }),
@@ -447,11 +447,11 @@ function makeDeleteFileTool(runtime: ToolRuntime) {
 function makeRememberTool(runtime: ToolRuntime) {
   const label = (scope: "global" | "project"): string => (scope === "global" ? "global" : "projekt");
   return tool({
-    description: "Merkt einen Fakt dauerhaft in MEMORY.md (global/projekt) oder vergisst ihn wieder.",
+    description: "Merkt einen Fakt in MEMORY.md (global/projekt) oder vergisst ihn.",
     inputSchema: z.object({
-      fact: z.string().min(1).describe("Kurzer, eigenständiger Fakt"),
-      scope: z.enum(["global", "project"]).optional().describe("global = persönlich, project = Repo (Default aus den Einstellungen)"),
-      action: z.enum(["add", "remove"]).default("add").describe("add merkt, remove vergisst"),
+      fact: z.string().min(1).describe("Kurzer Fakt"),
+      scope: z.enum(["global", "project"]).optional().describe("global = persönlich, project = Repo"),
+      action: z.enum(["add", "remove"]).default("add").describe("add oder remove"),
     }),
     execute: async ({ fact, scope: requestedScope, action }) => {
       const mode = runtime.memoryScopeMode ?? "hybrid";
@@ -483,15 +483,15 @@ function makeRememberTool(runtime: ToolRuntime) {
 
 function makeUpdateContextTool(runtime: ToolRuntime) {
   return tool({
-    description: "Pflegt CONTEXT.md: Sektion ergänzen/ersetzen oder kompletten Inhalt übernehmen.",
+    description: "Pflegt CONTEXT.md: Sektion ergänzen/ersetzen oder ganzen Inhalt übernehmen.",
     inputSchema: z.object({
       section: z
         .enum(["focus", "done", "decisions", "next", "files"])
         .optional()
-        .describe("focus, done, decisions, next oder files"),
-      text: z.string().optional().describe("Einträge, mehrzeilig, ohne führendes '- '"),
-      mode: z.enum(["append", "replace"]).default("append").describe("append ergänzt, replace ersetzt"),
-      content: z.string().optional().describe("Kompletter Inhalt; leere Sektionen behalten Altes"),
+        .describe("Ziel-Sektion"),
+      text: z.string().optional().describe("Einträge, mehrzeilig, ohne '- '"),
+      mode: z.enum(["append", "replace"]).default("append").describe("append oder replace"),
+      content: z.string().optional().describe("Kompletter Inhalt"),
     }),
     execute: async ({ section, text, mode, content }) => {
       if (!section && !content?.trim()) return "Fehler: section+text oder content angeben.";
@@ -516,14 +516,13 @@ function makeUpdateContextTool(runtime: ToolRuntime) {
 
 function makeUpdatePlanTool(runtime: ToolRuntime) {
   return tool({
-    description:
-      "Setzt die sichtbare Task-Liste für mehrstufige Arbeit; die Sidebar zeigt Fortschritt und Status pro Task.",
+    description: "Setzt die sichtbare Task-Liste; die Sidebar zeigt Fortschritt je Task.",
     inputSchema: z.object({
       tasks: z
         .array(
           z.object({
-            title: z.string().min(1).describe("Kurzer Task-Titel"),
-            status: z.enum(["open", "active", "done"]).default("open").describe("open, active oder done"),
+            title: z.string().min(1).describe("Task-Titel"),
+            status: z.enum(["open", "active", "done"]).default("open").describe("open, active, done"),
           }),
         )
         .min(1)
@@ -539,13 +538,13 @@ function makeUpdatePlanTool(runtime: ToolRuntime) {
 
 function makeSpawnSubAgentTool(runtime: ToolRuntime) {
   return tool({
-    description: "Startet einen isolierten Sub-Agenten; mehrere Aufrufe im selben Step laufen parallel.",
+    description: "Startet einen isolierten Sub-Agenten; Aufrufe im selben Step laufen parallel.",
     inputSchema: z.object({
       role: z
         .enum(["research", "coder", "reviewer", "blender", "mcp", "general"])
         .default("general")
-        .describe("research, coder, reviewer, blender, mcp oder general"),
-      task: z.string().min(1).describe("Aufgabe inkl. Kontext – der Sub-Agent sieht den Chat nicht"),
+        .describe("Rolle"),
+      task: z.string().min(1).describe("Aufgabe inkl. Kontext (sieht den Chat nicht)"),
       model: z.string().optional().describe("Optionales Modell"),
     }),
     execute: async ({ role, task, model }) => {
@@ -559,11 +558,11 @@ function makeConfigureMcpServerTool(runtime: ToolRuntime) {
   return tool({
     description: "Trägt einen MCP-Server in mcp.json ein und verbindet ihn sofort.",
     inputSchema: z.object({
-      name: z.string().min(1).describe("Server-Name, z. B. blender"),
+      name: z.string().min(1).describe("Server-Name"),
       command: z.string().min(1).describe("Startbefehl, z. B. uvx"),
-      args: z.array(z.string()).default([]).describe("Argumente, z. B. ['blender-mcp']"),
+      args: z.array(z.string()).default([]).describe("Argumente"),
       env: z.record(z.string(), z.string()).optional().describe("Umgebungsvariablen"),
-      autoApprove: z.boolean().default(false).describe("true überspringt Bestätigungen"),
+      autoApprove: z.boolean().default(false).describe("Bestätigungen überspringen"),
     }),
     execute: async ({ name, command, args, env, autoApprove }) => {
       if (!runtime.configureMcpServer) return "Fehler: MCP-Verwaltung ist in diesem Modus nicht verfügbar.";
@@ -574,10 +573,10 @@ function makeConfigureMcpServerTool(runtime: ToolRuntime) {
 
 function makeCallMcpToolTool(runtime: ToolRuntime) {
   return tool({
-    description: "Ruft ein MCP-Tool auf – auch frisch verbundene; name ist mcp_<server>_<tool>.",
+    description: "Ruft ein MCP-Tool auf; name ist mcp_<server>_<tool>.",
     inputSchema: z.object({
-      name: z.string().min(1).describe("Vollständiger MCP-Toolname"),
-      input: z.record(z.string(), z.unknown()).default({}).describe("Argumente als JSON-Objekt"),
+      name: z.string().min(1).describe("MCP-Toolname"),
+      input: z.record(z.string(), z.unknown()).default({}).describe("Argumente als JSON"),
     }),
     execute: async ({ name, input }) => {
       if (!runtime.callMcpTool) return "Fehler: MCP-Tools sind in diesem Modus nicht verfügbar.";
@@ -591,7 +590,7 @@ function makeGenerateImageTool(runtime: ToolRuntime) {
     description: "Erzeugt ein Bild (optional aus Referenzbild) und speichert es lokal.",
     inputSchema: z.object({
       prompt: z.string().min(1).describe("Bildbeschreibung"),
-      inputImagePath: z.string().optional().describe("Referenzbild für Edits"),
+      inputImagePath: z.string().optional().describe("Referenzbild"),
     }),
     execute: async ({ prompt, inputImagePath }) =>
       runtime.generateImage
@@ -605,7 +604,7 @@ function makeGenerateAudioTool(runtime: ToolRuntime) {
     description: "Erzeugt Sprache aus Text (TTS) und speichert sie lokal.",
     inputSchema: z.object({
       text: z.string().min(1).describe("Was gesprochen wird"),
-      voice: z.string().optional().describe("Stimme, z. B. alloy, nova"),
+      voice: z.string().optional().describe("Stimme"),
     }),
     execute: async ({ text, voice }) =>
       runtime.generateAudio
@@ -619,7 +618,7 @@ function makeGenerateVideoTool(runtime: ToolRuntime) {
     description: "Erzeugt einen kurzen Videoclip (optional aus Startbild) und speichert ihn lokal.",
     inputSchema: z.object({
       prompt: z.string().min(1).describe("Was im Video passiert"),
-      imagePath: z.string().optional().describe("Startbild (Image-to-Video)"),
+      imagePath: z.string().optional().describe("Startbild"),
     }),
     execute: async ({ prompt, imagePath }) =>
       runtime.generateVideo
@@ -695,7 +694,7 @@ function searchWithRepoFiles(
 
 function makeSearchCodeTool(runtime: ToolRuntime) {
   return tool({
-    description: "Sucht Text/Regex im Repo – ripgrep, dann git grep, dann Node.",
+    description: "Sucht Text/Regex im Repo (ripgrep, git grep, Node).",
     inputSchema: z.object({
       pattern: z.string().describe("Regex oder Suchbegriff"),
       path: z.string().optional().describe("Datei/Ordner, default: Repo"),
@@ -763,10 +762,10 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
 
 function makeGitInfoTool(runtime: ToolRuntime) {
   return tool({
-    description: "Lesende Git-Befehle: status, diff, diff-staged oder log.",
+    description: "Lesende Git-Befehle: status, diff, diff-staged, log.",
     inputSchema: z.object({
-      command: z.enum(["status", "diff", "diff-staged", "log"]).describe("Git-Befehl"),
-      path: z.string().optional().describe("Pfad für diff / diff-staged"),
+      command: z.enum(["status", "diff", "diff-staged", "log"]).describe("Befehl"),
+      path: z.string().optional().describe("Pfad für diff"),
     }),
     execute: async ({ command, path }) => {
       if (!isInsideGitRepo(runtime.cwd)) return `Kein Git-Repo in ${runtime.cwd}.`;
@@ -814,11 +813,11 @@ function makeRunCommandTool(runtime: ToolRuntime) {
   let alwaysAllow = false;
   return tool({
     description:
-      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Auch zum lokalen Öffnen von Dateien/Ordnern/URLs nutzen (Windows: code <datei> oder start \"\" \"<datei>\", explorer.exe nur für Ordner; macOS: open; Linux: xdg-open). Beim Öffnen einer Datei NUR die Datei öffnen, nie zusätzlich den Ordner.",
+      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Zum Öffnen lokal: Windows code <datei> oder start \"\" \"<datei>\", macOS open, Linux xdg-open; explorer.exe nur für Ordner.",
     inputSchema: z.object({
       command: z.string().describe("Befehl, z. B. 'npm test'"),
-      cwd: z.string().optional().describe("Unterverzeichnis, default: cwd"),
-      timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout in Sekunden (default 120)"),
+      cwd: z.string().optional().describe("Unterverzeichnis"),
+      timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout in s (default 120)"),
     }),
     execute: async ({ command, cwd: subdir, timeoutSeconds = 120 }) => {
       const workdir = subdir ? resolveInCwd(runtime.cwd, subdir) : runtime.cwd;

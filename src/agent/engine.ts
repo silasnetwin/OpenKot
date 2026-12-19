@@ -13,6 +13,7 @@ import { compressMessages, estimateMessageTokens, type CompressionResult } from 
 import { compactContext } from "./contextCompactor.js";
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
+import { isPayloadTooLargeError } from "./opencodeRouter.js";
 import { repairJsonToolCall } from "./toolRepair.js";
 import { selectMcpToolsForPrompt } from "./toolBudget.js";
 
@@ -293,6 +294,50 @@ export interface RunTurnOptions {
   onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
 }
 
+/**
+ * Macht den Verlauf für einen erneuten Versuch nach 413 deutlich kleiner:
+ * die letzten beiden Turns bleiben vollständig, ältere Tool-Ausgaben und
+ * lange Textblöcke werden stark gekürzt.
+ */
+export function slimMessagesForRetry(messages: readonly ModelMessage[], keepTurns = 2): ModelMessage[] {
+  const starts: number[] = [];
+  messages.forEach((message, index) => {
+    if (message.role === "user") starts.push(index);
+  });
+  const keepFrom = starts.length > keepTurns ? starts[starts.length - keepTurns] : 0;
+  const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}…` : text);
+  return messages.map((message, index): ModelMessage => {
+    if (index >= keepFrom) return message;
+    if (typeof message.content === "string") {
+      return message.content.length > 600 ? ({ ...message, content: cut(message.content, 600) } as ModelMessage) : message;
+    }
+    return {
+      ...message,
+      content: message.content.map((part) => {
+        if (part.type === "tool-result") {
+          const output = part.output as { type?: string; value?: unknown };
+          const text =
+            typeof output.value === "string"
+              ? output.value
+              : output.value !== undefined
+                ? JSON.stringify(output.value)
+                : "";
+          if (text.length <= 300) return part;
+          return { ...part, output: { type: "text" as const, value: cut(text, 300) } };
+        }
+        if (part.type === "text" && part.text.length > 600) return { ...part, text: cut(part.text, 600) };
+        return part;
+      }),
+    } as ModelMessage;
+  });
+}
+
+/** Kürzt den System-Prompt für einen Retry (Kontext-/Memory-Blöcke am Ende). */
+export function slimSystemPrompt(system: string, maxChars = 6000): string {
+  if (system.length <= maxChars) return system;
+  return `${system.slice(0, maxChars)}\n… (für den Retry gekürzt)`;
+}
+
 /** Zustandsbehaftete Unterhaltung: Verlauf, Undo, Clear. */
 export class AgentSession {
   private messages: ModelMessage[] = [];
@@ -317,10 +362,10 @@ export class AgentSession {
     this.undoStack.push([...this.messages]);
     this.messages.push({ role: "user", content: input });
 
-    try {
-      const result = await runAgentTurn({
+    const runOnce = (system: string) =>
+      runAgentTurn({
         model: this.options.model,
-        system: this.options.system,
+        system,
         tools: this.toolsForTurn(input),
         maxSteps: this.options.maxSteps,
         onEvent: turnOptions.onEvent ?? this.options.onEvent,
@@ -331,13 +376,30 @@ export class AgentSession {
         onBeforeCompress: turnOptions.onBeforeCompress,
         messages: this.messages,
       });
+
+    try {
+      const result = await runOnce(this.options.system);
       this.messages.push(...result.responseMessages);
       return result.text;
     } catch (error) {
-      // Abgebrochene/fehlgeschlagene Turns hinterlassen keinen halben Verlauf.
-      this.messages.pop();
-      this.undoStack.pop();
-      throw error;
+      // Zu großer Request (413 / „Request too large"): Verlauf und System-
+      // Kontext aggressiv kürzen und genau einmal schlanker wiederholen.
+      if (!isPayloadTooLargeError(error)) {
+        // Abgebrochene/fehlgeschlagene Turns hinterlassen keinen halben Verlauf.
+        this.messages.pop();
+        this.undoStack.pop();
+        throw error;
+      }
+      this.messages = slimMessagesForRetry(this.messages);
+      try {
+        const result = await runOnce(slimSystemPrompt(this.options.system));
+        this.messages.push(...result.responseMessages);
+        return result.text;
+      } catch (retryError) {
+        this.messages.pop();
+        this.undoStack.pop();
+        throw retryError;
+      }
     }
   }
 

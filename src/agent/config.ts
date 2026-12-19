@@ -551,13 +551,37 @@ export function isChatCapableModel(model: string): boolean {
 }
 
 /**
+ * Modelle mit sehr engem Request-/TPM-Fenster – nie automatisch als Ausweichziel.
+ * gpt-oss-20b läuft im Free Tier sofort in „Request too large".
+ */
+const GROQ_TIGHT_LIMIT_MODEL = /gpt-oss-20b/i;
+
+/** Bevorzugte Ausweich-Reihenfolge: Modelle mit großzügigerem TPM-Fenster. */
+const GROQ_FALLBACK_PREFERENCE = [
+  "openai/gpt-oss-120b",
+  "moonshotai/kimi-k2-instruct",
+  "qwen/qwen3-32b",
+];
+
+/**
  * Ausweichmodelle für Groq: ausschließlich tool-fähige Modelle aus der
  * dynamischen /models-Liste des Keys (bei /connect gespeichert) – niemals
  * hartcodierte IDs, die beim Provider inzwischen 404 model_not_found liefern.
+ * Modelle mit engen Limiten fliegen raus, großzügige stehen vorn.
  */
 export function groqFallbackModels(config: CkConfig, current = config.model): string[] {
   const catalog = config.providers.groq?.models ?? [];
-  return [...new Set(catalog.filter((model) => model && model !== current && isChatCapableModel(model)))];
+  const rank = (model: string): number => {
+    const index = GROQ_FALLBACK_PREFERENCE.indexOf(model.toLowerCase());
+    return index === -1 ? GROQ_FALLBACK_PREFERENCE.length : index;
+  };
+  return [
+    ...new Set(
+      catalog.filter(
+        (model) => model && model !== current && isChatCapableModel(model) && !GROQ_TIGHT_LIMIT_MODEL.test(model),
+      ),
+    ),
+  ].sort((a, b) => rank(a) - rank(b));
 }
 
 /** Kurzer TUI-Hinweis, bevor auf ein Rate-Limit gewartet wird. */

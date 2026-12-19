@@ -7,7 +7,7 @@ import { experimental_createSteering } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import type { AgentEvent } from "../src/agent/events.js";
 import { renderDiff } from "../src/agent/diff.js";
-import { AgentSession, runAgentTurn } from "../src/agent/engine.js";
+import { AgentSession, runAgentTurn, slimMessagesForRetry } from "../src/agent/engine.js";
 import { formatSubAgentResult, runSubAgent } from "../src/agent/subAgent.js";
 import {
   createAgentTools,
@@ -120,6 +120,37 @@ try {
   {
     const { prompt } = await runWithTool(tools, "readFile", { path: "needle.txt" });
     check(prompt.includes("tief versteckt"), "readFile findet unvollständigen Pfad über git ls-files");
+  }
+
+  // 1c) 413 "Request too large": Verlauf kürzen und einmal schlanker wiederholen.
+  {
+    let calls = 0;
+    const flaky = new MockLanguageModelV4({
+      doStream: () => {
+        calls++;
+        if (calls === 1) throw new Error("413 Request too large for model 'openai/gpt-oss-20b'");
+        return textStream("nach dem Retry");
+      },
+    });
+    const session = new AgentSession({ model: flaky, system: "test-system" });
+    const answer = await session.runTurn("lange frage");
+    check(answer === "nach dem Retry", "413 wird nach dem Retry beantwortet");
+    check(calls === 2, "413 löst genau einen Retry mit schlankerem Payload aus");
+
+    const slimmed = slimMessagesForRetry([
+      { role: "user", content: "alt" },
+      {
+        role: "tool",
+        content: [
+          { type: "tool-result", toolCallId: "x", toolName: "readFile", output: { type: "text", value: "y".repeat(5000) } },
+        ],
+      },
+      { role: "user", content: "turn 2" },
+      { role: "user", content: "turn 3" },
+    ]);
+    const slimJson = JSON.stringify(slimmed);
+    check(!slimJson.includes("y".repeat(400)), "Alte Tool-Ausgaben werden für den Retry stark gekürzt");
+    check(slimJson.includes("turn 3"), "Die letzten Turns bleiben für den Retry vollständig");
   }
 
   // 2) writeFile außerhalb des Projekts: Ja / Nein / Alle in dieser Session

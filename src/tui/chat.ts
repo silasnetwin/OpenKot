@@ -4400,7 +4400,7 @@ Bei Konflikten gilt diese Datei.
       "",
       hint(
         "Tabs: Ctrl+T neu · Ctrl+W schließen · /tab <n>, Alt+1…9, Alt+←/→ oder Ctrl+PageUp/Down wechseln · Klick auf Tab, [×] oder [+]. " +
-          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Shift+Maus markiert Text · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
+          "@datei hängt Dateien als Smart Context an. Tab übernimmt Ghost-Text · Ctrl+J neue Zeile · Ctrl+P Einstellungen · Ctrl+K Befehle · Maus markiert Chat · Ctrl+E Nachrichten-Auswahl · Esc Esc Rewind.",
       ),
       hint(
         "Eingabe: Shift+←→/↑↓/Pos1/Ende markiert · Ctrl+Shift+←→ wortweise · Ctrl+A alles · Ctrl+C/X/V kopieren/ausschneiden/einfügen · Ctrl+Z/Y rückgängig/wiederholen · Ctrl+Backspace/Entf löscht Wörter.",
