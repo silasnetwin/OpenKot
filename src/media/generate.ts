@@ -213,7 +213,7 @@ function systemTts(text: string, dir: string): GeneratedMedia | null {
       `$synth.Speak('${escapedText}')`,
       "$synth.Dispose()",
     ].join("; ");
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], {
       timeout: 180_000,
       windowsHide: true,
       stdio: "ignore",

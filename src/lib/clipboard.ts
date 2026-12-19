@@ -17,6 +17,8 @@ export function copyToClipboard(text: string): boolean {
             [
               "-NoProfile",
               "-NonInteractive",
+              "-WindowStyle",
+              "Hidden",
               "-Command",
               "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $input | Set-Clipboard",
             ],

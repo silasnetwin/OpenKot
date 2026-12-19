@@ -109,6 +109,7 @@ import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui
 import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 import { applyTheme } from "../src/ui/themes.js";
+import { resolveOnPath } from "../src/lib/proc.js";
 import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
 
 let checks = 0;
@@ -1799,6 +1800,32 @@ function check(condition: boolean, label: string): void {
     offenders.length === 0,
     `Alle Kindprozesse laufen über src/lib/proc.ts (windowsHide) – direkt: ${offenders.join(", ")}`,
   );
+}
+
+// 20) Prozess-Policy: PATH-Lookup in Node, keine Shell-Fenster.
+{
+  check(resolveOnPath("node") !== null, "PATH-Lookup findet node ohne Subprozess");
+  check(resolveOnPath("openkot-gibt-es-definitiv-nicht") === null, "Unbekanntes Kommando liefert null");
+
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts")) files.push(full);
+    }
+  };
+  walk(join(process.cwd(), "src"));
+  const sources = files.map((file) => ({ file, text: readFileSync(file, "utf8") }));
+  const shellTrue = sources.filter(({ text }) => /shell:\s*true/.test(text));
+  check(shellTrue.length === 0, `Kein shell:true mehr: ${shellTrue.map((entry) => entry.file).join(", ")}`);
+  const finders = sources.filter(({ text }) => /["'](where|which)["']/.test(text));
+  check(finders.length === 0, `Kein where/which-Subprozess mehr: ${finders.map((entry) => entry.file).join(", ")}`);
+  const powershell = sources.filter(({ text }) => /["'](powershell|pwsh)(\.exe)?["']/i.test(text));
+  const exposed = powershell.filter(
+    ({ text }) => !/-NoProfile/.test(text) || !/-NonInteractive/.test(text) || !/-WindowStyle/.test(text),
+  );
+  check(exposed.length === 0, `PowerShell-Aufrufe laufen versteckt: ${exposed.map((entry) => entry.file).join(", ")}`);
 }
 
 console.log(`\n✓ ${checks} Checks bestanden`);

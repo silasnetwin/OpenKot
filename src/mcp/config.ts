@@ -1,4 +1,4 @@
-import { spawnSync } from "../lib/proc.js";
+import { resolveOnPath } from "../lib/proc.js";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -273,12 +273,8 @@ export function upsertServerInConfig(path: string, name: string, config: McpServ
 }
 
 function binaryOnPath(command: string): boolean {
-  const finder = process.platform === "win32" ? "where" : "which";
-  try {
-    return spawnSync(finder, [command], { stdio: "ignore", windowsHide: true, timeout: 2000 }).status === 0;
-  } catch {
-    return false;
-  }
+  // Direkt über PATH/PATHEXT suchen – kein where/which-Subprozess (Fenster!).
+  return resolveOnPath(command) !== null;
 }
 
 /**
@@ -305,17 +301,8 @@ export function resolveSpawnCommand(
   const finder =
     options.onPath ??
     ((name: string): string[] => {
-      try {
-        const result = spawnSync("where", [name], { encoding: "utf8", timeout: 2000 });
-        return result.status === 0
-          ? String(result.stdout)
-              .split(/\r?\n/)
-              .map((line) => line.trim())
-              .filter(Boolean)
-          : [];
-      } catch {
-        return [];
-      }
+      const found = resolveOnPath(name);
+      return found ? [found] : [];
     });
   const candidates = finder(command);
   const extension = (path: string): string => (path.match(/\.(exe|cmd|bat|com)$/i)?.[1] ?? "").toLowerCase();

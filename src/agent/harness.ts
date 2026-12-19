@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "../lib/proc.js";
+import { resolveOnPath, spawn } from "../lib/proc.js";
 
 /**
  * Multi-Harness: erkennt vorhandene CLI-Agenten (opencode, claude, codex, muse)
@@ -27,24 +27,12 @@ export interface DetectedHarness extends HarnessInfo {
   installed: boolean;
 }
 
-/** Ist ein Kommando im PATH? where/which zuerst, --version als Fallback. */
+/** Ist ein Kommando im PATH? Reiner Node-Lookup über PATH/PATHEXT, kein Subprozess. */
 export function commandAvailable(command: string): boolean {
-  const finder = process.platform === "win32" ? "where" : "which";
-  try {
-    const result = spawnSync(finder, [command], { stdio: "ignore", windowsHide: true, timeout: 2000 });
-    if (result.status === 0) return true;
-  } catch {
-    // Finder fehlt – Fallback probieren.
-  }
-  try {
-    const result = spawnSync(command, ["--version"], { stdio: "ignore", windowsHide: true, timeout: 3000 });
-    return result.status === 0;
-  } catch {
-    return false;
-  }
+  return resolveOnPath(command) !== null;
 }
 
-/** Prüft alle Harness-CLIs – synchron, aber schnell (where/which). */
+/** Prüft alle Harness-CLIs – synchron und ohne Subprozess beim Start. */
 export function detectHarnesses(): DetectedHarness[] {
   return HARNESSES.map((harness) => ({ ...harness, installed: commandAvailable(harness.command) }));
 }

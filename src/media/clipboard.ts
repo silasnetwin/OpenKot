@@ -67,7 +67,7 @@ export function readClipboardImage(targetDir: string, deps: ClipboardDeps = {}):
       "if ($img -eq $null) { exit 1 }",
       `$img.Save('${escaped}', [System.Drawing.Imaging.ImageFormat]::Png)`,
     ].join("; ");
-    const result = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-STA", "-Command", script]);
+    const result = run("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-STA", "-Command", script]);
     return result.status === 0 ? path : null;
   }
 
@@ -91,9 +91,11 @@ export function readClipboardText(deps: ClipboardDeps = {}): string | null {
           [
             "-NoProfile",
             "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-Command",
             // Ohne UTF-8-Ausgabe liefert Windows PowerShell Umlaute in der
-            // OEM-Codepage (z. B. CP850) – Node würde sie als kaputte Zeichen lesen.
+            // OEM-Codepage (z. B. CP850) - Node würde sie als kaputte Zeichen lesen.
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
           ],
         ]
@@ -110,7 +112,7 @@ export function playAudioFile(path: string, platform: NodeJS.Platform = process.
   if (platform === "win32") {
     const escaped = path.replace(/'/g, "''");
     const script = `$player = New-Object System.Media.SoundPlayer '${escaped}'; $player.PlaySync()`;
-    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+    const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script], {
       timeout: 120_000,
       windowsHide: true,
       stdio: "ignore",

@@ -180,6 +180,8 @@ function windowsGpu(): GpuInfo | null {
     [
       "-NoProfile",
       "-NonInteractive",
+      "-WindowStyle",
+      "Hidden",
       "-Command",
       "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress",
     ],

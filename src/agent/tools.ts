@@ -933,8 +933,13 @@ function makeRunCommandTool(runtime: ToolRuntime) {
       try {
         const result = await new Promise<{ code: number | null; output: string; timedOut: boolean }>(
           (resolvePromise) => {
-            const child = spawn(command, [], {
-              shell: true,
+            // Explizite Shell statt der Shell-Option – unter Windows cmd.exe
+            // mit windowsHide (kein aufblitzendes Konsolenfenster).
+            const [shellFile, shellArgs] =
+              process.platform === "win32"
+                ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command]]
+                : ["/bin/sh", ["-c", command]];
+            const child = spawn(shellFile, shellArgs, {
               cwd: workdir,
               stdio: ["ignore", "pipe", "pipe"],
             });

@@ -1,4 +1,6 @@
 import { execFile as nodeExecFile, execFileSync as nodeExecFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { spawn as crossSpawn, spawnSync as crossSpawnSync } from "cross-spawn";
 import type {
   ChildProcess,
@@ -51,4 +53,26 @@ export function execFile(
       else resolvePromise({ stdout: String(stdout), stderr: String(stderr) });
     });
   });
+}
+
+/**
+ * Sucht ein Kommando direkt über PATH/PATHEXT (Windows) – ohne `where` oder
+ * `which` als Subprozess. Liefert den vollen Pfad oder null.
+ */
+export function resolveOnPath(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (!command) return null;
+  const win = process.platform === "win32";
+  // Expliziter Pfad bleibt wie er ist.
+  if (/[\\/]/.test(command)) return existsSync(command) ? command : null;
+  const pathVar = env.PATH ?? env.Path ?? "";
+  const exts = win ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+  for (const dir of pathVar.split(win ? ";" : ":")) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const suffix = win && !command.toLowerCase().endsWith(ext.toLowerCase()) ? ext : "";
+      const candidate = join(dir, `${command}${suffix}`);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
