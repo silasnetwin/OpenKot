@@ -189,7 +189,7 @@ import { SessionStats, taskBar } from "../src/tui/stats.js";
 import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
-import { parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
+import { KeyStream, parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
 import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
 import {
   createSettingsState,
@@ -2385,6 +2385,32 @@ try {
     check(wheelDirection(64) === 1 && wheelDirection(65) === -1, "Rad-Richtung aus dem Button-Code");
     check(wheelDirection(68) === 1 && wheelDirection(69) === -1, "Shift/Ctrl-Bits ändern die Rad-Richtung nicht");
     check(wheelDirection(0) === 0 && wheelDirection(35) === 0, "Normale Klicks sind kein Rad");
+
+    // In Chunks zerrissene Mausrad-Salve: kein einziges Zeichen darf als Text landen.
+    const chunked = new KeyStream();
+    const splitKeys = [...chunked.feed("\x1b[<64;22"), ...chunked.feed(";43M")];
+    check(splitKeys.every((key) => key.name !== "char"), "Zerrissene Mausrad-Salve erzeugt keine char-Events");
+    check(
+      splitKeys.length === 1 && splitKeys[0].name === "mouse" && splitKeys[0].mouse?.button === 64,
+      "Mausrad wird erst nach dem vollständigen zweiten Chunk erkannt",
+    );
+    check(chunked.pending === "", "Puffer ist nach der Mausrad-Salve leer");
+
+    // Verwaiste SGR-Reste (ESC ging im Vorchunk verloren) werden geschluckt.
+    check(parseAll("[55555;22;43M").length === 0, "Verwaister SGR-Maus-Rest wird geschluckt");
+    check(parseAll("[<64;22;43M").length === 0, "Verwaister SGR-Maus-Rest mit < wird geschluckt");
+    const tail = new KeyStream();
+    check(tail.feed("[<64;22").length === 0, "Unvollständiger Maus-Rest wird gepuffert");
+    check(tail.feed(";43M").length === 0, "Vollständiger Maus-Rest bleibt stumm");
+    check(tail.pending === "", "Puffer ist nach dem Maus-Rest leer");
+
+    // Timeout-Fälle: alleiniges Esc ausliefern, normalen Text freigeben.
+    const lone = new KeyStream();
+    lone.feed("\x1b");
+    check(lone.expire()[0]?.name === "escape", "Alleiniges Esc wird nach Timeout ausgeliefert");
+    const typed = new KeyStream();
+    typed.feed("[12");
+    check(typed.expire().map((key) => key.text ?? "").join("") === "[12", "Nicht-Maus-Text wird nach Timeout freigegeben");
   }
 
   // ── Mausrad-Scrollen: Position bleibt bei neuem Stream-Text stehen ─

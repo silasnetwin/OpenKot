@@ -1,158 +1,9 @@
 import { StringDecoder } from "node:string_decoder";
+import { KeyStream, type Key } from "./keys.js";
 
-export type KeyName =
-  | "char"
-  | "paste"
-  | "mouse"
-  | "alt"
-  | "enter"
-  | "newline"
-  | "escape"
-  | "tab"
-  | "backspace"
-  | "delete"
-  | "left"
-  | "right"
-  | "up"
-  | "down"
-  | "home"
-  | "end"
-  | "page-up"
-  | "page-down"
-  | "ctrl-a"
-  | "ctrl-b"
-  | "ctrl-d"
-  | "ctrl-e"
-  | "ctrl-f"
-  | "ctrl-g"
-  | "ctrl-h"
-  | "ctrl-k"
-  | "ctrl-l"
-  | "ctrl-n"
-  | "ctrl-p"
-  | "ctrl-r"
-  | "ctrl-s"
-  | "ctrl-t"
-  | "ctrl-u"
-  | "ctrl-v"
-  | "ctrl-w"
-  | "ctrl-x"
-  | "ctrl-y"
-  | "ctrl-z"
-  | "ctrl-c"
-  | "ctrl-tab"
-  | "ctrl-left"
-  | "ctrl-right"
-  | "ctrl-backspace"
-  | "ctrl-delete"
-  | "ctrl-page-up"
-  | "ctrl-page-down"
-  | "alt-up"
-  | "alt-down"
-  | "alt-left"
-  | "alt-right"
-  | "backtab"
-  | "shift-left"
-  | "shift-right"
-  | "shift-up"
-  | "shift-down"
-  | "shift-home"
-  | "shift-end"
-  | "ctrl-shift-left"
-  | "ctrl-shift-right"
-  | "f1";
-
-export interface MouseInfo {
-  /** Roher Button-Code (0 = links, 64/65 = Wheel). */
-  button: number;
-  /** 1-basierte Spalte/Zeile wie vom Terminal gemeldet. */
-  x: number;
-  y: number;
-  release: boolean;
-}
-
-export interface Key {
-  name: KeyName;
-  /** Bei "char": das Zeichen (Graphem-Cluster). Bei "paste": der eingefügte Text. Bei "alt": das Zeichen nach ESC. */
-  text?: string;
-  mouse?: MouseInfo;
-}
-
-const CTRL_NAMES: Record<string, KeyName> = {
-  "\x01": "ctrl-a",
-  "\x02": "ctrl-b",
-  "\x03": "ctrl-c",
-  "\x04": "ctrl-d",
-  "\x05": "ctrl-e",
-  "\x06": "ctrl-f",
-  "\x07": "ctrl-g",
-  "\x08": "ctrl-backspace",
-  "\x0b": "ctrl-k",
-  "\x0c": "ctrl-l",
-  "\x0e": "ctrl-n",
-  "\x10": "ctrl-p",
-  "\x12": "ctrl-r",
-  "\x13": "ctrl-s",
-  "\x14": "ctrl-t",
-  "\x15": "ctrl-u",
-  "\x16": "ctrl-v",
-  "\x17": "ctrl-w",
-  "\x18": "ctrl-x",
-  "\x19": "ctrl-y",
-  "\x1a": "ctrl-z",
-};
-
-const CSI_KEYS: Record<string, KeyName> = {
-  A: "up",
-  B: "down",
-  C: "right",
-  D: "left",
-  H: "home",
-  F: "end",
-  "1~": "home",
-  "7~": "home",
-  "4~": "end",
-  "8~": "end",
-  "3~": "delete",
-  "5~": "page-up",
-  "6~": "page-down",
-  // Modifier-Varianten (Ctrl+Pfeil, Ctrl+Entf, Ctrl+Tab, Ctrl+PageUp/Down).
-  "1;5C": "ctrl-right",
-  "1;5D": "ctrl-left",
-  "3;5~": "ctrl-delete",
-  "5;5~": "ctrl-page-up",
-  "6;5~": "ctrl-page-down",
-  "9;5u": "ctrl-tab",
-  "27;5;9~": "ctrl-tab",
-  // Alt+Pfeil (Queue sortieren, Tab wechseln): Modifier 3.
-  "1;3A": "alt-up",
-  "1;3B": "alt-down",
-  "1;3C": "alt-right",
-  "1;3D": "alt-left",
-  // Shift+Pfeil/Home/End (Modifier 2) für Text-Selektion in der Eingabe.
-  "1;2A": "shift-up",
-  "1;2B": "shift-down",
-  "1;2C": "shift-right",
-  "1;2D": "shift-left",
-  "1;2H": "shift-home",
-  "1;2F": "shift-end",
-  "7;2~": "shift-home",
-  "8;2~": "shift-end",
-  // Ctrl+Shift+Pfeil (Modifier 6): wortweise markieren.
-  "1;6C": "ctrl-shift-right",
-  "1;6D": "ctrl-shift-left",
-  // Shift+Tab (Rückwärts-Tab, kommt als ESC [ Z).
-  Z: "backtab",
-  // F1 als sicherer Alternativ-Trigger für die Befehlspalette.
-  "11~": "f1",
-  P: "f1",
-};
-
-const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
-
-const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const PASTE_START = "\x1b[200~";
-const PASTE_END = "\x1b[201~";
+// Öffentliche Fassade bleibt term.js: Parser und Typen kommen aus keys.ts.
+export { KeyStream, parseKeySequence, wheelDirection } from "./keys.js";
+export type { Key, KeyName, MouseInfo, ParsedKey } from "./keys.js";
 
 /**
  * Nur reine Klicks (1000) + SGR-Koordinaten (1006). Motion-Tracking
@@ -164,6 +15,13 @@ const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
 
 /** Verlässt den Alt-Screen, schaltet Maus & Bracketed Paste ab, zeigt den Cursor. */
 const RESTORE_SEQUENCE = `${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
+
+/** Kurze Wartezeit für echtes alleiniges Esc (danach ist es ein Escape-Druck). */
+const ESCAPE_TIMEOUT_MS = 15;
+/** Sicherheitsnetz für unvollständige CSI-/SS3-Sequenzen – nie ewig puffern. */
+const SEQUENCE_TIMEOUT_MS = 100;
+/** Hält einen möglichen verwaisten SGR-Maus-Rest kurz zurück. */
+const MOUSE_TAIL_TIMEOUT_MS = 15;
 
 /** Ist die Vollbild-TUI gerade im Alternate Screen? */
 let altScreenActive = false;
@@ -232,115 +90,14 @@ export function installTerminalGuards(): () => void {
   };
 }
 
-export interface ParsedKey {
-  key: Key;
-  /** Rest des Buffers nach dem Key. */
-  rest: string;
-}
-
-/**
- * Mausrad-Richtung aus dem SGR-Button-Code: 1 = hoch, -1 = runter, 0 = kein Rad.
- * Bit 6 (64) markiert das Rad, das niederwertigste Bit die Richtung; Shift-,
- * Ctrl- und Alt-Bits (4/8/16) werden ignoriert.
- */
-export function wheelDirection(button: number): 1 | -1 | 0 {
-  if ((button & 64) === 0) return 0;
-  return (button & 1) === 0 ? 1 : -1;
-}
-
-/**
- * Parst genau einen Key vom Anfang des Buffers – rein und ohne Terminal-Zustand.
- *
- * Die Eingabe ist bereits UTF-8-dekodiert (StringDecoder im Terminal):
- * mehrbytige Zeichen wie ä, ö, ü, ß oder € kommen als vollständige
- * Graphem-Cluster an und werden hier nie durch Byte- oder Alt-Masken
- * verstümmelt – sie landen unverändert als { name: "char", text } bzw.
- * im Paste-Text. null = Sequenz ist noch unvollständig (mehr Daten abwarten).
- */
-export function parseKeySequence(input: string): ParsedKey | null {
-  let buffer = input;
-  while (buffer) {
-    if (buffer.startsWith(PASTE_START)) {
-      const end = buffer.indexOf(PASTE_END);
-      if (end < 0) return null; // warten, bis die Einfügung komplett ist
-      return {
-        key: { name: "paste", text: buffer.slice(PASTE_START.length, end) },
-        rest: buffer.slice(end + PASTE_END.length),
-      };
-    }
-
-    // SGR-Maus (1006): \x1b[<button;x;yM/m – erst parsen, wenn sie komplett ist.
-    if (buffer.startsWith("\x1b[<")) {
-      const mouse = MOUSE_PATTERN.exec(buffer);
-      if (!mouse) return null;
-      return {
-        key: {
-          name: "mouse",
-          mouse: {
-            button: Number(mouse[1]),
-            x: Number(mouse[2]),
-            y: Number(mouse[3]),
-            release: mouse[4] === "m",
-          },
-        },
-        rest: buffer.slice(mouse[0].length),
-      };
-    }
-
-    if (buffer[0] === "\x1b") {
-      if (buffer.length === 1) return null; // entscheidet der Escape-Timer
-      if (buffer[1] === "[") {
-        const match = /^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(buffer);
-        if (!match) {
-          // Unbekannte/abgeschnittene Sequenz: bei Überlänge verwerfen, sonst warten.
-          if (buffer.length > 12) return { key: { name: "escape" }, rest: buffer.slice(2) };
-          return null;
-        }
-        buffer = buffer.slice(match[0].length);
-        const name = CSI_KEYS[`${match[1]}${match[2]}`];
-        if (name) return { key: { name }, rest: buffer };
-        continue; // unbekannte Sequenz still überspringen
-      }
-      if (buffer[1] === "O") {
-        if (buffer.length < 3) return null;
-        const name = CSI_KEYS[buffer[2]];
-        buffer = buffer.slice(3);
-        if (name) return { key: { name }, rest: buffer };
-        continue;
-      }
-      // Alt+Zeichen (Alt+1 … Alt+9 wechselt Tabs): Zeichen mitliefern.
-      const first = segmenter.segment(buffer.slice(1))[Symbol.iterator]().next().value as
-        | { segment: string }
-        | undefined;
-      if (!first) return null;
-      return { key: { name: "alt", text: first.segment }, rest: buffer.slice(1 + first.segment.length) };
-    }
-
-    const char = buffer[0];
-    if (char === "\r") return { key: { name: "enter" }, rest: buffer.slice(1) };
-    if (char === "\n") return { key: { name: "newline" }, rest: buffer.slice(1) };
-    if (char === "\t") return { key: { name: "tab" }, rest: buffer.slice(1) };
-    if (char === "\x7f") return { key: { name: "backspace" }, rest: buffer.slice(1) };
-    const ctrl = CTRL_NAMES[char];
-    if (ctrl) return { key: { name: ctrl }, rest: buffer.slice(1) };
-
-    // Ein ganzes Graphem-Cluster (Umlaut, Emoji …) einsammeln – nie ein halbes Zeichen.
-    const first = segmenter.segment(buffer)[Symbol.iterator]().next().value as
-      | { segment: string }
-      | undefined;
-    if (!first) return null;
-    return { key: { name: "char", text: first.segment }, rest: buffer.slice(first.segment.length) };
-  }
-  return null;
-}
-
 /**
  * Rohes Terminal: Alternate Screen, Raw Mode, Tastatur-Parsing.
  * Liefert Keys als AsyncIterator – Escape-Sequenzen werden aus chunks zusammengesetzt.
  */
 export class Terminal {
   private decoder = new StringDecoder("utf8");
-  private buffer = "";
+  /** Puffert in Chunks zerrissene Escape-/Maus-Sequenzen. */
+  private stream = new KeyStream();
   private queue: Key[] = [];
   private waiters: Array<(key: Key | null) => void> = [];
   private escapeTimer: NodeJS.Timeout | null = null;
@@ -368,35 +125,29 @@ export class Terminal {
     // UTF-8 immer über den StringDecoder: mehrbytige Zeichen (ä, ö, ü, ß, €)
     // können so nie zwischen zwei Chunks in der Mitte zerrissen werden.
     // Falls stdin doch einmal im String-Modus ist, den String direkt übernehmen.
-    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
-
-    let key: Key | null;
-    while ((key = this.parseOne())) this.emit(key);
-
-    // Ein einzelnes ESC könnte ein einsamer Escape-Druck sein – kurz warten, ob noch was kommt.
-    if (this.buffer === "\x1b") {
-      this.escapeTimer = setTimeout(() => {
-        this.escapeTimer = null;
-        if (this.buffer === "\x1b") {
-          this.buffer = "";
-          this.emit({ name: "escape" });
-        }
-      }, 60);
-    }
+    const text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
+    for (const key of this.stream.feed(text)) this.emit(key);
+    this.schedulePending();
   };
 
-  private take(count: number): string {
-    const value = this.buffer.slice(0, count);
-    this.buffer = this.buffer.slice(count);
-    return value;
-  }
-
-  /** Entnimmt genau einen Key vom Anfang des Buffers – null, wenn mehr Daten nötig sind. */
-  private parseOne(): Key | null {
-    const parsed = parseKeySequence(this.buffer);
-    if (!parsed) return null;
-    this.buffer = parsed.rest;
-    return parsed.key;
+  /**
+   * Unvollständigen Rest am Chunk-Ende kurz halten: alleiniges Esc wird nach
+   * 15 ms ausgeliefert, eine hängende CSI-Sequenz nach 100 ms verworfen und
+   * ein möglicher Maus-Rest nach 15 ms als Text freigegeben.
+   */
+  private schedulePending(): void {
+    const pending = this.stream.pending;
+    if (!pending) return;
+    const delay =
+      pending === "\x1b"
+        ? ESCAPE_TIMEOUT_MS
+        : pending.startsWith("\x1b")
+          ? SEQUENCE_TIMEOUT_MS
+          : MOUSE_TAIL_TIMEOUT_MS;
+    this.escapeTimer = setTimeout(() => {
+      this.escapeTimer = null;
+      for (const key of this.stream.expire()) this.emit(key);
+    }, delay);
   }
 
   private emit(key: Key): void {
