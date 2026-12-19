@@ -1,5 +1,5 @@
 import chalk from "chalk";
-import { apiKeyFor, OPENCODE_BASE_URL, type CkConfig, type ProviderName } from "../agent/config.js";
+import { apiKeyFor, isChatCapableModel, OPENCODE_BASE_URL, type CkConfig, type ProviderName } from "../agent/config.js";
 import { providerPreset, type CloudModel } from "../agent/providerPresets.js";
 import { bold, brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
@@ -164,6 +164,8 @@ export function cloudRowsFor(provider: ProviderName, config: CkConfig, cloud?: H
     add({ model: entry.model, label: entry.label, badge: presetBadge(provider), detail: presetDetail(provider) });
   }
   for (const model of config.providers[provider]?.models ?? []) {
+    // Alte gespeicherte Listen können Whisper/Guard/TTS noch enthalten.
+    if (!isChatCapableModel(model)) continue;
     add({ model, label: model, badge: presetBadge(provider), detail: presetDetail(provider) });
   }
   const preset = providerPreset(provider);

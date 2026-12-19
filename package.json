@@ -1,6 +1,6 @@
 {
   "name": "openkot",
-  "version": "0.41.3",
+  "version": "0.41.4",
   "description": "ok – openKot: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
   "bin": {

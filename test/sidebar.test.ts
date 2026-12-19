@@ -8,6 +8,7 @@ import {
   ConfigError,
   DEFAULT_MODELS,
   groqFallbackModels,
+  isChatCapableModel,
   isFreeOpenCodeModel as isFreeFromConfig,
   opencodeApiKeyFor,
   PROVIDERS,
@@ -783,11 +784,24 @@ function check(condition: boolean, label: string): void {
       { id: "whisper-large-v3" },
       { id: "openai/gpt-oss-120b" },
       { id: "qwen/qwen3.8-27b" },
+      { id: "meta-llama/llama-guard-4-12b" },
+      { id: "playai-tts" },
+      { id: "canopylabs/orpheus-v1-english" },
+      { id: "nomic-embed-text-v1.5" },
+      { id: "openai/gpt-oss-safeguard-20b" },
+      { id: "llama-3.2-11b-vision-preview" },
     ],
   });
   check(groqEntries[0].model === "openai/gpt-oss-120b", "Kuratierte Groq-Favoriten stehen vorn");
-  check(groqEntries.every((entry) => !entry.model.includes("whisper")), "Whisper fliegt aus dem Chat-Hub");
+  check(
+    groqEntries.every((entry) => !/(whisper|guard|tts|playai|orpheus|embed|moderation|vision-preview)/i.test(entry.model)),
+    "Nicht-Tool-fähige Modelle fliegen aus dem Chat-Hub",
+  );
   check(groqEntries.every((entry) => entry.free), "Groq-Modelle sind Free-Tier");
+  check(
+    !isChatCapableModel("whisper-large-v3") && isChatCapableModel("openai/gpt-oss-120b"),
+    "Chat-Fähigkeit wird an der Modell-ID erkannt",
+  );
   check(
     !providerPreset("groq")?.freeModels.includes("llama-3.3-70b-versatile"),
     "Veraltetes llama-3.3-70b-versatile ist aus dem Groq-Preset entfernt",
@@ -839,11 +853,11 @@ function check(condition: boolean, label: string): void {
   const keyed = {
     provider: "groq",
     model: "openai/gpt-oss-120b",
-    providers: { groq: { apiKey: "gsk_test", models: ["qwen/qwen3-32b"] } },
+    providers: { groq: { apiKey: "gsk_test", models: ["qwen/qwen3-32b", "whisper-large-v3"] } },
   } as CkConfig;
   check(
     groqFallbackModels(keyed).join(",") === "qwen/qwen3-32b",
-    "Groq-Ausweichmodelle kommen nur aus der dynamischen /models-Liste",
+    "Groq-Ausweichmodelle kommen nur aus der dynamischen /models-Liste und sind tool-fähig",
   );
   check(
     groqFallbackModels({ provider: "groq", model: "openai/gpt-oss-120b", providers: {} } as CkConfig).length === 0,
@@ -858,6 +872,7 @@ function check(condition: boolean, label: string): void {
   const hubText = stripAnsi(renderModelHub(hubState, 120, keyed).join("\n"));
   check(hubText.includes("GROQ · FREE TIER") && hubText.includes("GPT-OSS 120B"), "Groq-Katalog erscheint im Hub");
   check(hubText.includes("qwen/qwen3-32b"), "Gespeicherte Modelle aus /connect bleiben sichtbar");
+  check(!hubText.includes("whisper-large-v3"), "Nicht-Tool-fähige gespeicherte Modelle erscheinen nicht im Hub");
   check(hubText.includes("GOOGLE AI STUDIO") && hubText.includes("gemini-2.5-flash-lite"), "AI-Studio-Free-Modelle erscheinen im Hub");
   check(hubText.includes("Bild · Audio · Video nativ"), "Gemini zeigt die multimodalen Fähigkeiten");
   check(

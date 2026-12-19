@@ -1,5 +1,6 @@
 import {
   GROQ_BASE_URL,
+  isChatCapableModel,
   loadConfig,
   OPENROUTER_BASE_URL,
   saveConfig,
@@ -134,13 +135,11 @@ export function parseModelIds(payload: unknown): string[] {
   return parseModelEntries(payload).map((entry) => entry.id);
 }
 
-/** Chat-Modelle von Groq – Whisper/TTS/Guard/Embeddings gehören nicht in den Hub. */
-const GROQ_NON_CHAT = /(whisper|tts|guard|embed)/i;
-
+/** Chat-/Tool-Modelle eines Groq-Katalogs – Whisper/TTS/Guard/Embeddings fliegen raus. */
 export function groqFreeModels(payload: unknown): CloudModel[] {
   const order = new Map<string, number>(GROQ_FREE_MODELS.map((model, index) => [model, index]));
   return [...new Set(parseModelIds(payload))]
-    .filter((model) => !GROQ_NON_CHAT.test(model))
+    .filter(isChatCapableModel)
     .sort((a, b) => (order.get(a) ?? Number.MAX_SAFE_INTEGER) - (order.get(b) ?? Number.MAX_SAFE_INTEGER) || a.localeCompare(b))
     .map((model) => ({ model, label: model, free: true }));
 }
@@ -153,7 +152,7 @@ export function openRouterFreeModels(payload: unknown): CloudModel[] {
   const models: CloudModel[] = [{ model: "openrouter/free", label: "OpenRouter Free", free: true }];
   const seen = new Set(models.map((entry) => entry.model));
   for (const entry of parseModelEntries(payload)) {
-    if (!/:free$/i.test(entry.id) || seen.has(entry.id)) continue;
+    if (!/:free$/i.test(entry.id) || seen.has(entry.id) || !isChatCapableModel(entry.id)) continue;
     seen.add(entry.id);
     models.push({ model: entry.id, label: entry.name?.trim() || entry.id, free: true });
   }

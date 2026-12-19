@@ -147,9 +147,12 @@ import {
   setOpenCodeSessionId,
 } from "../src/agent/config.js";
 import {
+  isModelUnsuitable,
   isRateLimitError,
   isRetryableGroqError,
   isRetryableOpenCodeError,
+  isToolCallingUnsupportedError,
+  resetUnsuitableModels,
   retryAfterMs,
   withModelFallback,
   withOpenCodeFallback,
@@ -1518,6 +1521,55 @@ try {
     check(afterRetry.text === "vom nächsten Groq-Modell", "Nach dem Retry wechselt der Router auf den Kandidaten");
     check(alwaysCalls === 2, "Genau ein Retry auf demselben Modell vor dem Wechsel");
     check(fallbackWaits.length === 1 && fallbackWaits[0] === 4000, "Ohne Retry-After werden 4 s gewartet");
+
+    // 400 „tool calling is not supported": Modell merken und sofort weiter.
+    resetUnsuitableModels();
+    check(
+      isToolCallingUnsupportedError(new Error('400 invalid_request_error: "tool calling" is not supported with this model')),
+      "Tool-Calling-400 wird erkannt",
+    );
+    check(!isToolCallingUnsupportedError(new Error("429 Too Many Requests")), "429 ist kein Tool-Calling-Fehler");
+
+    const noTools = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new Error('400 invalid_request_error: "tool calling" is not supported with this model');
+      },
+      doStream: async () => {
+        throw new Error('400 invalid_request_error: "tool calling" is not supported with this model');
+      },
+    });
+    const limitedMain = new MockLanguageModelV4({
+      doGenerate: async () => {
+        throw new Error("429 rate limit reached");
+      },
+    });
+    const toolTried: string[] = [];
+    const routedTools = withModelFallback(limitedMain, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["whisper-large-v3", "qwen/qwen3-32b"],
+      create: (model) => {
+        toolTried.push(model);
+        return model === "whisper-large-v3" ? noTools : nextModel;
+      },
+      isRetryable: isRetryableGroqError,
+    });
+    const toolsResult = await generateText({ model: routedTools, prompt: "hi" });
+    check(toolsResult.text === "vom nächsten Groq-Modell", "Tool-Calling-400 bricht den Run nicht ab");
+    check(toolTried.join(",") === "whisper-large-v3,qwen/qwen3-32b", "Nach dem 400 wird sofort das nächste Chat-Modell probiert");
+    check(isModelUnsuitable("whisper-large-v3"), "Ungeeignetes Modell wird in der Session gemerkt");
+
+    const secondTried: string[] = [];
+    const routedAgain = withModelFallback(limitedMain, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["whisper-large-v3", "qwen/qwen3-32b"],
+      create: (model) => {
+        secondTried.push(model);
+        return nextModel;
+      },
+      isRetryable: isRetryableGroqError,
+    });
+    await generateText({ model: routedAgain, prompt: "hi" });
+    check(secondTried[0] === "qwen/qwen3-32b", "Gemerktes Modell wird beim nächsten Lauf übersprungen");
   }
 
   // ── MCP-Token-Budget: Blender-Schemas nur bei passendem Prompt ────

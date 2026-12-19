@@ -73,6 +73,34 @@ export function isRateLimitError(error: unknown): boolean {
   return /(^|\D)429(\D|$)|rate.?limit|too many requests|tokens per minute|\bTPM\b/i.test(text);
 }
 
+/**
+ * 400 „tool calling is not supported": Das Modell kann keine Tools – ein
+ * Wechsel auf das nächste Chat-Modell hilft, ein Retry auf demselben nicht.
+ */
+export function isToolCallingUnsupportedError(error: unknown): boolean {
+  const text = errorText(error);
+  return /tool.?calling.{0,40}not supported|not supported.{0,40}tool.?calling|does not support tool|tools? (are|is) not supported/i.test(
+    text,
+  );
+}
+
+/**
+ * Modelle, die in dieser Session kein Tool-Calling konnten (400) – sie werden
+ * nie wieder als Fallback angeboten. Prozessweit, weil eine TUI-Session viele
+ * Router-Instanzen erzeugt.
+ */
+const unsuitableModels = new Set<string>();
+
+/** Session-Merke zurücksetzen (Tests oder bewusst neuer Zustand). */
+export function resetUnsuitableModels(): void {
+  unsuitableModels.clear();
+}
+
+/** Wurde das Modell in dieser Session als nicht tool-fähig erkannt? */
+export function isModelUnsuitable(model: string): boolean {
+  return unsuitableModels.has(model);
+}
+
 /** Retry-After (Sekunden oder HTTP-Datum) aus den Fehler-Headern, falls vorhanden. */
 export function retryAfterMs(error: unknown): number | null {
   const seen = new Set<unknown>();
@@ -172,7 +200,12 @@ export function withModelFallback(model: LanguageModel, options: ModelFallbackOp
   const retryWhen = retry?.when ?? retryable;
   const attempts = retry ? Math.max(1, retry.attempts ?? 2) : 1;
   let preferred = 0;
-  const order = (): number[] => [preferred, ...chain.map((_, index) => index).filter((index) => index !== preferred)];
+  const order = (): number[] => {
+    const all = [preferred, ...chain.map((_, index) => index).filter((index) => index !== preferred)];
+    const usable = all.filter((index) => !unsuitableModels.has(chain[index]));
+    // Alles ungeeignet: den aktuellen trotzdem versuchen, damit der echte Fehler ankommt.
+    return usable.length > 0 ? usable : all.slice(0, 1);
+  };
 
   const waitBeforeRetry = async (
     error: unknown,
@@ -203,6 +236,11 @@ export function withModelFallback(model: LanguageModel, options: ModelFallbackOp
             return result;
           } catch (error) {
             lastError = error;
+            // Modell kann kein Tool-Calling: in der Session merken und sofort weiter.
+            if (isToolCallingUnsupportedError(error)) {
+              unsuitableModels.add(chain[index]);
+              break;
+            }
             if (!retryable(error)) throw error;
             if (attempt >= attempts || !retryWhen(error)) break;
             await waitBeforeRetry(error, chain[index], attempt, params.abortSignal);
@@ -226,6 +264,11 @@ export function withModelFallback(model: LanguageModel, options: ModelFallbackOp
             return result;
           } catch (error) {
             lastError = error;
+            // Modell kann kein Tool-Calling: in der Session merken und sofort weiter.
+            if (isToolCallingUnsupportedError(error)) {
+              unsuitableModels.add(chain[index]);
+              break;
+            }
             if (!retryable(error)) throw error;
             if (attempt >= attempts || !retryWhen(error)) break;
             await waitBeforeRetry(error, chain[index], attempt, params.abortSignal);

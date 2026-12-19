@@ -539,13 +539,25 @@ function requireApiKey(config: CkConfig, provider: ProviderName, hint: string): 
 }
 
 /**
- * Ausweichmodelle für Groq: ausschließlich Modelle aus der dynamischen
- * /models-Liste des Keys (bei /connect gespeichert) – niemals hartcodierte
- * IDs, die beim Provider inzwischen 404 model_not_found liefern.
+ * Kein Chat-/Tool-Modell: Whisper, TTS, Guard, Embeddings, Moderation und
+ * Vision-Preview-Modelle ohne Tool-Calling liefern 400 „tool calling is not
+ * supported" – sie gehören weder in /models noch in die Fallback-Kette.
+ */
+const NON_CHAT_MODEL = /(whisper|guard|tts|playai|orpheus|embed|moderation|vision-preview)/i;
+
+/** Kann das Modell (laut ID) Chat-Completions mit Tool-Calling? */
+export function isChatCapableModel(model: string): boolean {
+  return !NON_CHAT_MODEL.test(model);
+}
+
+/**
+ * Ausweichmodelle für Groq: ausschließlich tool-fähige Modelle aus der
+ * dynamischen /models-Liste des Keys (bei /connect gespeichert) – niemals
+ * hartcodierte IDs, die beim Provider inzwischen 404 model_not_found liefern.
  */
 export function groqFallbackModels(config: CkConfig, current = config.model): string[] {
   const catalog = config.providers.groq?.models ?? [];
-  return [...new Set(catalog.filter((model) => model && model !== current))];
+  return [...new Set(catalog.filter((model) => model && model !== current && isChatCapableModel(model)))];
 }
 
 /** Kurzer TUI-Hinweis, bevor auf ein Rate-Limit gewartet wird. */
