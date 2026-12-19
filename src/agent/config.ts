@@ -543,7 +543,7 @@ function requireApiKey(config: CkConfig, provider: ProviderName, hint: string): 
  * Vision-Preview-Modelle ohne Tool-Calling liefern 400 „tool calling is not
  * supported" – sie gehören weder in /models noch in die Fallback-Kette.
  */
-const NON_CHAT_MODEL = /(whisper|guard|tts|playai|orpheus|embed|moderation|vision-preview)/i;
+const NON_CHAT_MODEL = /(whisper|guard|tts|playai|orpheus|canopylabs|embed|moderation|vision-preview)/i;
 
 /** Kann das Modell (laut ID) Chat-Completions mit Tool-Calling? */
 export function isChatCapableModel(model: string): boolean {

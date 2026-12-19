@@ -296,6 +296,10 @@ try {
   {
     const { prompt } = await runWithTool(tools, "searchCode", { pattern: "Fixture" });
     check(prompt.includes("fixture.txt:2"), "searchCode findet Treffer mit Zeilennummer");
+
+    // Kein Schema-Maximum mehr: große maxResults werden intern geklemmt statt abgelehnt.
+    const oversized = await runWithTool(tools, "searchCode", { pattern: "Fixture", maxResults: 5000 });
+    check(oversized.prompt.includes("fixture.txt:2"), "searchCode akzeptiert maxResults über dem alten Schema-Limit");
   }
 
   // 4) runCommand

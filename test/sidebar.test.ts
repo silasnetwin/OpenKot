@@ -790,17 +790,21 @@ function check(condition: boolean, label: string): void {
       { id: "nomic-embed-text-v1.5" },
       { id: "openai/gpt-oss-safeguard-20b" },
       { id: "llama-3.2-11b-vision-preview" },
+      { id: "canopylabs/orpheus-arabic-saudi" },
+      { id: "canopylabs/sonic-english" },
     ],
   });
   check(groqEntries[0].model === "openai/gpt-oss-120b", "Kuratierte Groq-Favoriten stehen vorn");
   check(
-    groqEntries.every((entry) => !/(whisper|guard|tts|playai|orpheus|embed|moderation|vision-preview)/i.test(entry.model)),
+    groqEntries.every((entry) => !/(whisper|guard|tts|playai|orpheus|canopylabs|embed|moderation|vision-preview)/i.test(entry.model)),
     "Nicht-Tool-fähige Modelle fliegen aus dem Chat-Hub",
   );
   check(groqEntries.every((entry) => entry.free), "Groq-Modelle sind Free-Tier");
   check(
-    !isChatCapableModel("whisper-large-v3") && isChatCapableModel("openai/gpt-oss-120b"),
-    "Chat-Fähigkeit wird an der Modell-ID erkannt",
+    !isChatCapableModel("whisper-large-v3") &&
+      !isChatCapableModel("canopylabs/orpheus-arabic-saudi") &&
+      isChatCapableModel("openai/gpt-oss-120b"),
+    "Chat-Fähigkeit wird an der Modell-ID erkannt (auch canopylabs-TTS)",
   );
   check(
     !providerPreset("groq")?.freeModels.includes("llama-3.3-70b-versatile"),

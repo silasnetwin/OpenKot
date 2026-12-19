@@ -59,7 +59,6 @@ export interface ToolRuntime {
 export type ToolProfile = "review" | "full";
 
 const MAX_READ_BYTES = 400_000;
-const MAX_READ_LINES = 2000;
 /** Große Dateien werden nur noch als Chunk geliefert (nie komplett). */
 const LARGE_FILE_BYTES = 8 * 1024;
 const LARGE_FILE_LINES = 200;
@@ -69,7 +68,6 @@ const READ_CHUNK_LINES = 150;
 const MAX_EXPLICIT_CHUNK_LINES = 400;
 /** So viele Struktur-Einträge (Signaturen) zeigt die Übersicht. */
 const MAX_OUTLINE_ENTRIES = 28;
-const MAX_SEARCH_RESULTS = 120;
 const MAX_GIT_OUTPUT = 80_000;
 const MAX_COMMAND_OUTPUT = 12_000;
 
@@ -263,7 +261,7 @@ function makeReadFileTool(runtime: ToolRuntime) {
       startLine: z.number().int().min(1).optional().describe("Erste Zeile (1-basiert) – bevorzugt"),
       endLine: z.number().int().min(1).optional().describe("Letzte Zeile – bevorzugt zusammen mit startLine"),
       offset: z.number().int().min(1).optional().describe("Alias für startLine"),
-      limit: z.number().int().min(1).max(MAX_READ_LINES).optional().describe("Alias für Zeilenanzahl"),
+      limit: z.number().int().positive().optional().describe("Alias für Zeilenanzahl"),
     }),
     execute: async ({ path, startLine, endLine, offset, limit }) => {
       const resolution = resolveExistingPath(runtime.cwd, path);
@@ -700,9 +698,12 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
       pattern: z.string().describe("Regex oder Suchbegriff"),
       path: z.string().optional().describe("Datei/Ordner, default: Repo"),
       glob: z.string().optional().describe("Filter, z. B. *.ts"),
-      maxResults: z.number().int().min(1).max(MAX_SEARCH_RESULTS).optional().describe("Max. Treffer"),
+      maxResults: z.number().int().positive().optional().describe("Max. Treffer"),
     }),
-    execute: async ({ pattern, path, glob, maxResults = 60 }) => {
+    execute: async ({ pattern, path, glob, maxResults }) => {
+      // Schema bewusst ohne Maximum (Provider-Schema-Checks wie Groq lehnen sonst ab);
+      // die harte Grenze gilt nur intern.
+      const limit = Math.min(200, Math.max(1, maxResults ?? 50));
       const target = path ? resolveInCwd(runtime.cwd, path) : runtime.cwd;
       if (!existsSync(target)) {
         const resolution = resolveExistingPath(runtime.cwd, path ?? "");
@@ -730,7 +731,7 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
         if (rg.code === 1 || !lines) return `Keine Treffer für /${pattern}/.`;
         const all = lines.split(/\r?\n/);
         const capped = all
-          .slice(0, maxResults)
+          .slice(0, limit)
           .map((line) => line.split(runtime.cwd).join(".").replace(/^[.][\\/]/, ""));
         const rest = all.length - capped.length;
         return capped.join("\n") + (rest > 0 ? `\n… (${rest} weitere Treffer)` : "");
@@ -746,14 +747,14 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
         );
         if (!gitGrep.spawnError && gitGrep.code === 0 && gitGrep.stdout.trim()) {
           const all = gitGrep.stdout.trim().split(/\r?\n/);
-          const capped = all.slice(0, maxResults);
+          const capped = all.slice(0, limit);
           const rest = all.length - capped.length;
           return capped.join("\n") + (rest > 0 ? `\n… (${rest} weitere Treffer)` : "");
         }
       }
 
       // Fallback 3: Node-Suche über git ls-files
-      return searchWithRepoFiles(runtime, pattern, target, glob, maxResults);
+      return searchWithRepoFiles(runtime, pattern, target, glob, limit);
     },
   });
 }
