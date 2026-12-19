@@ -1,4 +1,4 @@
-import type { ToneMode } from "./config.js";
+import type { MemoryScopeMode, ToneMode } from "./config.js";
 import { loadMemories, loadProjectRules, loadSouls } from "./context.js";
 import { contextPromptExcerpt, displayContextPath, loadContextForPrompt } from "./contextFile.js";
 
@@ -28,7 +28,7 @@ CONTEXT.md ist das Handoff für den nächsten Chat:
 
 export function baseSystemPrompt(
   cwd: string,
-  options: { think?: boolean; tone?: ToneMode } = {},
+  options: { think?: boolean; tone?: ToneMode; memoryMode?: MemoryScopeMode } = {},
 ): string {
   const tone: ToneMode =
     options.tone === "wurst" || options.tone === "balanced" ? options.tone : "pro";
@@ -51,7 +51,8 @@ export function baseSystemPrompt(
           .join("\n\n---\n\n")}\n</operating-manual>`
       : "";
 
-  const memories = loadMemories(cwd);
+  const memoryMode: MemoryScopeMode = options.memoryMode ?? "hybrid";
+  const memories = loadMemories(cwd, undefined, memoryMode);
   const memoryFacts = memories.flatMap((memory) =>
     memory.entries.map((fact) => `- [${memory.scope === "global" ? "global" : "projekt"}] ${fact}`),
   );

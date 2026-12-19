@@ -15,7 +15,16 @@ import {
   type ToolSet,
 } from "ai";
 import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
-import { buildSpecialContext, addMemory, loadProjectRules, SPECIAL_CONTEXTS } from "../src/agent/context.js";
+import {
+  buildSpecialContext,
+  addMemory,
+  createProjectProfile,
+  ensureGlobalBase,
+  loadProjectRules,
+  loadSouls,
+  SOUL_OVERRIDE_MARKER,
+  SPECIAL_CONTEXTS,
+} from "../src/agent/context.js";
 import { pickSttKeys } from "../src/agent/stt.js";
 import { isInstantSlashCommand } from "../src/tui/slash.js";
 import {
@@ -110,8 +119,10 @@ import { openKotBanner } from "../src/lib/banner.js";
 import { checkForUpdate, compareVersions, updateAvailable, updateSteps } from "../src/lib/updater.js";
 import {
   bestOpenCodeFreeModel,
+  ensureProjectStore,
   OPENCODE_FREE_MODELS,
   openCodeRequestHeaders,
+  projectSlug,
   resolveModel,
   setOpenCodeSessionId,
 } from "../src/agent/config.js";
@@ -260,7 +271,14 @@ try {
     check(buildSpecialContext("log", dir).text.includes("initial commit"), "@log enthält die letzten Commits");
     check(buildSpecialContext("tree", dir).text.includes("a.txt"), "@tree listet die Projektstruktur");
     addMemory("Nutzt pnpm als Paketmanager", "project", dir, home);
-    check(buildSpecialContext("memory", dir).text.includes("pnpm"), "@memory enthält das Langzeitgedächtnis");
+    check(
+      buildSpecialContext("memory", dir, { home }).text.includes("pnpm"),
+      "@memory enthält das Langzeitgedächtnis",
+    );
+    check(
+      !buildSpecialContext("memory", dir, { home, memoryMode: "global-only" }).text.includes("pnpm"),
+      "@memory respektiert global-only (Projekt-Memory bleibt außen vor)",
+    );
     check(buildSpecialContext("tree", join(dir, "gibt-es-nicht")).text.includes("keine Inhalte"), "Fehlende Quelle bleibt stabil");
   }
 
@@ -610,9 +628,19 @@ try {
     const homeLocation = resolveContextLocation(standalone, standalone);
     check(homeLocation.scope === "global", "Im Home greift der globale Fallback");
     check(
-      homeLocation.path.toLowerCase().endsWith(join(".config", "openkot", "context.md")),
-      "Fallback liegt unter ~/.config/openkot",
+      homeLocation.path.toLowerCase().endsWith(join(".openkot", "context.md")),
+      "Fallback liegt unter ~/.openkot",
     );
+
+    // Projekt-Profil .openkot/CONTEXT.md hat Vorrang vor dem Repo-Root.
+    mkdirSync(join(dir, ".openkot"), { recursive: true });
+    writeFileSync(join(dir, ".openkot", "CONTEXT.md"), "# Handoff\n", "utf8");
+    const profileLocation = resolveContextLocation(dir, home);
+    check(
+      profileLocation.path.toLowerCase() === join(dir, ".openkot", "CONTEXT.md").toLowerCase(),
+      ".openkot/CONTEXT.md hat Vorrang",
+    );
+    rmSync(join(dir, ".openkot"), { recursive: true, force: true });
 
     const template = contextTemplate();
     check(template.includes("Projekt-Kontext & Handoff"), "Template trägt den Titel");
@@ -1898,6 +1926,88 @@ try {
     }
   }
 
+  // ── Zweistufige Memory-/Persona-Architektur (~/.openkot + Projekt) ─
+  {
+    const memHome = mkdtempSync(join(tmpdir(), "ok-memhome-"));
+    const project = join(memHome, "projekte", "Mein App");
+    mkdirSync(project, { recursive: true });
+    try {
+      // Globale Basis ~/.openkot/
+      const base = ensureGlobalBase(memHome);
+      check(base === join(memHome, ".openkot"), "Globale Basis ist ~/.openkot");
+      check(
+        existsSync(join(base, "SOUL.md")) && existsSync(join(base, "MEMORY.md")),
+        "Basis enthält SOUL.md und MEMORY.md",
+      );
+      check(
+        existsSync(join(base, "config.json")) && existsSync(join(base, "projects")),
+        "Basis enthält config.json und projects/",
+      );
+
+      // Projekt-Store
+      const store = ensureProjectStore(project, memHome);
+      const slug = projectSlug(project);
+      check(store === join(base, "projects", slug), "Projekt-Store liegt unter projects/<slug>");
+      check(
+        existsSync(join(store, "sessions")) && existsSync(join(store, "project.json")),
+        "Store hat sessions/ und project.json",
+      );
+      check(slug.startsWith("mein-app-"), "Slug ist lesbar aus dem Projektnamen");
+      check(projectSlug(project) === slug, "Slug ist stabil");
+      if (process.platform === "win32") {
+        check(projectSlug(project.toUpperCase()) === slug, "Slug ignoriert Groß-/Kleinschreibung (Windows)");
+      }
+
+      // Scope-Isolation beim Speichern
+      addMemory("liebt TypeScript", "global", project, memHome);
+      addMemory("baut eine TUI", "project", project, memHome);
+      check(
+        readFileSync(join(base, "MEMORY.md"), "utf8").includes("TypeScript"),
+        "Globaler Fakt landet in ~/.openkot/MEMORY.md",
+      );
+      check(
+        readFileSync(join(store, "MEMORY.md"), "utf8").includes("TUI"),
+        "Projekt-Fakt landet im Projekt-Store",
+      );
+      addMemory("nur lokal", "global", project, memHome, "project-only");
+      check(
+        !readFileSync(join(base, "MEMORY.md"), "utf8").includes("nur lokal"),
+        "project-only schreibt nicht global",
+      );
+      addMemory("nur global", "project", project, memHome, "global-only");
+      check(
+        readFileSync(join(base, "MEMORY.md"), "utf8").includes("nur global"),
+        "global-only schreibt global",
+      );
+
+      // Persona-Ebenen: Override verdrängt die globale Seele
+      mkdirSync(join(project, ".openkot"), { recursive: true });
+      writeFileSync(join(project, ".openkot", "SOUL.md"), `${SOUL_OVERRIDE_MARKER}\n# Projekt-Seele\n`, "utf8");
+      const overrideSouls = loadSouls(project, memHome);
+      check(
+        overrideSouls.length === 1 && overrideSouls[0].scope === "local",
+        "Override verdrängt die globale SOUL.md",
+      );
+      writeFileSync(join(project, ".openkot", "SOUL.md"), "# Projekt-Seele (ergänzend)\n", "utf8");
+      check(
+        loadSouls(project, memHome).some((soul) => soul.scope === "global"),
+        "Ohne Marker bleibt die globale Seele erhalten",
+      );
+
+      // /init legt das Profil an
+      rmSync(join(project, ".openkot"), { recursive: true, force: true });
+      const profile = createProjectProfile(project);
+      check(
+        profile.ok &&
+          existsSync(join(project, ".openkot", "SOUL.md")) &&
+          existsSync(join(project, ".openkot", "MEMORY.md")),
+        "/init legt SOUL.md und MEMORY.md im Projekt an",
+      );
+    } finally {
+      rmSync(memHome, { recursive: true, force: true });
+    }
+  }
+
   // ── Theme-System & Settings-Modal ─────────────────────────────────
   {
     check(THEME_NAMES.length === 4, "Vier Theme-Presets");
@@ -1914,14 +2024,19 @@ try {
       autoCompress: true,
       compressThreshold: 80,
       autoApprove: true,
-      memoryScope: "global",
+      memoryScope: "hybrid",
     };
     check(SETTINGS_SECTIONS.length === 5, "Settings hat fünf Sektionen");
     check(settingsRows("theme", values).length === 4, "Theme-Sektion listet alle Presets");
     check(settingsRows("context", values).some((row) => row.value === "an"), "Kontext-Sektion zeigt Auto-Komprimierung");
     check(
-      settingsRows("memory", values).find((row) => row.id === "memory-global")?.current === true,
-      "Memory-Scope ist global",
+      settingsRows("memory", values).find((row) => row.id === "memory-hybrid")?.current === true,
+      "Memory-Scope ist hybrid (Default)",
+    );
+    check(
+      settingsRows("memory", values).some((row) => row.id === "memory-project-only") &&
+        settingsRows("memory", values).some((row) => row.id === "memory-global-only"),
+      "Memory-Scope bietet Isolation und Global-only",
     );
 
     const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });

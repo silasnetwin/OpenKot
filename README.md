@@ -34,19 +34,19 @@
 - **/btw – parallele Nebenfrage** – `/btw <frage>` geht auch mitten in einem laufenden Turn: ein eigener, leichter Read-only-Request mit Repo-Kontext antwortet in einer abgesetzten BTW-Notizkarte (`[Schließen]` oder automatisch weg beim nächsten Turn), ohne die Haupt-Session zu stoppen oder zu verändern.
 - **Sub-Agents** – der Haupt-Agent delegiert über `spawnSubAgent` an isolierte Worker (`research`, `coder`, `reviewer`, `blender`, `mcp`, `general`): eigener Verlauf, eigenes Step-Limit, nur das kompakte Endergebnis plus geänderte Dateien kommen zurück. Mehrere Aufrufe im selben Step laufen parallel, Schreibzugriffe gehen durch dieselbe Bestätigungs-Queue wie im Haupt-Chat, und ein Abbruch des Tabs reißt alle Worker mit. Live-Status im Chat (`┃ ▸ Sub-Agent [research] …`) und in der Sidebar (`SUB-AGENTS (2 aktiv)` mit Spinner); `/subagent <rolle> <aufgabe>` startet auch manuell.
 - **Prompt-Queue** – während der Agent streamt, bleibt die Eingabe offen: `Enter` reiht die Nachricht in die Tab-eigene Warteschlange, `Alt+Enter` (oder `/steer <text>`) injiziert sie per nativem Steering am nächsten Step-Ende als Zwischenanweisung. Die Queue-Leiste über der Eingabe zeigt alle Einträge (`Alt+↑/↓` sortieren, `Alt+X` löschen, `Alt+E` zurück in den Editor), `/queue` öffnet die Verwaltung (`clear`, `pause`, `resume`), und nach dem Turn läuft Element 1 automatisch weiter. `Esc` bricht den Lauf ab, die Queue bleibt erhalten.
-- **Multi-Session** – Chats liegen als JSON unter `~/.config/openkot/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
-- **Command-Palette & Einstellungen** – `Ctrl+K` oder `/commands` öffnet die Palette mit allen Aktionen (neuer Chat, Einstellungen, Theme, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay. `Ctrl+P`, `/settings` oder `/theme` öffnen das Einstellungs-Modal mit Sektionen für Theme, Tonfall, Kontext/Kompression, Berechtigungen und Memory-Scope – alles sofort wirksam und in `~/.config/openkot/config.json` gespeichert.
+- **Multi-Session** – Chats liegen pro Projekt isoliert als JSON unter `~/.openkot/projects/<slug>/sessions/`: `/new`, `/sessions`, `/rename <titel>`.
+- **Command-Palette & Einstellungen** – `Ctrl+K` oder `/commands` öffnet die Palette mit allen Aktionen (neuer Chat, Einstellungen, Theme, Model-Hub, Session laden, Provider verbinden, check, commit, Modell, Stats, Sidebar, Beenden) als schwebendes Overlay. `Ctrl+P`, `/settings` oder `/theme` öffnen das Einstellungs-Modal mit Sektionen für Theme, Tonfall, Kontext/Kompression, Berechtigungen und Memory-Scope – alles sofort wirksam und in `~/.openkot/config.json` gespeichert.
 - **Vier Farb-Themes live** – `amber` (Espresso-Amber-Gold, Standard), `cobalt` (Clean Blue/Slate auf `#0B0E14`), `monochrome` (Minimal Black & White) und `emerald` (Matrix/Terminal Sage auf `#0B0F0D`). Banner, Borders, Badges, Fortschrittsbalken und Highlights folgen dem aktiven Theme ohne Neustart.
-- **Multi-Projekt-Tabs** – jeder Tab hat seinen eigenen Arbeitsordner, eigene Session-History und eigenen Projekt-Kontext. Über `+`/`Ctrl+T`/`/new` lässt sich ein Zielverzeichnis wählen oder per `mkdir -p` direkt neu anlegen (Pfad-Vorschau, Validierung, Vorschlagsliste der offenen Projekte); Sessions merken sich ihren Ordner und öffnen beim Laden wieder im richtigen Projekt.
+- **Multi-Projekt-Tabs** – jeder Tab hat seinen eigenen Arbeitsordner, eigene Session-History und eigenen Projekt-Kontext (Sessions liegen projektisoliert unter `~/.openkot/projects/<slug>/`). Über `+`/`Ctrl+T`/`/new` lässt sich ein Zielverzeichnis wählen oder per `mkdir -p` direkt neu anlegen (Pfad-Vorschau, Validierung, Vorschlagsliste der offenen Projekte); `Ctrl+R` legt gleich ein `.openkot/-Profil` an. Sessions merken sich ihren Ordner und öffnen beim Laden wieder im richtigen Projekt.
 - **Multimodal (Input & Output)** – Bilder (`png/jpg/webp/gif`), Audio (`mp3/wav/m4a/ogg/flac`) und Videos (`mp4/mov/webm/mkv/avi`) landen per Drag & Drop, Paste, `@datei`, `/attach` oder Clipboard (`Win+Shift+S` → `Alt+V`) als entfernbare Pills an der Nachricht. Native Modelle (Gemini, GPT-4o, Claude, Ollama-Vision) bekommen echte `image`/`file`-Parts; text-only Modelle nutzen automatisch den Media-Provider oder ffmpeg-Keyframes + Audiospur. Umgekehrt erzeugen `generateImage`, `generateAudio` und `generateVideo` (bzw. `/image`, `/audio`, `/video`) echte Dateien mit ANSI-Vorschau, Wellenform, Thumbnail und `[Öffnen]/[Abspielen]`-Pills. `/media` verwaltet die Bibliothek und die Backend-Einstellungen.
-- **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.config/openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. Bei vielen verbundenen Tools lädt der Haupt-Chat nur die Server mit, die zur Nachricht passen – `callMcpTool` bleibt immer erreichbar. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
+- **MCP-Server (Model Context Protocol)** – Standard-`mcpServers`-Configs (Claude Desktop/Cursor/Blender-MCP) aus `~/.openkot/mcp.json`, `./.openkot/mcp.json` oder `./mcp.json` werden beim Start im Hintergrund verbunden – `stdio` (uvx/npx/node/python), `http` und `sse`. Die Tools landen präfixiert als `mcp_<server>_<tool>` im Agenten, externe Aufrufe fragen vorher nach. Bei vielen verbundenen Tools lädt der Haupt-Chat nur die Server mit, die zur Nachricht passen – `callMcpTool` bleibt immer erreichbar. `/mcp` öffnet den Hub mit Status, Presets (Blender, Filesystem, Fetch, Playwright, GitHub, Custom), Reconnect und Tool-Inspektion.
 - **Model-Hub** – `/models` öffnet den In-App-Hub: lokale Ollama-Modelle werden aufgelistet und kuratierte Coding-Modelle per 1-Klick geladen (Live-Fortschritt `▰▱`, MB/GB, Prozent über den Ollama-Pull-Stream); der Cloud-Tab zeigt Free- und Frontier-Modelle mit transparenten Kosten-Badges und aktiviert sie nach einem Live-Test sofort – ohne Neustart.
 - **Ghost-Text-Autocomplete** – nach jedem Turn schlägt die TUI kontextbezogen die nächste Aktion vor (ausgegraut im Input, `Tab` übernimmt); `/`-Commands und `@`-Dateipfade vervollständigen live per Tab.
 - **Action-Pills & edle Code-Boxen** – unter jeder Antwort sitzen klickbare Pills `[Kopieren]` (komplette Antwort in die Zwischenablage, kurz `✓ Kopiert`) und `[Neu]` (letzte Antwort neu generieren). Codeblöcke werden als Box mit Header `╭─ ts ──── [Kopieren] ─╮` gerendert; ein Klick (oder `/copy`) kopiert genau diesen Block. Zwischenablage über `clip.exe` / `pbcopy` / `wl-copy` / `xclip`, als Fallback OSC 52.
 - **Nachrichten bearbeiten & löschen** – Rechtsklick (oder Klick) auf eine eigene User-Karte öffnet ein Kontextmenü: `Bearbeiten` lädt den Text zurück in die Eingabe und schneidet den Chat ab dort ab, `Löschen` entfernt den Turn sauber aus Anzeige und Modell-Verlauf.
 - **Provider verbinden** – `/connect` (oder `ok config`) richtet Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter und eigene OpenAI-kompatible Endpoints ein, testet die Verbindung sofort mit einem Mini-Request und aktiviert das Modell ohne Neustart.
-- **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.config/openkot/config.json`.
-- **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
+- **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.openkot/config.json`.
+- **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
 - **Echte lokale Tools** – `readFile`, `writeFile`, `searchCode`, `gitInfo`, `runCommand` – Datei-Änderungen laufen mit Diff-Vorschau direkt durch (`autoApprove`, per Config abschaltbar), Shell-Befehle fragen weiter nach.
 - **Step-Fortschritt** – während der Agent arbeitet, zeigt die Sidebar unter `▸ FORTSCHRITT` einen Balken `▰▰▱▱ 3/15` mit dem laufenden Tool – man sieht auf einen Blick, bei welcher Teilaufgabe er gerade ist.
@@ -101,13 +101,13 @@ ok check        # oder direkt: Änderungen prüfen
 | Befehl | Was passiert |
 | --- | --- |
 | `ok` | Startet den interaktiven Chat (TUI). Piped stdin wird als eine Agent-Runde ausgeführt. |
-| `ok config` | Setup-Assistent: Provider, Modell, API-Key → `~/.config/openkot/config.json`. |
+| `ok config` | Setup-Assistent: Provider, Modell, API-Key → `~/.openkot/config.json`. |
 | `ok setup` | Hardware-Scan & Auto-Setup: GPU/RAM/Speicher erkennen, Ollama installieren/starten, empfohlenes Modell laden (ohne TTY nur der Scan-Bericht). |
 | `ok check` | Lässt den Agenten deine Änderungen prüfen (Diff-Review mit Severity-Findings). |
 | `ok commit` | Staged Diff analysieren, Conventional-Commit vorschlagen, auf Wunsch committen (`-y` ohne Rückfrage). |
 | `ok clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
 | `ok was-macht [datei]` | Erklärt eine Datei – ohne Argument per Repo-Auswahl (`git ls-files`). |
-| `ok install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.config/openkot` und verknüpft sie optional mit Windows Terminal. |
+| `ok install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.openkot` und verknüpft sie optional mit Windows Terminal. |
 
 ### Slash-Commands im Chat
 
@@ -167,13 +167,13 @@ Rechts (ab **100 Spalten**, `/sidebar` schaltet um) das cleane Panel hinter eine
 | Kontext | Verbrauchte Tokens (`12.4k / 32k`), Prozent, feiner Balken `▰▰▰▱▱` mit Farbampel (Gold → Amber → Korallrot ab 85 %) |
 | Speed | Stoppuhr, tok/s live + Sparkline `▁▂▃▅▇█`, TTFT, ETA, Tool-Calls |
 | Änderungen | `feat/x → main +142 −38` plus die geänderten Dateien mit `+Added / −Deleted` – live aktualisiert |
-| Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep`, erkannte Harness-CLIs (`● Claude Code`) … plus MCP-Server aus `~/.config/openkot/mcp.json` |
+| Dienste | `● Ollama Connected`, `● Git main`, `● Ripgrep`, erkannte Harness-CLIs (`● Claude Code`) … plus MCP-Server aus `~/.openkot/mcp.json` |
 
 Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames werden in **einem** String gebündelt und mit genau einem `process.stdout.write` in Synchronized-Output-Klammern (`\x1b[?2026h … \x1b[?2026l`) geschrieben – gedrosselt auf max. 60 FPS (16 ms) beim Tippen. Der OSC-Tab-Titel wird nur bei echter Titeländerung gesendet, Maus-Tracking ist strikt auf reine Klicks (1000/1006, niemals Motion-Events) beschränkt. Kein Flackern, kein Lag unter Windows Terminal, auch beim Resize.
 
 ## Sessions & Smart Context
 
-- **Sessions**: jeder Chat liegt als JSON unter `~/.config/openkot/sessions/<id>.json` (Verlauf, Transkript, Kennzahlen). `/sessions` lädt frühere Chats, `/new` startet frisch, `/rename` gibt ihnen Namen.
+- **Sessions**: jeder Chat liegt als JSON unter `~/.openkot/projects/<slug>/sessions/<id>.json` (Verlauf, Transkript, Kennzahlen, Projektordner). `/sessions` lädt frühere Chats des Projekts, `/new` startet frisch, `/rename` gibt ihnen Namen.
 - **@-Mentions & Context-Pills**: `@AppController.cs` oder `@src/` löst per `git ls-files` auf, hängt den Dateiinhalt als `<smart-context>` an den Prompt und zeigt vorher Größe, Zeilen und Token-Vorschau im Dropdown. Zusätzlich gibt es die Pills `@diff` (Arbeitskopie), `@staged`, `@log` (letzte 10 Commits), `@tree` (Projektstruktur) und `@memory` (Langzeitgedächtnis). Angehängtes steht als entfernbare Pill über der Eingabe (`[× @AppController.cs · 1.2k tok]`).
 - **Auto-Kontext**: bei projektbezogenen Fragen werden git status, Diff bzw. Diffstat und geladene Projektregeln automatisch beigelegt – gekappt, damit das Kontextfenster lebt.
 - **Kompression**: ab 80 % Kontext-Auslastung werden die ältesten kompletten Turns zusammengefasst, Tool-Call/Ergebnis-Paare bleiben dabei zusammen. `/compact` fasst den Verlauf auf Wunsch sofort zusammen – Entscheidungen, Dateien und offene Aufgaben bleiben erhalten.
@@ -200,7 +200,7 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 
 ## Provider
 
-Alle Einstellungen liegen in `~/.config/openkot/config.json` (ein vorhandenes `~/.config/openkumpel/` wird beim ersten Start automatisch dorthin migriert):
+Alle Einstellungen liegen in `~/.openkot/config.json` (vorhandene Inhalte aus `~/.config/openkot`, `~/.config/openkumpel` oder `~/.config/codekumpel` werden beim ersten Start automatisch nach `~/.openkot` übernommen):
 
 ```json
 {
@@ -259,7 +259,7 @@ Medien werden **nie als Binärdaten im Zustand** gehalten: Anhänge und Generier
 | Audio | `mp3`, `wav`, `m4a`, `ogg`, `flac`, `webm` |
 | Video | `mp4`, `mov`, `webm`, `mkv`, `avi` |
 
-Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` oder Clipboard-Bild (`Alt+V`, auf Windows als temporäres PNG in `~/.config/openkot/tmp/`). Jede Datei erscheint als Pill `[× IMG: screenshot.png]` über der Eingabe und als Chat-Karte mit ANSI-Halfblock-Vorschau (`▀` mit TrueColor), Metadaten und `[Öffnen]`.
+Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` oder Clipboard-Bild (`Alt+V`, auf Windows als temporäres PNG in `~/.openkot/tmp/`). Jede Datei erscheint als Pill `[× IMG: screenshot.png]` über der Eingabe und als Chat-Karte mit ANSI-Halfblock-Vorschau (`▀` mit TrueColor), Metadaten und `[Öffnen]`.
 
 **Routing**: Kann das aktive Modell das Medium nativ lesen (Gemini, GPT-4o/4.1/5, Claude, Ollama-Vision wie `llava`/`qwen2.5vl`/`gemma3`), geht es als `image`-/`file`-Part direkt mit. Sonst wird automatisch ein konfigurierter Media-Provider beschrieben (`media.imageProvider` etc.) oder – bei Video – per ffmpeg in Keyframes + Audiospur zerlegt und einzeln analysiert. Ohne Backend bleibt ein klarer Hinweis statt eines stillen Fehlers.
 
@@ -268,7 +268,7 @@ Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` ode
 - **Bild**: Google `imagen-3.0-generate-002`, OpenAI `gpt-image-1` (inkl. Image-to-Image) oder lokales Automatic1111 (`127.0.0.1:7860`; ComfyUI wird erkannt und sauber erklärt). MCP-Tools (z. B. Blender-Render) bleiben als Backend daneben nutzbar.
 - **Audio/TTS**: OpenAI `tts-1` (Stimmen `alloy`, `ash`, `nova`, `onyx`, …), Google Speech oder lokales System-TTS (Windows `System.Speech`, `say`, `espeak`).
 - **Video**: Google Veo (`veo-2.0-generate-001`) über das AI SDK mit Polling; Startbild für Image-to-Video möglich.
-- Zielordner: `media.outputDir` → sonst `./generated/` im Projekt → sonst `~/.config/openkot/media/`.
+- Zielordner: `media.outputDir` → sonst `./generated/` im Projekt → sonst `~/.openkot/media/`.
 
 ```json
 {
@@ -286,7 +286,7 @@ Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` ode
 
 ## MCP-Server (Model Context Protocol)
 
-openKot verbindet MCP-Server aus dem bekannten `mcpServers`-Schema – Configs von Claude Desktop, Cursor oder Blender-MCP lassen sich 1:1 übernehmen. Global: `~/.config/openkot/mcp.json`; projektlokal: `./.openkot/mcp.json` oder `./mcp.json` (bei gleichem Namen gewinnt das Projekt).
+openKot verbindet MCP-Server aus dem bekannten `mcpServers`-Schema – Configs von Claude Desktop, Cursor oder Blender-MCP lassen sich 1:1 übernehmen. Global: `~/.openkot/mcp.json`; projektlokal: `./.openkot/mcp.json` oder `./mcp.json` (bei gleichem Namen gewinnt das Projekt).
 
 ```json
 {
@@ -309,12 +309,34 @@ openKot verbindet MCP-Server aus dem bekannten `mcpServers`-Schema – Configs v
 - Der Agent kann MCP-Server selbst einrichten: `configureMcpServer({name, command, args})` schreibt die Config, verbindet sofort und gibt die neuen Toolnamen zurück; `callMcpTool({name, input})` nutzt sie noch im selben Turn. Der System-Prompt nennt Config-Pfade und Vorgehen, damit „verbinde Blender“ ohne manuelles JSON funktioniert.
 - Unter `DIENSTE` steht `MCP (1/2 · 12 Tools)` – gedimmt ohne Config, gold bei Verbindungsfehlern. Beim Beenden werden alle MCP-Clients und Child-Prozesse geschlossen (SIGINT/SIGTERM/exit).
 
-## SOUL.md, AGENTS.md, MEMORY.md & CONTEXT.md – vier Ebenen
+## Zweistufige Memory- & Persona-Architektur: `~/.openkot/` + Projekt
 
-- **SOUL.md = wer du bist.** Beim ersten Start legt `ok` automatisch `~/.config/openkot/SOUL.md` an (Identity & Vibe, Core Principles, Boundaries & Escalation). Eine lokale `SOUL.md` im Projekt-Root ergänzt die globale Seele und hat bei Konflikten Vorrang. `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
+Global (analog zu `~/.claude/` und `~/.codex/`):
+
+```
+~/.openkot/
+  SOUL.md            # globale Identität, Tonfall & Verhaltensregeln
+  MEMORY.md          # globales Langzeitwissen über User, Tech-Stack & Vorlieben
+  config.json        # globale Settings (Theme, Tonfall, Memory-Scope …)
+  projects/<slug>/   # pro Projekt isoliert: sessions/, MEMORY.md, CONTEXT.md
+```
+
+Der Projekt-Slug wird aus Ordnername + 8-Zeichen-Hash des absoluten Pfads gebildet (Windows case-insensitiv) – gleichnamige Projekte kollidieren nie. Alte `~/.config/openkot`- (und `openkumpel`/`codekumpel`-) Inhalte werden beim ersten Start verlustfrei übernommen.
+
+Hierarchische Auflösung (unten nach oben):
+
+1. `~/.openkot/SOUL.md` – globale Seele
+2. `~/.openkot/MEMORY.md` – globales Gedächtnis (nur außerhalb von `project-only`)
+3. `<projekt>/AGENTS.md` oder `<projekt>/.openkot/SOUL.md` – Projektregeln/Persona (Override-Marker `<!-- soul-mode: override -->` ersetzt die globale Seele)
+4. `<projekt>/.openkot/MEMORY.md` bzw. `~/.openkot/projects/<slug>/MEMORY.md` – Projekt-Memories
+5. `<projekt>/.openkot/CONTEXT.md` – aktueller Handoff-Stand
+
+- **SOUL.md = wer du bist.** `/soul` zeigt die aktive Fassung, öffnet sie im Editor (`code` / `notepad` / `$EDITOR`) oder legt eine lokale an.
 - **AGENTS.md = wie hier gearbeitet wird.** `AGENTS.md` oder `.kotrules` (Legacy `.kumpelrules` geht weiterhin) im Arbeitsverzeichnis und Repo-Root werden als technische Betriebsanleitung geladen.
-- **MEMORY.md = was ok sich merkt.** Das globale `~/.config/openkot/MEMORY.md` (Vorlieben, Pfade, Coding-Stil) und ein optionales Projekt-`MEMORY.md` (Repo-Wissen) werden in jede Session geladen. Der Agent schreibt selbstständig hinein, sobald du „merk dir …“, „vergiss nicht …“ oder „speichere das für die Zukunft“ sagst (`remember`-Tool), und bestätigt kurz mit `✓ Gemerkt (global/projekt): …`. `/memory` verwaltet die Einträge (hinzufügen, löschen, im Editor öffnen), `/remember <fakt>` ist der Schnellbefehl.
-- **CONTEXT.md = wo wir stehen.** Der persistente Handoff für den nächsten Chat/Tab: `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md` im Home-Directory) mit Fokus, erledigten Schritten, Entscheidungen, offenen Punkten und relevanten Dateien. Der Inhalt wird bei jedem Request mitgeladen, das Agent-Tool `updateContext` pflegt ihn selbstständig, und `/context` zeigt/synct/resettet ihn (`/context sync` fasst den Chat sofort zusammen, `/context clear` setzt die Vorlage zurück). Vor `/new`, `/clear`, `/compact` und beim Tab-Schließen wird der Stand automatisch im Hintergrund nachgezogen.
+- **MEMORY.md = was ok sich merkt.** Globales und Projekt-Gedächtnis werden je nach Scope geladen. Der Agent schreibt selbstständig hinein (`remember`-Tool) und bestätigt kurz mit `✓ Gemerkt (global/projekt): …`. `/memory` verwaltet die Einträge, `/remember <fakt>` ist der Schnellbefehl.
+- **CONTEXT.md = wo wir stehen.** Persistenter Handoff: `.openkot/CONTEXT.md` vor Repo-Root, sonst Projekt-Store, im Home `~/.openkot/CONTEXT.md`. Das Agent-Tool `updateContext` pflegt ihn, `/context` zeigt/synct/resettet ihn.
+- **Memory-Scope** (`Ctrl+P` → Memory, oder `/memory scope …`): `hybrid` (Standard – global + Projekt, neue Fakten wahlweise global oder lokal), `project-only` (komplett isoliert – globale MEMORY.md wird weder gelesen noch beschrieben) und `global-only` (nur global). Die Sidebar zeigt `MEM: HYBRID` / `MEM: PROJEKT` / `MEM: GLOBAL`.
+- **Projekt-Profil anlegen**: `/init` (oder `Ctrl+R` im Neuer-Tab-Dialog) legt `.openkot/SOUL.md` (ergänzend oder als Override) und `MEMORY.md` an – oder eine `AGENTS.md`.
 
 Im System-Prompt landen sie getrennt: die Seele im `<soul>`-Block (Identität, Ton, Grenzen), die Projektregeln im `<operating-manual>`-Block (Architektur, Konventionen, Build/Test), das Gedächtnis im `<long-term-memory>`-Block und der Handoff im `<handoff-context>`-Block samt `<context-pflege>`-Regel. Unter `DIENSTE` in der Sidebar siehst du Soul, Agents, Memory und Context inklusive Eintrags-Zahl – der Context-Punkt ist gedimmt, solange kein Stand geladen ist.
 

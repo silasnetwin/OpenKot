@@ -32,7 +32,9 @@ import {
   autoApproveEnabled,
   autoCompressEnabled,
   compressThreshold,
-  memoryScope,
+  ensureProjectStore,
+  memoryScopeMode,
+  memoryScopeLabel,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
@@ -51,6 +53,9 @@ import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/p
 import {
   addMemory,
   buildSpecialContext,
+  createProjectAgentsFile,
+  createProjectProfile,
+  effectiveMemoryScope,
   ensureGlobalMemory,
   ensureGlobalSoul,
   globalMemoryPath,
@@ -155,6 +160,7 @@ import {
   listSessions,
   loadSession,
   saveSession,
+  sessionsDir,
   titleFromMessage,
   type SessionRecord,
 } from "../session/store.js";
@@ -410,7 +416,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let hubPullController: AbortController | null = null;
   let hubResumeAfterConnect = false;
   /** Offener „Neuer Tab“-Prompt: Pfad, gewählte Suggestion und Validierungsfehler. */
-  let newTabPrompt: { value: string; index: number; error: string | null } | null = null;
+  let newTabPrompt: { value: string; index: number; error: string | null; initProfile: boolean } | null = null;
+  /** Offenes /init-Menü: Profil oder AGENTS.md im Projekt anlegen. */
+  let initPrompt: { index: number; status: string | null } | null = null;
   /** Kurzes In-App-Feld für einen echten OpenCode-Zen-Key (nur wenn nötig). */
   let keyPrompt: { model: string; value: string } | null = null;
   let lastActivationError: string | null = null;
@@ -521,7 +529,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
     // Erst wenn kein Overlay im Weg ist – die Bestätigung geht sonst verloren.
-    if (hub || palette || settingsView || newTabPrompt !== null || keyPrompt !== null || connectState !== null || setupWizard !== null || userMenu) {
+    if (
+      hub ||
+      palette ||
+      settingsView ||
+      newTabPrompt !== null ||
+      initPrompt !== null ||
+      keyPrompt !== null ||
+      connectState !== null ||
+      setupWizard !== null ||
+      userMenu
+    ) {
       return;
     }
     const request = confirmQueue[0];
@@ -582,7 +600,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   };
 
   const createTab = (folder: string): ChatTab => {
-    // Handoff-Datei sicherstellen, sobald in einem Projektordner gearbeitet wird.
+    // Projekt-Store (~/.openkot/projects/<slug>/) sicherstellen und die
+    // Handoff-Datei am aufgelösten Ort anlegen (Profil > Repo > Store).
+    ensureProjectStore(folder);
     ensureContextFile(resolveContextLocation(folder));
     const record = createSession({ provider: config.provider, model: config.model });
     const tabStats = new SessionStats({ provider: config.provider, model: config.model });
@@ -631,8 +651,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       get autoApprove() {
         return autoApproveEnabled(config);
       },
-      get defaultMemoryScope() {
-        return memoryScope(config);
+      get memoryScopeMode() {
+        return memoryScopeMode(config);
       },
       confirm: (message, options) => askConfirm(tab, message, options),
       notify: (message) => {
@@ -770,7 +790,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     };
     tab.session = new AgentSession({
       model: activeModel,
-      system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config) }),
+      system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) }),
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
@@ -1063,7 +1083,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     autoCompress: autoCompressEnabled(config),
     compressThreshold: Math.round(compressThreshold(config) * 100),
     autoApprove: autoApproveEnabled(config),
-    memoryScope: memoryScope(config),
+    memoryScope: memoryScopeMode(config),
   });
 
   /**
@@ -1081,10 +1101,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     saveConfig(config);
+    // Sidebar (MEM: …) und Dienste sofort nachziehen.
+    if (patch.memoryScope !== undefined) refreshContextServices();
     if (patch.tone) {
       for (const tab of tabs) {
         tab.session.setSystem(
-          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config) }),
+          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) }),
         );
       }
     }
@@ -1171,7 +1193,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     tab.current.model = config.model;
     tab.current.cwd = tab.cwd;
     try {
-      saveSession(tab.current);
+      saveSession(tab.current, sessionsDir(tab.cwd));
     } catch {
       // Speichern darf den Chat nie blockieren.
     }
@@ -1394,7 +1416,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
       turnSession.setSystem(
-        `${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config), tone: toneMode(config) })}${mcpManager.promptBlock()}`,
+        `${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) })}${mcpManager.promptBlock()}`,
       );
 
       // Multimodale Anhänge: nativ, per Media-Provider oder per Keyframes zerlegen.
@@ -1632,7 +1654,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const auto = collectAutoContext(task, cwd);
     const left = generateText({
       model: activeModel,
-      system: baseSystemPrompt(cwd, { think: thinkEnabled(config) }),
+      system: baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config) }),
       prompt: [task, auto.text].filter(Boolean).join("\n\n"),
       maxOutputTokens: 900,
       abortSignal: controller.signal,
@@ -1734,7 +1756,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       const result = await generateText({
         model: activeModel,
-        system: `${baseSystemPrompt(cwd, { think: thinkEnabled(config) })}
+        system: `${baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config) })}
 
 BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 Ändere keine Dateien, starte keine Befehle und fasse dich kurz (max. ~120 Wörter).`,
@@ -1756,7 +1778,9 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     (PROVIDERS as readonly string[]).includes(record.provider) ? (record.provider as ProviderName) : config.provider;
 
   const openSession = async (): Promise<void> => {
-    const all = listSessions();
+    // Sessions sind projektisoliert – der aktive Tab bestimmt das Projekt.
+    const sessionDir = sessionsDir(activeTab.cwd);
+    const all = listSessions(sessionDir);
     if (all.length === 0) {
       recorder.line(hint("Noch keine gespeicherten Sessions – starte einfach einen Chat."));
       screen.renderNow();
@@ -1773,7 +1797,7 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       }),
     );
     if (isCancel(picked)) return;
-    const record = loadSession(String(picked));
+    const record = loadSession(String(picked), sessionDir);
     if (!record) {
       recorder.line(fail("Session konnte nicht geladen werden."));
       screen.renderNow();
@@ -2157,8 +2181,8 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         detail: rules.length > 1 ? `${rules.length} Dateien` : basename(rules[0].source),
       });
     }
-    const memories = memoryEntries(cwd);
-    entries.push({ name: "Memory", ok: true, detail: `${memories.length} Einträge` });
+    const memories = memoryEntries(cwd, undefined, memoryScopeMode(config));
+    entries.push({ name: "Memory", ok: true, detail: `${memoryScopeLabel(config)} · ${memories.length} Einträge` });
     // Handoff-Status: goldener Punkt bei geladenem Stand, gedimmt wenn leer.
     const contextLocation = resolveContextLocation(cwd);
     const contextInfo = readContextFile(contextLocation);
@@ -2654,15 +2678,23 @@ Bei Konflikten gilt diese Datei.
 
   // ── /memory: Langzeitgedächtnis verwalten ───────────────────────────
   const memoryPaths = (): { global: string; project: string | null } => {
+    const mode = memoryScopeMode(config);
     const project = projectMemoryPath(cwd);
-    return { global: globalMemoryPath(), project: existsSync(project) ? project : null };
+    return {
+      global: mode === "project-only" ? "" : globalMemoryPath(),
+      project: mode === "global-only" ? null : existsSync(project) ? project : projectMemoryPath(cwd),
+    };
   };
 
+  /** Aktuelle Memory-Einträge nach Scope-Modus (project-only blendet global aus). */
+  const currentMemoryEntries = () => memoryEntries(cwd, undefined, memoryScopeMode(config));
+
   const openMemoryView = (): void => {
-    ensureGlobalMemory();
+    // project-only isoliert komplett: globale MEMORY.md wird nicht angelegt/gelesen.
+    if (memoryScopeMode(config) !== "project-only") ensureGlobalMemory();
     memoryView = { index: 0, mode: "list", draft: "", draftScope: "global", status: null };
     screen.setOverlay((width) =>
-      memoryView ? renderMemoryBox(memoryEntries(cwd), memoryPaths(), memoryView, width, term.size().rows) : [],
+      memoryView ? renderMemoryBox(currentMemoryEntries(), memoryPaths(), memoryView, width, term.size().rows) : [],
     );
     screen.renderNow();
   };
@@ -2676,7 +2708,7 @@ Bei Konflikten gilt diese Datei.
 
   const handleMemoryKey = async (key: Key): Promise<void> => {
     if (!memoryView) return;
-    const entries = memoryEntries(cwd);
+    const entries = currentMemoryEntries();
 
     if (memoryView.mode === "add") {
       switch (key.name) {
@@ -2690,7 +2722,7 @@ Bei Konflikten gilt diese Datei.
         case "enter": {
           const fact = memoryView.draft.trim();
           if (fact) {
-            const result = addMemory(fact, memoryView.draftScope, cwd);
+            const result = addMemory(fact, memoryView.draftScope, cwd, undefined, memoryScopeMode(config));
             memoryView.status = result.ok
               ? `✓ Gemerkt (${memoryView.draftScope === "global" ? "global" : "projekt"}): ${fact}`
               : "Konnte MEMORY.md nicht schreiben.";
@@ -2739,13 +2771,15 @@ Bei Konflikten gilt diese Datei.
         } else if (text === "d") {
           const entry = entries[memoryView.index];
           if (entry) {
-            const result = removeMemory(entry.fact, entry.scope, cwd);
+            const result = removeMemory(entry.fact, entry.scope, cwd, undefined, memoryScopeMode(config));
             memoryView.status = result.removed ? `✓ Vergessen: ${entry.fact}` : "Eintrag nicht gefunden.";
             memoryView.index = Math.max(0, Math.min(memoryView.index, entries.length - 2));
             refreshContextServices();
           }
         } else if (text === "o") {
-          const target = entries[memoryView.index]?.source ?? globalMemoryPath();
+          const paths = memoryPaths();
+          const target = entries[memoryView.index]?.source ?? paths.project ?? paths.global;
+          if (!target) return;
           await openPathInEditor(target);
           memoryView.status = `Neu geladen: ${target}`;
           refreshContextServices();
@@ -3082,7 +3116,7 @@ Bei Konflikten gilt diese Datei.
     try {
       const result = await runAgentTurn({
         model: activeModel,
-        system: baseSystemPrompt(cwd),
+        system: baseSystemPrompt(cwd, { memoryMode: memoryScopeMode(config) }),
         messages: [{ role: "user", content: prompt }],
         tools: {},
         maxSteps: 1,
@@ -3965,7 +3999,8 @@ Bei Konflikten gilt diese Datei.
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom)",
       "  /setup    – Hardware-Scan & Auto-Setup (Ollama installieren, Modell laden)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
-      "  /memory   – MEMORY.md verwalten (anzeigen, hinzufügen, löschen, Editor)",
+      "  /memory   – MEMORY.md verwalten · /memory scope [hybrid|project-only|global-only]",
+      "  /init     – Projekt-Profil (.openkot/) oder AGENTS.md im aktuellen Ordner anlegen",
       "  /context  – CONTEXT.md ansehen, aus dem Chat aktualisieren (sync), zurücksetzen",
       "  /attach <pfad> – Bild/Audio/Video an die nächste Nachricht anhängen (auch Drag & Drop/Paste)",
       "  /image <prompt> – Bild erzeugen · /audio <text> – Sprache erzeugen · /video <prompt> – Clip erzeugen",
@@ -4159,7 +4194,7 @@ Bei Konflikten gilt diese Datei.
   const renderNewTabPrompt = (width: number): string[] => {
     const boxWidth = Math.min(72, Math.max(48, width - 20));
     const inner = boxWidth - 2;
-    const prompt = newTabPrompt ?? { value: "", index: 0, error: null };
+    const prompt = newTabPrompt ?? { value: "", index: 0, error: null, initProfile: false };
     const folder = resolveFolder(prompt.value);
     const exists = isDirectory(folder);
     const invalid = prompt.error ?? validateProjectFolder(folder);
@@ -4176,6 +4211,10 @@ Bei Konflikten gilt diese Datei.
             : ` ${brand.amber("+")} Ordner wird beim Öffnen angelegt ${chalk.gray("(rekursiv)")}`,
         inner,
       ),
+      padAnsi(
+        ` ${prompt.initProfile ? brand.amber("[x]") : chalk.gray("[ ]")} .openkot/-Profil anlegen ${chalk.gray("(Ctrl+R)")}`,
+        inner,
+      ),
       brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
       ...suggestions.map((suggestion, index) =>
         padAnsi(
@@ -4184,13 +4223,13 @@ Bei Konflikten gilt diese Datei.
         ),
       ),
       brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
-      padAnsi(chalk.gray(" ↑↓ Vorschlag · Enter öffnet/erstellt · Esc abbricht · ~ = Home"), inner),
+      padAnsi(chalk.gray(" ↑↓ Vorschlag · Enter öffnet/erstellt · Ctrl+R Profil · Esc abbricht · ~ = Home"), inner),
     ];
     return renderBox(" NEUER TAB · PROJEKT ", rows, boxWidth);
   };
 
   const openNewTabPrompt = (): void => {
-    newTabPrompt = { value: cwd, index: 0, error: null };
+    newTabPrompt = { value: cwd, index: 0, error: null, initProfile: false };
     screen.setOverlay((width) => renderNewTabPrompt(width));
     screen.renderNow();
   };
@@ -4223,6 +4262,9 @@ Bei Konflikten gilt diese Datei.
         prompt.error = null;
         break;
       }
+      case "ctrl-r":
+        prompt.initProfile = !prompt.initProfile;
+        break;
       case "enter": {
         const folder = resolveFolder(prompt.value || cwd);
         const invalid = validateProjectFolder(folder);
@@ -4240,10 +4282,21 @@ Bei Konflikten gilt diese Datei.
         }
         // Der alte Tab startet neu – seinen Stand vorher sichern.
         maybeSyncContext(activeTab, "/new");
+        const createProfile = prompt.initProfile;
         closeNewTabPrompt();
         const tab = createTab(folder);
         tabs.push(tab);
         switchTab(tab);
+        if (createProfile) {
+          const profile = createProjectProfile(folder);
+          recorder.line(
+            profile.ok
+              ? kot(`Projekt-Profil angelegt: ${profile.files.map((file) => shortenHome(file)).join(", ") || "bereits vorhanden"}`)
+              : fail("Projekt-Profil konnte nicht angelegt werden."),
+          );
+          refreshContextServices();
+          screen.renderNow();
+        }
         return;
       }
       case "char":
@@ -4268,6 +4321,86 @@ Bei Konflikten gilt diese Datei.
     screen.renderNow();
   };
 
+  // ── /init: Projekt-Profil oder AGENTS.md im aktuellen Ordner anlegen ─
+  const INIT_OPTIONS = [
+    { id: "profile", label: ".openkot/-Profil anlegen", detail: "SOUL.md (ergänzend) + MEMORY.md" },
+    { id: "override", label: "SOUL.md als Override", detail: "ersetzt die globale Seele in diesem Projekt" },
+    { id: "agents", label: "AGENTS.md anlegen", detail: "Projektregeln für den Agenten" },
+  ] as const;
+
+  const renderInitPrompt = (width: number): string[] => {
+    const boxWidth = Math.min(72, Math.max(48, width - 20));
+    const inner = boxWidth - 2;
+    const prompt = initPrompt ?? { index: 0, status: null };
+    const rows: string[] = [
+      padAnsi(` ${chalk.gray("Projekt")}  ${brand.white(cwd)}`, inner),
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      ...INIT_OPTIONS.map((option, index) =>
+        padAnsi(
+          ` ${index === prompt.index ? brand.amber("▸") : " "} ${index === prompt.index ? bold(brand.white(option.label)) : brand.white(option.label)} ${chalk.gray(option.detail)}`,
+          inner,
+        ),
+      ),
+      brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
+      ...(prompt.status ? [padAnsi(` ${brand.amber("✓")} ${brand.white(prompt.status)}`, inner)] : []),
+      padAnsi(chalk.gray(" ↑↓ wählen · Enter anlegen · Esc schließen"), inner),
+    ];
+    return renderBox(" PROJEKT INITIALISIEREN ", rows, boxWidth);
+  };
+
+  const openInitPrompt = (): void => {
+    initPrompt = { index: 0, status: null };
+    screen.setOverlay((width) => renderInitPrompt(width));
+    screen.renderNow();
+  };
+
+  const closeInitPrompt = (): void => {
+    initPrompt = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const handleInitPromptKey = (key: Key): void => {
+    if (!initPrompt) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeInitPrompt();
+        return;
+      case "up":
+        initPrompt.index = (initPrompt.index - 1 + INIT_OPTIONS.length) % INIT_OPTIONS.length;
+        break;
+      case "down":
+        initPrompt.index = (initPrompt.index + 1) % INIT_OPTIONS.length;
+        break;
+      case "enter": {
+        const option = INIT_OPTIONS[initPrompt.index];
+        if (option.id === "agents") {
+          const result = createProjectAgentsFile(cwd);
+          initPrompt.status = result.ok
+            ? result.created
+              ? `AGENTS.md angelegt: ${shortenHome(result.path)}`
+              : "AGENTS.md existiert bereits"
+            : "AGENTS.md konnte nicht geschrieben werden";
+        } else {
+          const result = createProjectProfile(cwd, { override: option.id === "override" });
+          initPrompt.status = result.ok
+            ? result.files.length > 0
+              ? `Profil angelegt: ${result.files.map((file) => shortenHome(file)).join(", ")}`
+              : "Profil existiert bereits – nichts überschrieben"
+            : ".openkot/-Profil konnte nicht angelegt werden";
+        }
+        refreshContextServices();
+        break;
+      }
+      default:
+        return;
+    }
+    screen.setOverlay((width) => renderInitPrompt(width));
+    screen.renderNow();
+  };
+
   const handleSlash = async (value: string): Promise<void> => {
     const name = value.slice(1).trim().split(/\s+/)[0]?.toLowerCase() ?? "";
     const rest = value.slice(1).trim().slice(name.length).trim();
@@ -4283,6 +4416,9 @@ Bei Konflikten gilt diese Datei.
         return;
       case "new":
         openNewTabPrompt();
+        return;
+      case "init":
+        openInitPrompt();
         return;
       case "sessions":
         await openSession();
@@ -4310,9 +4446,27 @@ Bei Konflikten gilt diese Datei.
       case "soul":
         openSoulView();
         return;
-      case "memory":
+      case "memory": {
+        // /memory scope [hybrid|project-only|global-only] schaltet die Isolation.
+        const [sub, arg] = rest.toLowerCase().split(/\s+/);
+        if (sub === "scope") {
+          if (!arg) {
+            recorder.line(hint(`Memory-Scope: ${memoryScopeMode(config)} · Optionen: hybrid, project-only, global-only`));
+            break;
+          }
+          if (arg !== "hybrid" && arg !== "project-only" && arg !== "global-only") {
+            recorder.line(hint("Nutzung: /memory scope [hybrid|project-only|global-only]"));
+            break;
+          }
+          applySettings({ memoryScope: arg });
+          refreshContextServices();
+          recorder.line(kot(`Memory-Scope: ${memoryScopeLabel(config)}`));
+          screen.renderNow();
+          break;
+        }
         openMemoryView();
         return;
+      }
       case "context": {
         const sub = rest.split(/\s+/)[0]?.toLowerCase() ?? "";
         if (sub === "sync") {
@@ -4426,10 +4580,12 @@ Bei Konflikten gilt diese Datei.
         const scoped = /^(?:projekt|project|lokal)\s+(.+)$/i.exec(rest);
         const scope: "global" | "project" = scoped ? "project" : "global";
         const fact = scoped ? scoped[1] : rest;
-        const result = addMemory(fact, scope, cwd);
+        const mode = memoryScopeMode(config);
+        const result = addMemory(fact, scope, cwd, undefined, mode);
+        const effective = effectiveMemoryScope(scope, mode);
         recorder.line(
           result.ok
-            ? `${brand.amber("✓")} Gemerkt (${scope === "global" ? "global" : "projekt"}): ${fact}`
+            ? `${brand.amber("✓")} Gemerkt (${effective === "global" ? "global" : "projekt"}): ${fact}`
             : fail("Konnte MEMORY.md nicht schreiben."),
         );
         refreshContextServices();
@@ -5668,6 +5824,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (newTabPrompt !== null) {
         handleNewTabPromptKey(key);
+        continue;
+      }
+      if (initPrompt) {
+        handleInitPromptKey(key);
         continue;
       }
       if (keyPrompt) {

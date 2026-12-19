@@ -2,9 +2,10 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import type { LanguageModel } from "ai";
-import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { openKotVersionNumber } from "../lib/banner.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import type { ThemeName } from "../ui/themes.js";
@@ -66,14 +67,15 @@ export interface CkConfig {
   autoCompress?: boolean;
   /** Schwelle (0–1) ab der komprimiert wird (Default 0.8). */
   compressThreshold?: number;
-  /** Standard-Scope für „merk dir …“: global (Default) oder project. */
-  memoryScope?: MemoryScope;
+  /** Memory-Isolation: hybrid (Default), project-only oder global-only. */
+  memoryScope?: MemoryScopeMode;
 }
 
 export const TONE_MODES = ["pro", "balanced", "wurst"] as const;
 export type ToneMode = (typeof TONE_MODES)[number];
 
-export type MemoryScope = "global" | "project";
+export const MEMORY_SCOPE_MODES = ["hybrid", "project-only", "global-only"] as const;
+export type MemoryScopeMode = (typeof MEMORY_SCOPE_MODES)[number];
 
 /** Tonfall aus der Config – Default ist bewusst der seriöse Modus. */
 export function toneMode(config: CkConfig): ToneMode {
@@ -97,9 +99,16 @@ export function compressThreshold(config: CkConfig): number {
   return typeof value === "number" && value >= 0.5 && value <= 0.95 ? value : 0.8;
 }
 
-/** Standard-Scope beim Merken von Fakten. */
-export function memoryScope(config: CkConfig): MemoryScope {
-  return config.memoryScope === "project" ? "project" : "global";
+/** Aktiver Memory-Modus (Default hybrid: global + Projekt). */
+export function memoryScopeMode(config: CkConfig): MemoryScopeMode {
+  const mode = config.memoryScope;
+  return mode === "project-only" || mode === "global-only" ? mode : "hybrid";
+}
+
+/** Kurzlabel für die Sidebar: MEM: HYBRID / MEM: PROJEKT / MEM: GLOBAL. */
+export function memoryScopeLabel(config: CkConfig): string {
+  const mode = memoryScopeMode(config);
+  return mode === "project-only" ? "MEM: PROJEKT" : mode === "global-only" ? "MEM: GLOBAL" : "MEM: HYBRID";
 }
 
 /** Theme-Name aus der Config (Validierung passiert in applyTheme). */
@@ -218,27 +227,132 @@ export class ConfigError extends Error {
   }
 }
 
-/** Aktueller Config-Ordner und die alten Namen, aus denen einmalig migriert wird. */
-const CONFIG_DIR_NAME = "openkot";
-const LEGACY_CONFIG_DIRS = ["openkumpel", "codekumpel"];
+/**
+ * Globaler Basis-Ordner ist ~/.openkot/ (analog zu ~/.claude/ und ~/.codex/).
+ * Ältere Installationen lagen unter ~/.config/openkot, ~/.config/openkumpel
+ * oder ~/.config/codekumpel – deren Inhalte werden beim ersten Start
+ * verlustfrei nach ~/.openkot/ übernommen (Move, sonst Copy).
+ */
+export function globalBaseDir(home = homedir()): string {
+  return join(home, ".openkot");
+}
 
-export function configDir(): string {
-  const base = join(homedir(), ".config");
-  const dir = join(base, CONFIG_DIR_NAME);
-  // Einmalige Migration der alten Verzeichnisse – ohne Datenverlust.
-  if (!existsSync(dir)) {
-    for (const legacyName of LEGACY_CONFIG_DIRS) {
-      const legacy = join(base, legacyName);
-      if (!existsSync(legacy)) continue;
+/** Alle alten Config-Orte, in Migrations-Reihenfolge. */
+function legacyConfigDirs(home = homedir()): string[] {
+  return ["openkot", "openkumpel", "codekumpel"].map((name) => join(home, ".config", name));
+}
+
+/** Verschiebt jeden Eintrag eines alten Ordners nach target – ohne Overwrite. */
+function migrateDirContents(legacy: string, target: string): void {
+  if (!existsSync(legacy)) return;
+  let entries: string[];
+  try {
+    entries = readdirSync(legacy);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const from = join(legacy, entry);
+    const to = join(target, entry);
+    if (existsSync(to)) continue;
+    try {
+      renameSync(from, to);
+    } catch {
+      // Cross-Device oder Rechte: dann kopieren, Altes bleibt als Backup liegen.
       try {
-        renameSync(legacy, dir);
-        break;
+        cpSync(from, to, { recursive: true });
       } catch {
-        // Falls das Rename scheitert, bleibt das alte Verzeichnis einfach liegen.
+        // Nichts verloren – der Eintrag bleibt am alten Ort.
       }
     }
   }
+}
+
+/** Globaler Config-Ordner: ~/.openkot (migriert einmalig die alten Pfade). */
+export function configDir(home = homedir()): string {
+  const dir = globalBaseDir(home);
+  if (!existsSync(dir)) {
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      return dir;
+    }
+    for (const legacy of legacyConfigDirs(home)) migrateDirContents(legacy, dir);
+  }
   return dir;
+}
+
+/**
+ * Stabiler Projekt-Slug aus dem absoluten Pfad: lesbarer Ortsname plus
+ * 8-Zeichen-Hash, damit gleichnamige Projekte nicht kollidieren. Unter
+ * Windows zählt der Pfad case-insensitiv.
+ */
+export function projectSlug(cwd = process.cwd()): string {
+  const resolved = resolve(cwd).replace(/\\/g, "/");
+  const normalized = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  const readable =
+    basename(normalized)
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "projekt";
+  const hash = createHash("sha1").update(normalized).digest("hex").slice(0, 8);
+  return `${readable}-${hash}`;
+}
+
+/** Projekt-Isolierter Store: ~/.openkot/projects/<slug>/ (Sessions, Memory, Context). */
+export function projectStoreDir(cwd = process.cwd(), home = homedir()): string {
+  return join(globalBaseDir(home), "projects", projectSlug(cwd));
+}
+
+/**
+ * Legt den Projekt-Store an (Sessions-Unterordner + Pfad-Metadaten) und
+ * migriert alte globale Sessions, die zu diesem Projekt gehören.
+ */
+export function ensureProjectStore(cwd = process.cwd(), home = homedir()): string {
+  const dir = projectStoreDir(cwd, home);
+  try {
+    mkdirSync(join(dir, "sessions"), { recursive: true });
+    const meta = join(dir, "project.json");
+    if (!existsSync(meta)) {
+      writeFileSync(meta, `${JSON.stringify({ path: resolve(cwd), slug: projectSlug(cwd) }, null, 2)}\n`, "utf8");
+    }
+  } catch {
+    // Rechte: der Store ist optional, alles andere läuft weiter.
+    return dir;
+  }
+  migrateLegacySessions(cwd, home, dir);
+  return dir;
+}
+
+/**
+ * Alte Sessions lagen global in ~/.openkot/sessions. Jede Datei kennt ihren
+ * cwd – passende wandern in den Projekt-Store, Sessions ohne cwd bleiben im
+ * alten Ordner und werden dort weiter angeboten.
+ */
+function migrateLegacySessions(cwd: string, home: string, store: string): void {
+  const legacy = join(globalBaseDir(home), "sessions");
+  if (!existsSync(legacy)) return;
+  const target = join(store, "sessions");
+  const project = resolve(cwd).toLowerCase();
+  let entries: string[];
+  try {
+    entries = readdirSync(legacy);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    const from = join(legacy, entry);
+    try {
+      const raw = JSON.parse(readFileSync(from, "utf8")) as { cwd?: string };
+      // Sessions ohne cwd (Altbestand) gehören zum ersten geöffneten Projekt.
+      if (raw.cwd && resolve(raw.cwd).toLowerCase() !== project) continue;
+      const to = join(target, entry);
+      if (existsSync(to)) continue;
+      renameSync(from, to);
+    } catch {
+      // Kaputte Session: liegen lassen, nicht anfassen.
+    }
+  }
 }
 
 export function configPath(): string {
@@ -252,6 +366,14 @@ export function storedConfig(): CkConfig | null {
 
 function isProvider(value: string | undefined): value is ProviderName {
   return value !== undefined && (PROVIDERS as readonly string[]).includes(value);
+}
+
+/** Roh-Wert aus der config.json → MemoryScopeMode (inkl. Alt-Werten). */
+function normalizeMemoryScope(value: unknown): MemoryScopeMode | undefined {
+  if (value === "hybrid" || value === "project-only" || value === "global-only") return value;
+  if (value === "project") return "project-only";
+  if (value === "global") return "global-only";
+  return undefined;
 }
 
 function readStoredConfig(): CkConfig | null {
@@ -275,7 +397,8 @@ function readStoredConfig(): CkConfig | null {
       autoCompress: typeof parsed.autoCompress === "boolean" ? parsed.autoCompress : undefined,
       compressThreshold:
         typeof parsed.compressThreshold === "number" ? parsed.compressThreshold : undefined,
-      memoryScope: parsed.memoryScope === "project" ? "project" : parsed.memoryScope === "global" ? "global" : undefined,
+      // Alte Werte ("global"/"project") bleiben als sinnvolle Modi erhalten.
+      memoryScope: normalizeMemoryScope((parsed as { memoryScope?: unknown }).memoryScope),
     };
   } catch {
     return null;

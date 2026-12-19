@@ -14,6 +14,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "new", label: "Neuer Chat / Projekt öffnen", hint: "/new" },
   { value: "settings", label: "Einstellungen", hint: "Ctrl+P" },
   { value: "theme", label: "Theme wechseln", hint: "/theme" },
+  { value: "init", label: "Projekt initialisieren (.openkot/AGENTS.md)", hint: "/init" },
   { value: "models", label: "Model-Hub", hint: "/models" },
   { value: "sessions", label: "Session laden", hint: "/sessions" },
   { value: "connect", label: "Provider verbinden", hint: "/connect" },

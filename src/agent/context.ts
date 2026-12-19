@@ -1,8 +1,8 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
-import { configDir } from "./config.js";
+import { configDir, projectStoreDir, type MemoryScopeMode } from "./config.js";
 import { readContextFile, resolveContextLocation } from "./contextFile.js";
 import {
   gitOutput,
@@ -56,11 +56,39 @@ export interface SoulSource {
   scope: "global" | "local";
 }
 
-/** Pfad der globalen Seele (~/.config/openkot/SOUL.md). */
+/** Globaler Basis-Ordner (~/.openkot/) – beim echten Home inkl. Migration. */
+export function globalBasePath(home = homedir()): string {
+  return home === homedir() ? configDir() : join(home, ".openkot");
+}
+
+/** Marker in einer lokalen SOUL.md: ersetzt die globale statt sie zu ergänzen. */
+export const SOUL_OVERRIDE_MARKER = "<!-- soul-mode: override -->";
+
+/** Pfad der globalen Seele (~/.openkot/SOUL.md). */
 export function globalSoulPath(home = homedir()): string {
-  // Beim echten Home die Config-Migration mitnehmen, in Tests ein freies Home.
-  const dir = home === homedir() ? configDir() : join(home, ".config", "openkot");
-  return join(dir, "SOUL.md");
+  return join(globalBasePath(home), "SOUL.md");
+}
+
+/**
+ * Stellt den globalen Basis-Ordner sicher: ~/.openkot/ mit SOUL.md, MEMORY.md,
+ * config.json und projects/. Idempotent, überschreibt nie Bestehendes.
+ */
+export function ensureGlobalBase(home = homedir()): string {
+  const base = globalBasePath(home);
+  try {
+    mkdirSync(join(base, "projects"), { recursive: true });
+  } catch {
+    // Keine Rechte: der Rest läuft trotzdem mit Defaults.
+  }
+  ensureGlobalSoul(home);
+  ensureGlobalMemory(home);
+  try {
+    const configFile = join(base, "config.json");
+    if (!existsSync(configFile)) writeFileSync(configFile, "{}\n", "utf8");
+  } catch {
+    // Config wird bei der ersten Änderung ohnehin geschrieben.
+  }
+  return base;
 }
 
 /**
@@ -80,10 +108,21 @@ export function ensureGlobalSoul(home = homedir()): string {
   return path;
 }
 
+/** Projekt-Ordner, in denen Profile liegen können: cwd zuerst, dann Repo-Root. */
+function projectDirs(cwd = process.cwd()): string[] {
+  const dirs = [resolve(cwd)];
+  if (isInsideGitRepoFast(cwd)) {
+    const root = repoRootFast(cwd);
+    if (root && !dirs.includes(root)) dirs.push(root);
+  }
+  return dirs;
+}
+
 /**
- * Lädt die globale Seele und – falls vorhanden – lokale SOUL.md-Dateien aus
- * Arbeitsverzeichnis und Repo-Root. Lokale Seelen ergänzen die globale und
- * haben bei Konflikten Vorrang.
+ * Lädt die Seele hierarchisch (unten nach oben):
+ * 1. ~/.openkot/SOUL.md (global)
+ * 2. <projekt>/.openkot/SOUL.md bzw. <projekt>/SOUL.md (Projekt-Persona)
+ * Eine lokale Seele mit dem Override-Marker ersetzt die globale.
  */
 export function loadSouls(cwd = process.cwd(), home = homedir()): SoulSource[] {
   const found: SoulSource[] = [];
@@ -97,16 +136,97 @@ export function loadSouls(cwd = process.cwd(), home = homedir()): SoulSource[] {
   const globalPath = globalSoulPath(home);
   if (existsSync(globalPath)) read(globalPath, "global");
 
-  const dirs = [resolve(cwd)];
-  if (isInsideGitRepoFast(cwd)) {
-    const root = repoRootFast(cwd);
-    if (root && !dirs.includes(root)) dirs.push(root);
+  for (const dir of projectDirs(cwd)) {
+    const projectSoul = join(dir, ".openkot", "SOUL.md");
+    if (existsSync(projectSoul)) read(projectSoul, "local");
+    const legacySoul = join(dir, "SOUL.md");
+    if (existsSync(legacySoul)) read(legacySoul, "local");
   }
-  for (const dir of dirs) {
-    const file = join(dir, "SOUL.md");
-    if (existsSync(file)) read(file, "local");
+
+  // Override: das Projekt-Profil ersetzt die globale Seele bewusst.
+  const overrides = found.some(
+    (soul) => soul.scope === "local" && soul.content.includes(SOUL_OVERRIDE_MARKER),
+  );
+  return overrides ? found.filter((soul) => soul.scope !== "global") : found;
+}
+
+// ── Projekt-Profil (/init): .openkot/ im Repo ────────────────────────
+
+/** Vorlage für <projekt>/.openkot/SOUL.md – ergänzt oder ersetzt die globale Seele. */
+export function projectSoulTemplate(cwd = process.cwd(), override = false): string {
+  const root = resolve(cwd);
+  const header = override
+    ? `# SOUL.md – Projekt-Override\n${SOUL_OVERRIDE_MARKER}\n> Ersetzt die globale Seele (~/.openkot/SOUL.md) in diesem Projekt vollständig.\n`
+    : "# SOUL.md – Projekt\n> Ergänzt die globale Seele (~/.openkot/SOUL.md) in diesem Projekt.\n";
+  return `${header}
+## Projekt-Kontext
+- Projekt: ${basename(root)}
+- Pfad: ${root}
+
+## Regeln & Persona
+- ...
+`;
+}
+
+/**
+ * Legt ein .openkot/-Profil im Projekt an: SOUL.md (ergänzend oder als
+ * Override zur globalen Seele) und MEMORY.md. Bestehende Dateien bleiben heil.
+ */
+export function createProjectProfile(
+  cwd = process.cwd(),
+  options: { override?: boolean } = {},
+): { ok: boolean; files: string[] } {
+  const root = resolve(cwd);
+  const dir = join(root, ".openkot");
+  const files: string[] = [];
+  try {
+    mkdirSync(dir, { recursive: true });
+    const soul = join(dir, "SOUL.md");
+    if (!existsSync(soul)) {
+      writeFileSync(soul, projectSoulTemplate(root, options.override), "utf8");
+      files.push(soul);
+    }
+    const memory = join(dir, "MEMORY.md");
+    if (!existsSync(memory)) {
+      writeFileSync(
+        memory,
+        `# MEMORY.md – ${basename(root)}\n\nProjektbezogene Fakten, Entscheidungen und Vorlieben.\n`,
+        "utf8",
+      );
+      files.push(memory);
+    }
+    return { ok: true, files };
+  } catch {
+    return { ok: false, files };
   }
-  return found;
+}
+
+/** Legt eine knappe AGENTS.md an, falls das Projekt noch keine hat. */
+export function createProjectAgentsFile(cwd = process.cwd()): { ok: boolean; path: string; created: boolean } {
+  const path = join(resolve(cwd), "AGENTS.md");
+  if (existsSync(path)) return { ok: true, path, created: false };
+  try {
+    writeFileSync(
+      path,
+      `# AGENTS.md
+
+> Projektregeln für openKot – knapp halten, Details liest der Agent bei Bedarf.
+
+## Build & Test
+- ...
+
+## Konventionen
+- ...
+
+## Wichtige Pfade
+- ...
+`,
+      "utf8",
+    );
+    return { ok: true, path, created: true };
+  } catch {
+    return { ok: false, path, created: false };
+  }
 }
 
 // ── MEMORY.md: Langzeitgedächtnis ──────────────────────────────────────
@@ -129,15 +249,32 @@ export interface MemoryEntry {
   source: string;
 }
 
-/** Pfad der globalen MEMORY.md (~/.config/openkot/MEMORY.md). */
+/** Pfad der globalen MEMORY.md (~/.openkot/MEMORY.md). */
 export function globalMemoryPath(home = homedir()): string {
-  const dir = home === homedir() ? configDir() : join(home, ".config", "openkot");
-  return join(dir, "MEMORY.md");
+  return join(globalBasePath(home), "MEMORY.md");
 }
 
-/** Projektweite MEMORY.md im aktuellen Arbeitsverzeichnis. */
-export function projectMemoryPath(cwd = process.cwd()): string {
-  return join(resolve(cwd), "MEMORY.md");
+/**
+ * Alle möglichen Projekt-Memory-Dateien, in Lese-Reihenfolge:
+ * .openkot/MEMORY.md, klassische Repo-MEMORY.md (cwd + Repo-Root) und der
+ * projektisolierte Store ~/.openkot/projects/<slug>/MEMORY.md.
+ */
+export function projectMemoryCandidates(cwd = process.cwd(), home = homedir()): string[] {
+  const dirs = projectDirs(cwd);
+  const paths: string[] = [];
+  for (const dir of dirs) paths.push(join(dir, ".openkot", "MEMORY.md"));
+  for (const dir of dirs) paths.push(join(dir, "MEMORY.md"));
+  paths.push(join(projectStoreDir(cwd, home), "MEMORY.md"));
+  return [...new Set(paths)];
+}
+
+/**
+ * Schreib-Ziel für Projekt-Memories: erst eine existierende Datei (Profil,
+ * Repo-Legacy), sonst der projektisolierte Store – das Repo bleibt sauber.
+ */
+export function projectMemoryPath(cwd = process.cwd(), home = homedir()): string {
+  const candidates = projectMemoryCandidates(cwd, home);
+  return candidates.find((path) => existsSync(path)) ?? candidates[candidates.length - 1];
 }
 
 /** Legt die globale MEMORY.md an, falls sie fehlt (idempotent). */
@@ -164,28 +301,41 @@ export function parseMemoryEntries(content: string): string[] {
     .filter(Boolean);
 }
 
-/** Lädt globale und lokale MEMORY.md-Dateien (Arbeitsverzeichnis + Repo-Root). */
-export function loadMemories(cwd = process.cwd(), home = homedir()): MemorySource[] {
+/**
+ * Lädt MEMORY.md-Dateien nach Modus:
+ * - hybrid: globale MEMORY.md + alle Projekt-Memories
+ * - project-only: nur Projekt-Memories (globale wird ignoriert)
+ * - global-only: nur die globale MEMORY.md
+ */
+export function loadMemories(
+  cwd = process.cwd(),
+  home = homedir(),
+  mode: MemoryScopeMode = "hybrid",
+): MemorySource[] {
   const found: MemorySource[] = [];
+  const seen = new Set<string>();
   const read = (file: string, scope: MemoryFileScope): void => {
+    if (seen.has(file)) return;
     const raw = readTextCached(file);
     if (raw === null) return;
+    seen.add(file);
     found.push({ source: file, scope, entries: parseMemoryEntries(raw.slice(0, MAX_MEMORY_CHARS)) });
   };
 
-  read(globalMemoryPath(home), "global");
-  const dirs = [resolve(cwd)];
-  if (isInsideGitRepoFast(cwd)) {
-    const root = repoRootFast(cwd);
-    if (root && !dirs.includes(root)) dirs.push(root);
+  if (mode !== "project-only") read(globalMemoryPath(home), "global");
+  if (mode !== "global-only") {
+    for (const path of projectMemoryCandidates(cwd, home)) read(path, "local");
   }
-  for (const dir of dirs) read(join(dir, "MEMORY.md"), "local");
   return found;
 }
 
 /** Alle Gedächtnis-Einträge flach, global zuerst. */
-export function memoryEntries(cwd = process.cwd(), home = homedir()): MemoryEntry[] {
-  return loadMemories(cwd, home).flatMap((source) =>
+export function memoryEntries(
+  cwd = process.cwd(),
+  home = homedir(),
+  mode: MemoryScopeMode = "hybrid",
+): MemoryEntry[] {
+  return loadMemories(cwd, home, mode).flatMap((source) =>
     source.entries.map((fact) => ({
       fact,
       scope: source.scope === "global" ? ("global" as const) : ("project" as const),
@@ -194,16 +344,31 @@ export function memoryEntries(cwd = process.cwd(), home = homedir()): MemoryEntr
   );
 }
 
+/**
+ * Effektiver Speicherort für einen neuen Fakt: project-only erzwingt Projekt,
+ * global-only erzwingt global, hybrid nimmt die gewünschte Ebene.
+ */
+export function effectiveMemoryScope(
+  scope: MemoryScope,
+  mode: MemoryScopeMode = "hybrid",
+): MemoryScope {
+  if (mode === "project-only") return "project";
+  if (mode === "global-only") return "global";
+  return scope;
+}
+
 /** Fügt einen Fakt hinzu (global oder projekt) – Duplikate werden vermieden. */
 export function addMemory(
   fact: string,
   scope: MemoryScope,
   cwd = process.cwd(),
   home = homedir(),
+  mode: MemoryScopeMode = "hybrid",
 ): { path: string; ok: boolean } {
   const clean = fact.replace(/\s+/g, " ").trim();
   if (!clean) return { path: "", ok: false };
-  const path = scope === "global" ? ensureGlobalMemory(home) : projectMemoryPath(cwd);
+  const target = effectiveMemoryScope(scope, mode);
+  const path = target === "global" ? ensureGlobalMemory(home) : projectMemoryPath(cwd, home);
   try {
     mkdirSync(dirname(path), { recursive: true });
     let content = readTextCached(path) ?? "";
@@ -221,38 +386,50 @@ export function addMemory(
   }
 }
 
-/** Entfernt den ersten passenden Fakt (exakt oder als Teilstring). */
+/**
+ * Entfernt den ersten passenden Fakt (exakt oder als Teilstring) – bei
+ * Projekt-Memories aus allen möglichen Projektdateien, damit es egal ist,
+ * wo der Eintrag ursprünglich gelandet ist.
+ */
 export function removeMemory(
   fact: string,
   scope: MemoryScope,
   cwd = process.cwd(),
   home = homedir(),
+  mode: MemoryScopeMode = "hybrid",
 ): { path: string; removed: boolean } {
-  const path = scope === "global" ? globalMemoryPath(home) : projectMemoryPath(cwd);
-  try {
-    if (!existsSync(path)) return { path, removed: false };
-    const needle = fact.trim().toLowerCase();
-    let removed = false;
-    const kept = (readTextCached(path) ?? "")
-      .split(/\r?\n/)
-      .filter((line) => {
-        const match = /^[-*]\s+(.*)$/.exec(line.trim());
-        if (!match) return true;
-        const entry = match[1].trim().toLowerCase();
-        if (!removed && needle && (entry === needle || entry.includes(needle))) {
-          removed = true;
-          return false;
-        }
-        return true;
-      });
-    if (removed) {
-      writeFileSync(path, kept.join("\n"), "utf8");
-      invalidateFileCache(path);
+  const target = effectiveMemoryScope(scope, mode);
+  const paths =
+    target === "global" ? [globalMemoryPath(home)] : projectMemoryCandidates(cwd, home);
+  const needle = fact.trim().toLowerCase();
+  let primary = paths[0] ?? "";
+  for (const path of paths) {
+    try {
+      if (!existsSync(path)) continue;
+      primary = path;
+      let removed = false;
+      const kept = (readTextCached(path) ?? "")
+        .split(/\r?\n/)
+        .filter((line) => {
+          const match = /^[-*]\s+(.*)$/.exec(line.trim());
+          if (!match) return true;
+          const entry = match[1].trim().toLowerCase();
+          if (!removed && needle && (entry === needle || entry.includes(needle))) {
+            removed = true;
+            return false;
+          }
+          return true;
+        });
+      if (removed) {
+        writeFileSync(path, kept.join("\n"), "utf8");
+        invalidateFileCache(path);
+        return { path, removed: true };
+      }
+    } catch {
+      // Nächste Kandidaten-Datei versuchen.
     }
-    return { path, removed };
-  } catch {
-    return { path, removed: false };
   }
+  return { path: primary, removed: false };
 }
 
 export interface ProjectRules {
@@ -315,6 +492,10 @@ export interface SpecialContextContent {
 export interface BuildSpecialContextOptions {
   /** Vorformatierter MCP-Status-Block für @mcp. */
   mcpText?: string;
+  /** Home-Verzeichnis für @memory (Tests nutzen ein Temp-Home). */
+  home?: string;
+  /** Memory-Scope-Modus für @memory (hybrid/project-only/global-only). */
+  memoryMode?: MemoryScopeMode;
 }
 
 /**
@@ -347,7 +528,7 @@ export function buildSpecialContext(
         break;
       }
       case "memory": {
-        const entries = memoryEntries(cwd);
+        const entries = memoryEntries(cwd, options.home, options.memoryMode);
         body =
           entries.length > 0
             ? entries

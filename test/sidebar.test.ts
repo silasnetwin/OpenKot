@@ -26,6 +26,7 @@ import {
   loadSouls,
   memoryEntries,
   parseMemoryEntries,
+  projectMemoryPath,
   removeMemory,
 } from "../src/agent/context.js";
 import { renderMemoryBox } from "../src/tui/memoryView.js";
@@ -969,12 +970,28 @@ function check(condition: boolean, label: string): void {
     );
 
     addMemory("Dieses Repo nutzt pnpm", "project", project, home);
-    check(existsSync(join(project, "MEMORY.md")), "Projekt-Memory liegt im Projekt-Root");
+    check(
+      existsSync(projectMemoryPath(project, home)) &&
+        projectMemoryPath(project, home).includes(join(".openkot", "projects")),
+      "Projekt-Memory liegt im isolierten Store ~/.openkot/projects/<slug>",
+    );
 
     const loaded = memoryEntries(project, home);
     check(loaded.length === 2, "Beide Ebenen werden geladen");
     check(loaded[0].scope === "global" && loaded[1].scope === "project", "Global kommt vor Projekt");
+    check(
+      memoryEntries(project, home, "project-only").every((entry) => entry.scope === "project"),
+      "project-only blendet die globale Memory aus",
+    );
+    check(
+      memoryEntries(project, home, "global-only").every((entry) => entry.scope === "global"),
+      "global-only liest nur die globale Memory",
+    );
 
+    // Projekt-Profil im Repo: .openkot/MEMORY.md wird in den Prompt geladen.
+    const dotMemory = join(project, ".openkot", "MEMORY.md");
+    mkdirSync(join(project, ".openkot"), { recursive: true });
+    writeFileSync(dotMemory, "# MEMORY.md – Projekt\n\n- Dieses Repo nutzt pnpm\n", "utf8");
     const prompt = baseSystemPrompt(project);
     check(
       prompt.includes("<long-term-memory>") && prompt.includes("[projekt] Dieses Repo nutzt pnpm"),
@@ -982,6 +999,7 @@ function check(condition: boolean, label: string): void {
     );
     check(prompt.includes("remember({fact"), "Prompt verweist auf das remember-Tool");
     check(prompt.includes("merk dir") && prompt.includes("✓ Gemerkt"), "Prompt enthält Merk-Regel und Bestätigung");
+    rmSync(dotMemory);
 
     const removed = removeMemory("knapp", "global", project, home);
     check(removed.removed && memoryEntries(project, home).length === 1, "removeMemory entfernt per Teilstring");
@@ -989,7 +1007,7 @@ function check(condition: boolean, label: string): void {
     const state = { index: 0, mode: "list" as const, draft: "", draftScope: "global" as const, status: null };
     const view = renderMemoryBox(
       memoryEntries(project, home),
-      { global: globalMemoryPath(home), project: join(project, "MEMORY.md") },
+      { global: globalMemoryPath(home), project: projectMemoryPath(project, home) },
       state,
       120,
       40,

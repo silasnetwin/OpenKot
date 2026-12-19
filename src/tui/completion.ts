@@ -47,6 +47,9 @@ export const SLASH_COMMANDS = [
   "engine",
   "race",
   "tone",
+  "init",
+  "settings",
+  "theme",
 ] as const;
 
 export interface SlashCompletion {

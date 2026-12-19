@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelMessage } from "ai";
-import { configDir } from "../agent/config.js";
+import { ensureProjectStore } from "../agent/config.js";
 
 /** Gespeicherte Kennzahlen einer Session (für die Wiederherstellung der Sidebar). */
 export interface SessionSummary {
@@ -37,8 +37,13 @@ const MAX_TRANSCRIPT_LINES = 4000;
 /** So viele Sessions bleiben auf der Platte, der Rest wird weggeräumt. */
 const MAX_SESSIONS = 100;
 
-export function sessionsDir(): string {
-  return join(configDir(), "sessions");
+/**
+ * Sessions liegen pro Projekt isoliert unter
+ * ~/.openkot/projects/<slug>/sessions/ – so bleiben Projekte getrennt und
+ * das Repo wird nicht zugemüllt. Ohne cwd gilt das aktuelle Verzeichnis.
+ */
+export function sessionsDir(cwd = process.cwd()): string {
+  return join(ensureProjectStore(cwd), "sessions");
 }
 
 export function sessionPath(id: string, dir = sessionsDir()): string {

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { isInsideGitRepoFast, repoRootFast } from "../lib/git.js";
-import { configDir } from "./config.js";
+import { configDir, projectStoreDir } from "./config.js";
 
 /**
  * CONTEXT.md – der persistente Handoff zwischen Chats und Tabs.
@@ -65,30 +65,40 @@ export interface ContextLocation {
   root: string;
 }
 
-function configHome(home: string): string {
-  return home === homedir() ? configDir() : join(home, ".config", "openkot");
-}
-
 /**
- * Projekt-CONTEXT.md im Repo-Root (oder cwd), globaler Fallback in
- * ~/.config/openkot/CONTEXT.md, wenn kein Projektordner erkannt wird.
+ * CONTEXT.md hierarchisch auflösen: Projekt-Profil (.openkot) vor klassischem
+ * Repo-Root, dann der projektisolierte Store in ~/.openkot/projects/<slug>/.
+ * Im Home greift der globale Fallback ~/.openkot/CONTEXT.md.
  */
 export function resolveContextLocation(cwd = process.cwd(), home = homedir()): ContextLocation {
   const current = resolve(cwd);
-  if (isInsideGitRepoFast(current)) {
-    const root = repoRootFast(current) ?? current;
-    return { path: join(root, CONTEXT_FILENAME), scope: "project", root };
-  }
   const homeDir = resolve(home);
   if (current.toLowerCase() === homeDir.toLowerCase()) {
-    return { path: join(configHome(home), CONTEXT_FILENAME), scope: "global", root: current };
+    return { path: join(configDir(home), CONTEXT_FILENAME), scope: "global", root: current };
   }
-  return { path: join(current, CONTEXT_FILENAME), scope: "project", root: current };
+
+  const repoRoot = isInsideGitRepoFast(current) ? (repoRootFast(current) ?? current) : null;
+  const projectRoot = repoRoot ?? current;
+  const dotContext = join(projectRoot, ".openkot", CONTEXT_FILENAME);
+  const repoContext = join(projectRoot, CONTEXT_FILENAME);
+
+  // 1) bewusstes Projekt-Profil, 2) klassische CONTEXT.md, 3) Projekt-Store.
+  if (existsSync(dotContext)) return { path: dotContext, scope: "project", root: projectRoot };
+  if (existsSync(repoContext)) return { path: repoContext, scope: "project", root: projectRoot };
+  const storeContext = join(projectStoreDir(projectRoot, home), CONTEXT_FILENAME);
+  if (existsSync(storeContext)) return { path: storeContext, scope: "project", root: projectRoot };
+
+  if (!repoRoot) return { path: join(current, CONTEXT_FILENAME), scope: "project", root: current };
+  // 4) Default: .openkot bevorzugen, sobald das Projekt ein Profil hat – sonst Repo-Root.
+  if (existsSync(join(projectRoot, ".openkot"))) {
+    return { path: dotContext, scope: "project", root: projectRoot };
+  }
+  return { path: repoContext, scope: "project", root: projectRoot };
 }
 
-/** Kurzer Anzeigepfad: ./CONTEXT.md im Projekt, ~/… fürs globale Fallback. */
+/** Kurzer Anzeigepfad: ./CONTEXT.md im Projekt, ~/… für globale/isolierte Orte. */
 export function displayContextPath(location: ContextLocation, cwd = process.cwd()): string {
-  if (location.scope === "global") return "~/.config/openkot/CONTEXT.md";
+  if (location.scope === "global") return "~/.openkot/CONTEXT.md";
   const rel = relative(resolve(cwd), location.path).replace(/\\/g, "/");
   if (rel && !rel.startsWith("..") && !isAbsolute(rel)) return `./${rel}`;
   const home = homedir();

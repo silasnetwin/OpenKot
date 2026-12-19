@@ -22,8 +22,8 @@ export interface ToolRuntime {
    * klassischen CLI-Kommandos lassen es aus und fragen weiter nach.
    */
   autoApprove?: boolean;
-  /** Standard-Scope für „merk dir …“ (global/project) – aus den Einstellungen. */
-  defaultMemoryScope?: "global" | "project";
+  /** Memory-Modus der Session – project-only/global-only erzwingen den Scope. */
+  memoryScopeMode?: "hybrid" | "project-only" | "global-only";
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
   confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
   /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
@@ -313,7 +313,16 @@ function makeRememberTool(runtime: ToolRuntime) {
       action: z.enum(["add", "remove"]).default("add").describe("add merkt, remove vergisst"),
     }),
     execute: async ({ fact, scope: requestedScope, action }) => {
-      const scope = requestedScope ?? runtime.defaultMemoryScope ?? "global";
+      const mode = runtime.memoryScopeMode ?? "hybrid";
+      // Projekt-Isolation oder rein globaler Modus überschreiben die Modell-Wahl;
+      // in hybrid entscheidet das Modell, sonst der naheliegende Ort.
+      const fallback: "global" | "project" = isInsideGitRepo(runtime.cwd) ? "project" : "global";
+      const scope: "global" | "project" =
+        mode === "project-only"
+          ? "project"
+          : mode === "global-only"
+            ? "global"
+            : (requestedScope ?? fallback);
       if (action === "remove") {
         const result = removeMemory(fact, scope, runtime.cwd, runtime.home);
         runtime.notify(

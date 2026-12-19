@@ -10,6 +10,7 @@ import { renderDiff } from "../src/agent/diff.js";
 import { AgentSession, runAgentTurn } from "../src/agent/engine.js";
 import { formatSubAgentResult, runSubAgent } from "../src/agent/subAgent.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../src/agent/tools.js";
+import { projectSlug } from "../src/agent/config.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -187,14 +188,18 @@ try {
     runtime.home = home;
 
     await runWithTool(tools, "remember", { fact: "mag kurze Antworten", scope: "global", action: "add" });
-    const globalFile = join(home, ".config", "openkot", "MEMORY.md");
+    const globalFile = join(home, ".openkot", "MEMORY.md");
     check(
       existsSync(globalFile) && readFileSync(globalFile, "utf8").includes("mag kurze Antworten"),
       "remember schreibt ins globale Gedächtnis",
     );
 
     await runWithTool(tools, "remember", { fact: "nutzt pnpm", scope: "project", action: "add" });
-    check(readFileSync(join(dir, "MEMORY.md"), "utf8").includes("nutzt pnpm"), "remember schreibt ins Projekt-Gedächtnis");
+    const projectFile = join(home, ".openkot", "projects", projectSlug(dir), "MEMORY.md");
+    check(
+      existsSync(projectFile) && readFileSync(projectFile, "utf8").includes("nutzt pnpm"),
+      "remember schreibt ins Projekt-Gedächtnis (isolierter Store)",
+    );
 
     await runWithTool(tools, "remember", { fact: "mag kurze Antworten", scope: "global", action: "remove" });
     check(

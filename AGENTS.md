@@ -10,7 +10,7 @@
 
 ## Handoff-Kontext (CONTEXT.md)
 
-- `CONTEXT.md` im Repo-Root (Fallback `~/.config/openkot/CONTEXT.md`) hält den Arbeitsstand für den nächsten Chat fest.
+- `CONTEXT.md` im Repo-Root (Fallback `~/.openkot/CONTEXT.md`) hält den Arbeitsstand für den nächsten Chat fest.
 - Nach abgeschlossenen Code-Änderungen, Feature-Implementierungen oder Architektur-Entscheidungen das Tool `updateContext` aufrufen – auch bei „speicher den Stand“, „update context“ oder „für den nächsten Chat merken“ sofort.
 - Bestehende Einträge nicht blind löschen: `mode: "append"` ist Standard, `"replace"` nur wenn ausdrücklich gewollt.
 

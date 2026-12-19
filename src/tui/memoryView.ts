@@ -33,7 +33,12 @@ export function renderMemoryBox(
   const inner = boxWidth - 2;
   const rows: string[] = [];
 
-  rows.push(padAnsi(` ${brand.amber("◆")} ${brand.white(paths.global)}`, inner));
+  rows.push(
+    padAnsi(
+      ` ${brand.amber("◆")} ${paths.global ? brand.white(paths.global) : chalk.gray("globales MEMORY.md ausgeblendet (project-only)")}`,
+      inner,
+    ),
+  );
   rows.push(
     padAnsi(
       ` ${brand.amber("◇")} ${paths.project ? brand.white(paths.project) : chalk.gray("kein lokales MEMORY.md (optional)")}`,

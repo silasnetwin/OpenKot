@@ -10,7 +10,7 @@ import {
   type CkConfig,
 } from "../agent/config.js";
 import { applyTheme } from "../ui/themes.js";
-import { ensureGlobalMemory, ensureGlobalSoul } from "../agent/context.js";
+import { ensureGlobalBase } from "../agent/context.js";
 import { AgentSession, runAgentTurn } from "../agent/engine.js";
 import { ensureProviderEnvSetup } from "../agent/providerPresets.js";
 import { describeAgentError, isAbortError } from "../agent/errors.js";
@@ -43,9 +43,9 @@ export interface StartTuiOptions {
 
 /** Startet die TUI – Vollbild mit Sidebar im Terminal, sonst der klassische Prompt-Flow. */
 export async function startTui(options: StartTuiOptions = {}): Promise<void> {
-  // Beim ersten Start die globale SOUL.md und MEMORY.md anlegen (idempotent).
-  ensureGlobalSoul();
-  ensureGlobalMemory();
+  // Beim ersten Start ~/.openkot/ sicherstellen: SOUL.md, MEMORY.md,
+  // config.json und projects/ (idempotent, migriert alte ~/.config/openkot-Inhalte).
+  ensureGlobalBase();
   // Leere Standard-mcp.json, damit Server direkt eingetragen werden können.
   ensureDefaultMcpConfig();
   // Zero-Setup: GROQ_API_KEY, OPENROUTER_API_KEY und GEMINI_API_KEY aus der
@@ -62,8 +62,7 @@ export async function startTui(options: StartTuiOptions = {}): Promise<void> {
 
 /** Ein einzelner Agent-Turn ohne TUI – für piped stdin (`echo "…" | ok`). */
 export async function runChatOnce(prompt: string): Promise<number> {
-  ensureGlobalSoul();
-  ensureGlobalMemory();
+  ensureGlobalBase();
   const config = loadConfig();
   await prepareOllama(config, false);
   const model = resolveModel(config);

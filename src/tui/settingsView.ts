@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
 import { THEMES, THEME_NAMES, type ThemeName } from "../ui/themes.js";
-import type { MemoryScope, ToneMode } from "../agent/config.js";
+import type { MemoryScopeMode, ToneMode } from "../agent/config.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 import type { Key } from "./term.js";
@@ -20,7 +20,7 @@ export interface SettingsValues {
   /** Schwelle in Prozent (50–95). */
   compressThreshold: number;
   autoApprove: boolean;
-  memoryScope: MemoryScope;
+  memoryScope: MemoryScopeMode;
 }
 
 export type SettingsSectionId = "theme" | "tone" | "context" | "permissions" | "memory";
@@ -109,13 +109,19 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           current: values.autoApprove,
         },
       ];
-    case "memory":
-      return (["global", "project"] as const).map((scope) => ({
-        id: `memory-${scope}`,
-        label: scope === "global" ? "Global" : "Projekt",
-        detail: scope === "global" ? "~/.config/openkot/MEMORY.md" : "MEMORY.md im Repo",
-        current: values.memoryScope === scope,
+    case "memory": {
+      const modes: Array<{ id: MemoryScopeMode; label: string; detail: string }> = [
+        { id: "hybrid", label: "Hybrid", detail: "global + Projekt (Standard)" },
+        { id: "project-only", label: "Nur Projekt", detail: "isoliert – globale Memory bleibt außen vor" },
+        { id: "global-only", label: "Nur Global", detail: "nur ~/.openkot/MEMORY.md" },
+      ];
+      return modes.map((mode) => ({
+        id: `memory-${mode.id}`,
+        label: mode.label,
+        detail: mode.detail,
+        current: values.memoryScope === mode.id,
       }));
+    }
   }
 }
 
@@ -222,7 +228,7 @@ export function handleSettingsKey(state: SettingsState, key: Key, handlers: Sett
       } else if (row.id.startsWith("tone-")) {
         handlers.apply({ tone: row.id.slice("tone-".length) as ToneMode });
       } else if (row.id.startsWith("memory-")) {
-        handlers.apply({ memoryScope: row.id.slice("memory-".length) as MemoryScope });
+        handlers.apply({ memoryScope: row.id.slice("memory-".length) as MemoryScopeMode });
       } else if (row.id === "auto-compress") {
         handlers.apply({ autoCompress: !handlers.values.autoCompress });
       } else if (row.id === "threshold") {

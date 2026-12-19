@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Multi-Projekt-Tabs, Settings-Modal (Ctrl+P) und vier umschaltbare Farb-Themes (v0.20.0)
+- Zweistufige Memory-/Persona-Architektur (~/.openkot + Projekt), Memory-Scope-Modi und /init (v0.21.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -69,8 +69,17 @@
 - Sessions speichern ihren cwd; Laden einer Session aus anderem Projekt öffnet einen neuen Tab im richtigen Ordner
 - Ctrl+P = Einstellungen, Ctrl+K = Command-Palette; Footer, Empty-Hints und README entsprechend aktualisiert
 - Hairlines und Auswahl-Hintergründe laufen über brand.hairline/brand.selection (theme-dynamisch statt hartcodiert)
+- Globaler Basis-Ordner ~/.openkot/ (SOUL.md, MEMORY.md, config.json, projects/<slug>/) mit verlustfreier Migration aus ~/.config/openkot|openkumpel|codekumpel
+- Projekt-Slug = lesbarer Ordnername + 8-Zeichen-SHA1 des absoluten Pfads (Windows case-insensitiv); Projekt-Store hält Sessions, MEMORY.md und CONTEXT.md
+- Hierarchische Persona/Memory-Auflösung: global → Projekt-.openkot/AGENTS → Projekt-Memory → .openkot/CONTEXT.md; SOUL-Override-Marker ersetzt die globale Seele
+- Memory-Scope-Modi hybrid (Default) / project-only / global-only in Settings und /memory scope; Sidebar zeigt MEM: HYBRID|PROJEKT|GLOBAL
+- /init-Modal legt .openkot/-Profil (SOUL ergänzend/Override + MEMORY) oder AGENTS.md an; im Neuer-Tab-Dialog per Ctrl+R
+- Sessions liegen pro Projekt unter projects/<slug>/sessions und merken sich ihren cwd; alte globale Sessions werden beim Projektstart migriert
 
 ## Wichtige Architektur- & Design-Entscheidungen
+- configDir() zeigt jetzt auf ~/.openkot; alte Verzeichnisse werden einmalig gemerged (Move, sonst Copy, nie Overwrite)
+- Projekt-Memory-Schreibziel: existierende .openkot/MEMORY.md > Repo-MEMORY.md > projektisolierter Store; gelesen werden alle vorhandenen
+- project-only erzwingt Projekt-Scope auch beim remember-Tool und blendet ~/.openkot/MEMORY.md komplett aus (weder lesen noch schreiben)
 - Themes mutieren das bestehende brand-Objekt (statt jeden Aufrufer umzubauen) und setzen den Gradient über setBrandGradient neu; Banner cached pro Theme
 - Das Settings-Modal ist ein eigenes Overlay mit reiner Render-/Key-Handler-Logik (settingsView.ts) und einem apply-Callback in chat.ts – testbar ohne TUI
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
