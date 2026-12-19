@@ -59,6 +59,8 @@ export interface CkConfig {
   ollamaNumCtx?: number;
   /** Datei-Tools ohne Rückfrage ausführen (Default true; false = wieder nachfragen). */
   autoApprove?: boolean;
+  /** Shell-Befehle ohne Rückfrage ausführen („voller Zugriff“, Default aus). */
+  autoApproveCommands?: boolean;
   /** Umgangston: "pro" (Default), "balanced" oder "wurst" (Hardcore-Wurst-Koter). */
   tone?: ToneMode;
   /** Farb-Theme der TUI (Default "amber"). */
@@ -86,6 +88,11 @@ export function toneMode(config: CkConfig): ToneMode {
 /** Datei-Tools ohne Rückfrage? Default an – der User will, dass der Agent einfach macht. */
 export function autoApproveEnabled(config: CkConfig): boolean {
   return config.autoApprove !== false;
+}
+
+/** Shell-Befehle ohne Rückfrage? Default aus – bewusst nur auf Wunsch. */
+export function autoApproveCommandsEnabled(config: CkConfig): boolean {
+  return config.autoApproveCommands === true;
 }
 
 /** Auto-Komprimierung des Verlaufs? Default an. */
@@ -403,6 +410,7 @@ function readStoredConfig(): CkConfig | null {
       think: parsed.think === true,
       ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
       autoApprove: typeof parsed.autoApprove === "boolean" ? parsed.autoApprove : undefined,
+      autoApproveCommands: parsed.autoApproveCommands === true ? true : undefined,
       tone:
         parsed.tone === "wurst" || parsed.tone === "balanced" || parsed.tone === "pro"
           ? parsed.tone
@@ -483,6 +491,7 @@ export function loadConfig(): CkConfig {
     think: stored?.think,
     ollamaNumCtx: stored?.ollamaNumCtx,
     autoApprove: stored?.autoApprove,
+    autoApproveCommands: stored?.autoApproveCommands,
     tone: stored?.tone,
     theme: stored?.theme,
     autoCompress: stored?.autoCompress,

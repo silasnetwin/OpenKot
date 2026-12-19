@@ -22,6 +22,7 @@ export interface SettingsValues {
   theme: ThemeName;
   tone: ToneMode;
   autoApprove: boolean;
+  autoApproveCommands: boolean;
   autoCompress: boolean;
   memoryScope: MemoryScopeMode;
   provider: string;
@@ -151,6 +152,14 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           kind: "option",
         },
         {
+          id: "auto-approve-commands",
+          label: "Befehle direkt ausführen",
+          detail: values.autoApproveCommands ? "voller Shell-Zugriff ohne Rückfrage" : "fragt vor jedem Shell-Befehl",
+          value: values.autoApproveCommands ? "An" : "Aus",
+          current: values.autoApproveCommands,
+          kind: "option",
+        },
+        {
           id: "auto-compress",
           label: "Chat automatisch kürzen",
           detail: "hält lange Chats klein (fasst Altes zusammen)",
@@ -185,7 +194,10 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsValues, "theme" | "tone" | "autoApprove" | "autoCompress" | "memoryScope">
+  Pick<
+    SettingsValues,
+    "theme" | "tone" | "autoApprove" | "autoApproveCommands" | "autoCompress" | "memoryScope"
+  >
 >;
 
 export type SettingsAction =
@@ -220,6 +232,9 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
         return [{ type: "apply", patch: { memoryScope: row.id.slice(7) as MemoryScopeMode } }];
       }
       if (row.id === "auto-approve") return [{ type: "apply", patch: { autoApprove: !values.autoApprove } }];
+      if (row.id === "auto-approve-commands") {
+        return [{ type: "apply", patch: { autoApproveCommands: !values.autoApproveCommands } }];
+      }
       if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
       return [];
     }

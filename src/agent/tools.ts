@@ -23,6 +23,10 @@ export interface ToolRuntime {
    * klassischen CLI-Kommandos lassen es aus und fragen weiter nach.
    */
   autoApprove?: boolean;
+  /** true = Shell-Befehle laufen ohne Rückfrage (voller Zugriff, dauerhaft erlaubt). */
+  autoApproveCommands?: boolean;
+  /** Nach „Immer erlauben“ im Befehls-Prompt: dauerhaft in der Config speichern. */
+  onCommandAutoApprove?(): void;
   /** Memory-Modus der Session – project-only/global-only erzwingen den Scope. */
   memoryScopeMode?: "hybrid" | "project-only" | "global-only";
   /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
@@ -778,10 +782,30 @@ function makeGitInfoTool(runtime: ToolRuntime) {
   });
 }
 
+/**
+ * Extrem destruktive System-Befehle, die auch im vollen Zugriff noch eine
+ * Sicherheitsabfrage bekommen: format, rm -rf auf Wurzel/Home, del /s /q C:\ …
+ */
+export function isCatastrophicCommand(command: string): boolean {
+  const patterns: RegExp[] = [
+    /(^|[;&|]\s*)format(\.com|\.exe)?\b[^&|]*\s[a-z]:/i, // format C:
+    /\brm\s+(-[a-z]+\s+)*-[a-z]*r[a-z]*f[a-z]*\s+("?)(\/|~|\$home|\/\*)/i, // rm -rf /
+    /\brm\s+(-[a-z]+\s+)*-[a-z]*f[a-z]*r[a-z]*\s+("?)(\/|~|\$home|\/\*)/i,
+    /\b(rd|rmdir)\s+\/s\s+\/q\s+[a-z]:[\\/]?(\s|$)/i, // rd /s /q C:\
+    /\bdel\s+\/s\s+\/q\s+[a-z]:[\\/]?/i, // del /s /q C:\
+    /\b(remove-item)\b[^&|]*-recurse[^&|]*-force[^&|]*[a-z]:[\\/]?(\s|$)/i, // PowerShell
+    /\bmkfs(\.\w+)?\b/i, // Dateisystem formatieren
+    /\bdd\s+[^&|]*of=\/dev\/[a-z]/i, // dd auf ein Gerät
+    /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, // Fork-Bomb
+  ];
+  return patterns.some((pattern) => pattern.test(command));
+}
+
 function makeRunCommandTool(runtime: ToolRuntime) {
+  let alwaysAllow = false;
   return tool({
     description:
-      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Auch zum lokalen Öffnen von Dateien/Ordnern/URLs nutzen (Windows: code <datei> oder start \"\" \"<pfad>\", explorer.exe \"<ordner>\"; macOS: open; Linux: xdg-open).",
+      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Auch zum lokalen Öffnen von Dateien/Ordnern/URLs nutzen (Windows: code <datei> oder start \"\" \"<datei>\", explorer.exe nur für Ordner; macOS: open; Linux: xdg-open). Beim Öffnen einer Datei NUR die Datei öffnen, nie zusätzlich den Ordner.",
     inputSchema: z.object({
       command: z.string().describe("Befehl, z. B. 'npm test'"),
       cwd: z.string().optional().describe("Unterverzeichnis, default: cwd"),
@@ -792,8 +816,20 @@ function makeRunCommandTool(runtime: ToolRuntime) {
       if (!existsSync(workdir)) return `Fehler: Verzeichnis gibt's nicht: ${subdir}`;
 
       runtime.notify(`${accent("$")} ${bold(command)}${subdir ? hint(`  (in ${subdir})`) : ""}`);
-      const choice = await runtime.confirm("Diesen Befehl ausführen?", { allowAlways: false });
-      if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";
+      // Extrem destruktive Befehle fragen immer – auch bei vollem Zugriff.
+      const catastrophic = isCatastrophicCommand(command);
+      if (catastrophic || (!runtime.autoApproveCommands && !alwaysAllow)) {
+        const choice = await runtime.confirm(
+          catastrophic ? "Extrem destruktiver Befehl – wirklich ausführen?" : "Diesen Befehl ausführen?",
+          { allowAlways: !catastrophic },
+        );
+        if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";
+        if (choice === "always") {
+          alwaysAllow = true;
+          // Dauerhaft in ~/.openkot/config.json speichern (voller Shell-Zugriff).
+          runtime.onCommandAutoApprove?.();
+        }
+      }
 
       const spinner = startSpinner(hint(`$ ${command}`));
       try {

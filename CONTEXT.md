@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- "/"-Trigger der Palette entfernt: Slash-Commands wieder normal tippbar, Palette transparent (v0.37.0)
+- Voller Shell-Zugriff dauerhaft speicherbar ([A] im Prompt / Settings) und Datei-Öffnen ohne Ordner (v0.38.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -134,6 +134,10 @@
 - "/" bei leerer Eingabe öffnet nicht mehr die Palette – sie kommt nur über Ctrl+K, F1 und /commands
 - Slash-Vorschläge erscheinen als kompakte Zeile über der Eingabebox (inputMenu), Tab vervollständigt; das "/"-Zeichen bleibt normaler Text
 - Ctrl+K-Palette rendert ohne Vollbild-Hintergrund (background:null) wie Settings/Sessions/Nachrichten-Auswahl
+- runCommand-Bestätigung bietet jetzt [a]lle (voller Zugriff speichern); choice "always" setzt alwaysAllow + ruft runtime.onCommandAutoApprove → config.autoApproveCommands=true wird in ~/.openkot/config.json gespeichert
+- Neue Config/Option autoApproveCommands (Default aus) in Ctrl+P → Automatik & Gedächtnis („Befehle direkt ausführen“) und als ToolRuntime-Getter
+- isCatastrophicCommand (format, rm -rf /, del /s /q C:\, rd /s /q C:\, PowerShell Remove-Item -Recurse -Force C:\, mkfs, dd auf Geräte, Fork-Bomb) fragt auch bei Vollzugriff immer nach (ohne „immer erlauben“)
+- System-Prompt + runCommand-Beschreibung: Beim Datei-Öffnen nur die Datei selbst öffnen (code <datei>/start "" <datei>), nie zusätzlich den Ordner – explorer.exe nur für Ordner oder auf ausdrücklichen Wunsch
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

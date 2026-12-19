@@ -659,7 +659,9 @@ export class Screen {
     });
 
     if (this.confirmState) {
-      const choices = this.confirmState.allowAlways ? "[j]a  [n]ein  [a]lle" : "[j]a  [n]ein";
+      const choices = this.confirmState.allowAlways
+        ? "[j]a  [n]ein  [a]lle (voller Zugriff speichern)"
+        : "[j]a  [n]ein";
       const question = `${brand.amber("?")} ${this.confirmState.message}  ${chalk.gray(choices)}`;
       return card([this.cardLine(question, leftWidth)]);
     }

@@ -30,6 +30,7 @@ import {
   thinkEnabled,
   toneMode,
   autoApproveEnabled,
+  autoApproveCommandsEnabled,
   autoCompressEnabled,
   compressThreshold,
   ensureProjectStore,
@@ -699,6 +700,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       get memoryScopeMode() {
         return memoryScopeMode(config);
       },
+      get autoApproveCommands() {
+        return autoApproveCommandsEnabled(config);
+      },
+      // [A] „Immer erlauben“ im Befehls-Prompt: voller Zugriff bleibt gespeichert.
+      onCommandAutoApprove: () => {
+        config = { ...config, autoApproveCommands: true };
+        saveConfig(config);
+        tab.recorder.line(
+          kot("Voller Shell-Zugriff gespeichert – Befehle laufen ab jetzt ohne Rückfrage."),
+        );
+      },
       confirm: (message, options) => askConfirm(tab, message, options),
       notify: (message) => {
         tab.recorder.line(message);
@@ -1164,6 +1176,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     theme: isThemeName(config.theme ?? "") ? (config.theme as ThemeName) : activeThemeName(),
     tone: toneMode(config),
     autoApprove: autoApproveEnabled(config),
+    autoApproveCommands: autoApproveCommandsEnabled(config),
     autoCompress: autoCompressEnabled(config),
     memoryScope: memoryScopeMode(config),
     provider: config.provider,
@@ -1183,6 +1196,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     if (patch.tone) config = { ...config, tone: patch.tone };
     if (patch.autoApprove !== undefined) config = { ...config, autoApprove: patch.autoApprove };
+    if (patch.autoApproveCommands !== undefined) {
+      config = { ...config, autoApproveCommands: patch.autoApproveCommands };
+    }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     saveConfig(config);

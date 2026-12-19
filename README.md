@@ -191,7 +191,7 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `deleteFile` | Löscht Dateien nach farbiger Warn-Vorschau – im TUI ohne Rückfrage (journalisiert für `/undo`). |
 | `searchCode` | Text/Regex-Suche: `ripgrep` → `git grep` → Node-Fallback. Ignoriert `.git`, `node_modules`, `.tools`, `bin`, `obj`. |
 | `gitInfo` | Lesende Git-Befehle: `status`, `diff`, `diff-staged`, `log -n 10`. |
-| `runCommand` | Führt Shell-Befehle aus (Builds, Tests …) – erst nach Erlaubnis, mit farbigem Befehl und Timeout. |
+| `runCommand` | Führt Shell-Befehle aus (Builds, Tests, Dateien öffnen …) – mit farbigem Befehl und Timeout. Bestätigung `[j]a` / `[a]lle (voller Zugriff speichern)` / `[n]ein`; nach `[a]` oder `autoApproveCommands` läuft es ohne Rückfrage, außer bei extrem destruktiven Befehlen (format, rm -rf /, del /s /q C:\ …). |
 | `remember` | Merkt Fakten in `MEMORY.md` (global/projekt) oder vergisst sie wieder. |
 | `updateContext` | Pflegt `CONTEXT.md`: Sektion (`focus`, `done`, `decisions`, `next`, `files`) ergänzen/ersetzen oder kompletten Inhalt übernehmen. |
 | `mcp_<server>_<tool>` | Dynamische Tools verbundener MCP-Server – nach Bestätigung (oder `autoApprove`). |
@@ -217,6 +217,7 @@ Alle Einstellungen liegen in `~/.openkot/config.json` (vorhandene Inhalte aus `~
     "ollama": { "baseURL": "http://localhost:11434" }
   },
   "autoApprove": true,
+  "autoApproveCommands": false,
   "tone": "pro",
   "theme": "amber",
   "autoCompress": true,
@@ -225,7 +226,7 @@ Alle Einstellungen liegen in `~/.openkot/config.json` (vorhandene Inhalte aus `~
 }
 ```
 
-`autoApprove` (default `true`) lässt Datei-Tools im Projektordner ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `tone` steuert den Umgangston: `pro` (default, sachlich), `balanced` (freundlich) oder `wurst` (Hardcore-Wurst-Koter); live umschaltbar mit `/tone`. `theme` wählt das Farbschema, `autoCompress`/`compressThreshold` (default `0.65`) steuern die rollierende Kontext-Kompression, `memoryScope` die Memory-Isolation (`hybrid`, `project-only`, `global-only`) – alles auch im Settings-Modal (`Ctrl+P`).
+`autoApprove` (default `true`) lässt Datei-Tools im Projektordner ohne Rückfrage laufen – `false` bringt die Ja/Nein-Bestätigung zurück. `autoApproveCommands` (default `false`) gibt der Shell vollen Zugriff ohne Rückfrage (auch über `[A]` im Bestätigungs-Prompt oder `Ctrl+P` → Automatik & Gedächtnis); extrem destruktive Befehle fragen trotzdem. `tone` steuert den Umgangston: `pro` (default, sachlich), `balanced` (freundlich) oder `wurst` (Hardcore-Wurst-Koter); live umschaltbar mit `/tone`. `theme` wählt das Farbschema, `autoCompress`/`compressThreshold` (default `0.65`) steuern die rollierende Kontext-Kompression, `memoryScope` die Memory-Isolation (`hybrid`, `project-only`, `global-only`) – alles auch im Settings-Modal (`Ctrl+P`).
 
 Ollama läuft über den nativen `/api/chat`-Provider (Kontextfenster, Thinking und `keep_alive` pro Request steuerbar) – einfach in `ok config` „ollama“ wählen; `ok` startet `ollama serve` bei Bedarf selbst im Hintergrund, wenn `localhost:11434` nicht antwortet. Der Model-Hub (`/models`) listet installierte Modelle über `GET /api/tags` und lädt kuratierte Coding-Modelle mit Live-Fortschritt über `POST /api/pull`.
 

@@ -9,7 +9,12 @@ import type { AgentEvent } from "../src/agent/events.js";
 import { renderDiff } from "../src/agent/diff.js";
 import { AgentSession, runAgentTurn } from "../src/agent/engine.js";
 import { formatSubAgentResult, runSubAgent } from "../src/agent/subAgent.js";
-import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../src/agent/tools.js";
+import {
+  createAgentTools,
+  isCatastrophicCommand,
+  type ConfirmChoice,
+  type ToolRuntime,
+} from "../src/agent/tools.js";
 import { projectSlug } from "../src/agent/config.js";
 
 const usage = {
@@ -295,6 +300,51 @@ try {
     choice = "no";
     const denied = await runWithTool(tools, "runCommand", { command: "node --version" });
     check(denied.prompt.includes("Abgelehnt"), "runCommand respektiert Ablehnung");
+  }
+
+  // 4b) runCommand: „Immer erlauben“ persistiert, destruktive Befehle bleiben geschützt.
+  {
+    let confirms = 0;
+    let persisted = 0;
+    const alwaysRuntime: ToolRuntime = {
+      ...runtime,
+      confirm: async (_message, options) => {
+        confirms++;
+        return options?.allowAlways ? "always" : "yes";
+      },
+      onCommandAutoApprove: () => {
+        persisted++;
+      },
+    };
+    const alwaysTools = createAgentTools("full", alwaysRuntime);
+    await runWithTool(alwaysTools, "runCommand", { command: "node --version" });
+    check(persisted === 1, "Immer erlauben wird dauerhaft gespeichert");
+    const beforeSecond = confirms;
+    await runWithTool(alwaysTools, "runCommand", { command: "node --version" });
+    check(confirms === beforeSecond, "Nach dem Speichern läuft der nächste Befehl ohne Rückfrage");
+
+    check(isCatastrophicCommand("rm -rf /"), "rm -rf / gilt als destruktiv");
+    check(isCatastrophicCommand("del /s /q C:\\"), "del /s /q C:\\ gilt als destruktiv");
+    check(isCatastrophicCommand("format C:"), "format gilt als destruktiv");
+    check(!isCatastrophicCommand("npm test"), "Normale Befehle sind nicht destruktiv");
+
+    let guardConfirms = 0;
+    const guardedRuntime: ToolRuntime = {
+      ...runtime,
+      autoApproveCommands: true,
+      confirm: async () => {
+        guardConfirms++;
+        return "no";
+      },
+    };
+    const guardedTools = createAgentTools("full", guardedRuntime);
+    const blocked = await runWithTool(guardedTools, "runCommand", { command: "rm -rf /" });
+    check(
+      guardConfirms === 1 && blocked.prompt.includes("Abgelehnt"),
+      "Destruktiver Befehl fragt trotz Vollzugriff nach",
+    );
+    await runWithTool(guardedTools, "runCommand", { command: "node --version" });
+    check(guardConfirms === 1, "Harmlose Befehle laufen bei autoApproveCommands ohne Rückfrage");
   }
 
   // 5) gitInfo

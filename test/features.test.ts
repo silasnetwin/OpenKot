@@ -2342,6 +2342,7 @@ try {
       theme: "amber",
       tone: "pro",
       autoApprove: true,
+      autoApproveCommands: false,
       autoCompress: true,
       memoryScope: "hybrid",
       provider: "ollama",
@@ -2441,13 +2442,20 @@ try {
       "Dateien direkt bearbeiten lässt sich umschalten",
     );
     automationState.row = 1;
+    const commandsToggle = handleSettingsKey(automationState, { name: "enter" }, values);
+    check(
+      commandsToggle.actions[0]?.type === "apply" &&
+        (commandsToggle.actions[0] as { patch: SettingsPatch }).patch.autoApproveCommands === true,
+      "Befehle direkt ausführen (voller Zugriff) lässt sich umschalten",
+    );
+    automationState.row = 2;
     const compressToggle = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
       compressToggle.actions[0]?.type === "apply" &&
         (compressToggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
       "Chat automatisch kürzen lässt sich umschalten",
     );
-    automationState.row = 2;
+    automationState.row = 3;
     const memoryPick = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
       memoryPick.actions[0]?.type === "apply" &&
