@@ -429,7 +429,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const term = new Terminal();
   /**
    * true = Maus-Reporting pausiert, das Terminal übernimmt Markieren/Kopieren
-   * nativ. Alt+M/Ctrl+S schalten temporär, die Settings-Zeile persistiert.
+   * nativ. Alt+M schaltet temporär, die Settings-Zeile persistiert.
    */
   let selectMode = config.mouseMode === "text";
   term.setMouse(!selectMode);
@@ -1803,7 +1803,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const sec = Math.max(0, Math.floor((Date.now() - micState.startedAt) / 1000));
     const mm = String(Math.floor(sec / 60)).padStart(2, "0");
     const ss = String(sec % 60).padStart(2, "0");
-    screen.setInputHint(`● AUFNAHME LÄUFT (${mm}:${ss}) · [Enter / Alt+M] Stopp & Transkribieren · [Esc] Abbrechen`);
+    screen.setInputHint(`● AUFNAHME LÄUFT (${mm}:${ss}) · [Enter / Alt+R] Stopp & Transkribieren · [Esc] Abbrechen`);
   };
 
   const cancelMic = async (): Promise<void> => {
@@ -5855,8 +5855,8 @@ Bei Konflikten gilt diese Datei.
   };
 
   /**
-   * Maus-Reporting kurz pausieren (Alt+M / Ctrl+S): natives Markieren und
-   * Kopieren im Terminal funktioniert sofort, ohne die App zu verlassen.
+   * Maus-Reporting kurz pausieren (Alt+M): natives Markieren und Kopieren im
+   * Terminal funktioniert sofort, ohne die App zu verlassen.
    */
   const toggleSelectMode = (): void => {
     selectMode = !selectMode;
@@ -5867,13 +5867,18 @@ Bei Konflikten gilt diese Datei.
   };
 
   const handleEditKey = async (key: Key): Promise<void> => {
-    // Mic (Push-to-Talk): Aufnahme läuft -> Enter/Alt+M stoppt, Esc bricht ab.
-    if (micState) {
-      if (key.name === "escape" || key.name === "ctrl-c") { await cancelMic(); return; }
-      if (key.name === "enter" || (key.name === "alt" && (key.text ?? "").toLowerCase() === "m")) { await stopMic(); return; }
+    // Alt+M gehört ausschließlich dem Text-Auswahl-Modus – nie dem Mikrofon.
+    if (key.name === "alt" && (key.text ?? "").toLowerCase() === "m") {
+      toggleSelectMode();
       return;
     }
-    if (key.name === "alt" && (key.text ?? "").toLowerCase() === "m") { await toggleMic(); return; }
+    // Mic (Push-to-Talk): Aufnahme läuft -> Enter/Alt+R stoppt, Esc bricht ab.
+    if (micState) {
+      if (key.name === "escape" || key.name === "ctrl-c") { await cancelMic(); return; }
+      if (key.name === "enter" || (key.name === "alt" && (key.text ?? "").toLowerCase() === "r")) { await stopMic(); return; }
+      return;
+    }
+    if (key.name === "alt" && (key.text ?? "").toLowerCase() === "r") { await toggleMic(); return; }
     // @-Context-Dropdown: Pfeile wählen, Tab/Enter übernimmt, Esc schließt.
     if (mentionMenu) {
       if (key.name === "down" || key.name === "up") {
@@ -5919,11 +5924,6 @@ Bei Konflikten gilt diese Datei.
         // Alt+V ist der zuverlässige Weg für Clipboard-Bilder, wenn Ctrl+V als Paste kommt.
         if (altText.toLowerCase() === "v") {
           pasteFromClipboard();
-          break;
-        }
-        // Alt+M: Maus-Reporting kurz pausieren (Klick-UI vs. native Text-Auswahl).
-        if (altText.toLowerCase() === "m") {
-          toggleSelectMode();
           break;
         }
         // Alt+Backspace: letzte Kontext-Pill entfernen (Cursor am Anfang).
