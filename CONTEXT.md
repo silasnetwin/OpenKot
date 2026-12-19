@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Mikrofon-/Spracheingabe und Auswahl-Modus vollständig entfernt (v0.36.0)
+- "/"-Trigger der Palette entfernt: Slash-Commands wieder normal tippbar, Palette transparent (v0.37.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -131,6 +131,9 @@
 - src/agent/stt.ts komplett entfernt (Aufnahme, Whisper-Transkription, /mic, Alt+M/Alt+R-Mic-Bindings, Mic-Statusmeldungen)
 - Auswahl-Modus komplett entfernt: kein Alt+M/Alt+S-Handler, kein Footer-Schalter, keine Settings-Zeile, kein Screen.selectMode/term.setMouse – Mouse-Tracking (1000h/1006h) bleibt dauerhaft an, Text markiert man über Shift+Maus (Footer-Hinweis)
 - TTS-Ausgabe (/audio, /speak, generateAudio) bleibt bestehen – nur die Spracheingabe ist weg
+- "/" bei leerer Eingabe öffnet nicht mehr die Palette – sie kommt nur über Ctrl+K, F1 und /commands
+- Slash-Vorschläge erscheinen als kompakte Zeile über der Eingabebox (inputMenu), Tab vervollständigt; das "/"-Zeichen bleibt normaler Text
+- Ctrl+K-Palette rendert ohne Vollbild-Hintergrund (background:null) wie Settings/Sessions/Nachrichten-Auswahl
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

@@ -1321,8 +1321,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
 
   const updateHint = (): void => {
     if (inputValue.startsWith("/") && !inputValue.includes(" ")) {
-      const slash = slashCompletion(inputValue);
-      screen.setInputHint(slash ? slash.matches.map((command) => `/${command}`).join("   ") : null);
+      // Slash-Vorschläge stehen kompakt über der Eingabe (updateSlashMenu).
+      screen.setInputHint(null);
       closeMentionMenu();
       return;
     }
@@ -1350,9 +1350,33 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.setInputHint(null);
   };
 
+  /**
+   * Kompakte Slash-Vorschläge als eine Zeile über der Eingabe – nicht
+   * blockierend, kein Modal, Tab vervollständigt weiterhin.
+   */
+  const updateSlashMenu = (): void => {
+    if (mentionMenu) return;
+    if (!inputValue.startsWith("/") || inputValue.includes(" ")) {
+      screen.setInputMenu(null);
+      return;
+    }
+    const slash = slashCompletion(inputValue);
+    screen.setInputMenu(
+      slash
+        ? [
+            ` ${brand.amber("▸")} ${slash.matches
+              .slice(0, 8)
+              .map((command) => `/${command}`)
+              .join("  ")} ${chalk.gray("· Tab vervollständigt")}`,
+          ]
+        : null,
+    );
+  };
+
   const updateCompletions = (): void => {
     updateGhost();
     updateHint();
+    updateSlashMenu();
   };
 
   // ── Angehängte Kontext-Pills ────────────────────────────────────────
@@ -4340,8 +4364,11 @@ Bei Konflikten gilt diese Datei.
 
   const openPalette = (query = ""): void => {
     palette = { query, selected: 0 };
-    screen.setOverlay((width) =>
-      renderPaletteBox({ query: palette?.query ?? "", selected: palette?.selected ?? 0, width }),
+    screen.setOverlay(
+      (width) => renderPaletteBox({ query: palette?.query ?? "", selected: palette?.selected ?? 0, width }),
+      null,
+      // Kein Vollbild-Hintergrund: Startscreen/Chat bleiben dahinter sichtbar.
+      { background: null },
     );
     screen.renderNow();
   };
@@ -5921,12 +5948,8 @@ Bei Konflikten gilt diese Datei.
         openPalette();
         break;
       case "char":
-        // "/" auf leerer Eingabe öffnet die Palette als Slash-Command-Feld –
-        // alle Befehle bleiben über die Filterzeile erreichbar.
-        if (key.text === "/" && !inputValue && !selectionRange()) {
-          openPalette("/");
-          break;
-        }
+        // "/" wird ganz normal ins Textfeld getippt – Slash-Commands tippen
+        // und senden direkt in der Eingabe (Palette nur über Ctrl+K/F1//commands).
         insertText(key.text ?? "");
         historyIndex = -1;
         break;
