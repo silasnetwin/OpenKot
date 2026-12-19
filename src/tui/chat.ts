@@ -6873,27 +6873,39 @@ Bei Konflikten gilt diese Datei.
       await handleEditKey(key);
     }
   } finally {
+    // 1) Alle Timer, Intervals und Input-Handles stoppen.
     offResize();
     if (changesInterval) clearInterval(changesInterval);
     if (servicesInterval) clearInterval(servicesInterval);
     if (changesTimer) clearTimeout(changesTimer);
-    for (const controller of raceControllers.values()) controller.abort();
-    raceControllers.clear();
-    for (const controller of btwControllers.values()) controller.abort();
-    btwControllers.clear();
     if (subAgentTimer) clearInterval(subAgentTimer);
-    // Laufende Turns (inkl. Sub-Agents) sauber abbrechen.
-    for (const tab of tabs) tab.controller?.abort();
-    for (const tab of tabs) persistTab(tab);
+    if (flashTimer) clearTimeout(flashTimer);
+    cancelEdgeArrow();
     process.removeListener("exit", onExit);
-    disposeMcpCleanup();
-    await mcpManager.closeAll();
+
+    // 2) Eingabe sofort freigeben: Raw Mode aus, Maus/Paste/Cursor/Alt-Screen
+    //    zurücksetzen und stdin-Listener lösen – bevor irgendetwas awaitet.
+    //    Sonst bliebe das Terminal bei einem hängenden Cleanup im Raw Mode.
     screen.setConfirm(null);
     screen.dispose();
     term.dispose();
     disposeConsoleGuard();
+
+    // 3) Laufende Turns (inkl. Sub-Agents) abbrechen, Tabs sichern, MCP schließen.
+    for (const controller of raceControllers.values()) controller.abort();
+    raceControllers.clear();
+    for (const controller of btwControllers.values()) controller.abort();
+    btwControllers.clear();
+    for (const tab of tabs) tab.controller?.abort();
+    for (const tab of tabs) persistTab(tab);
+    disposeMcpCleanup();
+    await mcpManager.closeAll();
     resetTabTitle();
     setUiOutput(null);
     process.stdout.write(`${kot("Bis bald!")}\n`);
+
+    // 4) Nach dem Aufräumen deterministisch terminieren: kein hängendes
+    //    Handle, das der Shell die Eingabe erst nach einem zweiten Ctrl+C gibt.
+    setImmediate(() => process.exit(0));
   }
 }

@@ -7,14 +7,18 @@ export type { Key, KeyName, MouseInfo, ParsedKey } from "./keys.js";
 
 /**
  * Nur reine Klicks (1000) + SGR-Koordinaten (1006). Motion-Tracking
- * (1002/1003) wird absichtlich NIE aktiviert: sonst flutet das Terminal die
+ * (1002/1003) wird dauerhaft nie aktiviert: sonst flutet das Terminal die
  * TUI bei jeder Mausbewegung mit Events und demoliert die Latenz.
  */
 const MOUSE_ON = "\x1b[?1000h\x1b[?1006h";
-const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
 
-/** Verlässt den Alt-Screen, schaltet Maus (inkl. Motion) & Bracketed Paste ab, zeigt den Cursor. */
-const RESTORE_SEQUENCE = `\x1b[?1002l${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
+/**
+ * Vollständiger Terminal-Restore: Maus (inkl. Motion), Bracketed Paste, Cursor
+ * und Alternate Screen. Reihenfolge ist bewusst idempotent – mehrfaches Senden
+ * ist harmlos, fehlendes Zurücksetzen kostet dagegen einen zweiten Ctrl+C.
+ */
+const RESTORE_SEQUENCE =
+  "\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[?25h\x1b[?1049l";
 
 /** Wartezeit für echtes alleiniges Esc – großzügig genug für geteilte Chunks. */
 const ESCAPE_TIMEOUT_MS = 45;
@@ -37,6 +41,12 @@ export function isAltScreenActive(): boolean {
  * Alt-Screen wirklich betreten hat (piped output bleibt sauber).
  */
 export function restoreTerminal(): void {
+  // Raw Mode zuerst verlassen, dann die Steuersequenzen ausgeben.
+  try {
+    if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false);
+  } catch {
+    // Kein TTY / schon freigegeben.
+  }
   if (altScreenActive) {
     altScreenActive = false;
     try {
@@ -44,11 +54,6 @@ export function restoreTerminal(): void {
     } catch {
       // stdout kann beim Herunterfahren schon geschlossen sein.
     }
-  }
-  try {
-    if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false);
-  } catch {
-    // Kein TTY / schon freigegeben.
   }
   try {
     process.stdin.pause();
@@ -170,8 +175,9 @@ export class Terminal {
     this.entered = false;
     this.mouseMotion = false;
     altScreenActive = false;
-    process.stdout.write(RESTORE_SEQUENCE);
+    // Erst Raw Mode aus, dann die Steuersequenzen – die Shell übernimmt sofort.
     if (process.stdin.isTTY) process.stdin.setRawMode(false);
+    process.stdout.write(RESTORE_SEQUENCE);
   }
 
   /** Nach suspend() wieder in die Vollbild-TUI zurückkehren. */
@@ -199,11 +205,16 @@ export class Terminal {
   }
 
   dispose(): void {
+    if (this.escapeTimer) {
+      clearTimeout(this.escapeTimer);
+      this.escapeTimer = null;
+    }
     this.leave();
     process.stdin.off("data", this.onData);
     process.stdout.off("resize", this.onResize);
-    // Kein Tastatur-Input mehr nach dem TUI-Ende (Guards räumen zusätzlich auf).
+    // Nach dem TUI-Ende nichts mehr lesen und den Raw Mode sicher verlassen.
     try {
+      if (process.stdin.isTTY && process.stdin.isRaw) process.stdin.setRawMode(false);
       process.stdin.pause();
     } catch {
       // stdin kann bereits beendet sein.

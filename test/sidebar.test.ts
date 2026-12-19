@@ -1635,6 +1635,15 @@ function check(condition: boolean, label: string): void {
     const paste = await feed("\x1b[200~hallo\nwelt\x1b[201~");
     check(paste?.name === "paste" && paste.text === "hallo\nwelt", "Bracketed Paste wird erkannt");
     check(written.join("").includes("\x1b[?1049h"), "Alt-Screen wird betreten");
+
+    term.dispose();
+    const restore = written.join("");
+    check(
+      ["\x1b[?1003l", "\x1b[?1002l", "\x1b[?1000l", "\x1b[?1006l", "\x1b[?2004l", "\x1b[?25h", "\x1b[?1049l"].every(
+        (sequence) => restore.includes(sequence),
+      ),
+      "Beim Beenden wird das Terminal vollständig zurückgesetzt (Maus, Paste, Cursor, Alt-Screen)",
+    );
   } finally {
     term.dispose();
     process.stdin.pause();
