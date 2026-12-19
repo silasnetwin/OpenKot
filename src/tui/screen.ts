@@ -38,6 +38,22 @@ interface ScrollbarHit {
   thumbSize: number;
 }
 
+/**
+ * Zeilen-Diff fürs Rendering: nur Zeilen, die sich gegenüber dem zuletzt
+ * ausgegebenen Puffer geändert haben. previous === null zeichnet alles neu.
+ */
+export function diffFrame(
+  previous: readonly string[] | null,
+  next: readonly string[],
+): Array<{ row: number; line: string }> {
+  const changed: Array<{ row: number; line: string }> = [];
+  for (let row = 0; row < next.length; row++) {
+    if (previous !== null && previous[row] === next[row]) continue;
+    changed.push({ row, line: next[row] });
+  }
+  return changed;
+}
+
 /** Klickbare Aktion an einer Log-Zeile (Pill oder User-Karte). */
 export interface ScreenPill {
   action:
@@ -158,6 +174,11 @@ export class Screen {
   private folder: string;
   private services: ServiceStatus[] = [];
   private renderTimer: NodeJS.Timeout | null = null;
+  /** Laufender setImmediate-Frame für Scroll-Events. */
+  private scrollImmediate: NodeJS.Immediate | null = null;
+  /** Reentrancy-Schutz: nie zwei Frames gleichzeitig schreiben. */
+  private rendering = false;
+  private renderAgain = false;
   private spinnerTick = 0;
   private scrollOffset = 0;
   /**
@@ -611,7 +632,7 @@ export class Screen {
     const page = Math.max(1, height - 4);
     this.setScrollOffset(this.effectiveScrollOffset() + pages * page);
     this.invalidate();
-    if (deferred) this.scheduleRender();
+    if (deferred) this.scheduleScrollRender();
     else this.renderNow();
   }
 
@@ -619,7 +640,7 @@ export class Screen {
   scrollLines(lines: number, deferred = false): void {
     this.setScrollOffset(this.effectiveScrollOffset() + lines);
     this.invalidate();
-    if (deferred) this.scheduleRender();
+    if (deferred) this.scheduleScrollRender();
     else this.renderNow();
   }
 
@@ -675,10 +696,10 @@ export class Screen {
 
     const arrows = chatHeight >= 3;
     const trackHeight = Math.max(1, chatHeight - (arrows ? 2 : 0));
-    const thumbSize = Math.min(
-      trackHeight,
-      Math.max(1, Math.round((trackHeight * chatHeight) / Math.max(1, total))),
-    );
+    // Mindest- und Maximalproportion: nie 0, nie die ganze Schiene –
+    // bei kurzem Überlauf wirkt der Thumb sonst riesig.
+    const proportional = Math.round((trackHeight * chatHeight) / Math.max(1, total));
+    const thumbSize = Math.max(1, Math.min(proportional, Math.max(1, Math.round(trackHeight * 0.6))));
     const viewTop = max - offset; // 0 = oberste Log-Zeile sichtbar
     const thumbTop = Math.round(((trackHeight - thumbSize) * viewTop) / max);
     const column = leftWidth - 1;
@@ -1523,9 +1544,9 @@ export class Screen {
       // Nach dem Cursor-Home muss die Cursorposition neu gesetzt werden.
       this.lastCursor = null;
     }
-    for (let row = 0; row < frame.length; row++) {
-      if (this.frame !== null && this.frame[row] === frame[row]) continue;
-      out += `\x1b[${row + 1};1H${frame[row]}\x1b[K`;
+    // Nur tatsächlich geänderte Zeilen neu schreiben (Zeilen-Cache = this.frame).
+    for (const { row, line } of diffFrame(this.frame, frame)) {
+      out += `\x1b[${row + 1};1H${line}\x1b[K`;
     }
 
     // Cursor: in der Eingabe-Card sichtbar, sonst versteckt – nur bei Änderung.
@@ -1552,6 +1573,11 @@ export class Screen {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
     }
+    // Nie zwei Frames gleichzeitig schreiben: währenddessen nur vormerken.
+    if (this.rendering) {
+      this.renderAgain = true;
+      return;
+    }
     // Während clack-Prompts gehört der Bildschirm dem Prompt – nicht reinmalen.
     if (this.suspended) return;
     if (this.term.takeResized()) {
@@ -1559,7 +1585,28 @@ export class Screen {
       this.lastCursor = null;
       this.lastCursorShown = false;
     }
-    this.flush(this.compose());
+    this.rendering = true;
+    try {
+      this.flush(this.compose());
+    } finally {
+      this.rendering = false;
+    }
+    if (this.renderAgain) {
+      this.renderAgain = false;
+      this.renderNow();
+    }
+  }
+
+  /**
+   * Scroll-Frame: genau ein Render pro Event-Loop-Turn (setImmediate). Alle
+   * Wheel-Deltas eines Batches sind dann schon im Offset summiert.
+   */
+  private scheduleScrollRender(): void {
+    if (this.suspended || this.scrollImmediate) return;
+    this.scrollImmediate = setImmediate(() => {
+      this.scrollImmediate = null;
+      this.renderNow();
+    });
   }
 
   /**
@@ -1582,6 +1629,10 @@ export class Screen {
     if (this.renderTimer) {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
+    }
+    if (this.scrollImmediate) {
+      clearImmediate(this.scrollImmediate);
+      this.scrollImmediate = null;
     }
     this.suspended = true;
     // Während der Prompt-Phase schreibt alles direkt ins normale Terminal.
@@ -1614,6 +1665,10 @@ export class Screen {
     if (this.renderTimer) {
       clearTimeout(this.renderTimer);
       this.renderTimer = null;
+    }
+    if (this.scrollImmediate) {
+      clearImmediate(this.scrollImmediate);
+      this.scrollImmediate = null;
     }
     this.frame = null;
   }

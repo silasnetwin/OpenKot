@@ -90,7 +90,7 @@ import {
   PRIMARY_PALETTE_VALUES,
   renderPaletteBox,
 } from "../src/tui/palette.js";
-import { Screen } from "../src/tui/screen.js";
+import { Screen, diffFrame } from "../src/tui/screen.js";
 import {
   contextBar,
   contextLimit,
@@ -1120,6 +1120,25 @@ function check(condition: boolean, label: string): void {
   screen.scrollBy(1000);
   screen.clearLog();
   check(screen.scrolledBack === 0, "Scroll-Offset wird nach leerem Log auf 0 geklemmt");
+
+  // Zeilen-Diff: nur geänderte Zeilen werden ans Terminal geschrieben.
+  const previous = ["a", "b", "c"];
+  const changed = diffFrame(previous, ["a", "X", "c", "d"]);
+  check(
+    changed.length === 2 && changed[0].row === 1 && changed[0].line === "X" && changed[1].row === 3,
+    "Nur geänderte Zeilen landen im Diff",
+  );
+  check(diffFrame(null, ["a", "b"]).length === 2, "Ohne Vorframe wird alles gezeichnet");
+  check(diffFrame(previous, previous).length === 0, "Unveränderter Frame erzeugt keine Ausgabe");
+
+  // Thumb-Proportion: bei kurzem Überlauf nicht die ganze Schiene.
+  const nearFull = new Screen(fakeTerm(60, 20), stats, { title: "Fast voll" });
+  for (let i = 0; i < 15; i++) nearFull.writeLine(`Zeile ${i}`);
+  const nearRows = nearFull.compose().map((line) => stripAnsi(line));
+  const nearColumn = nearRows[nearRows.findIndex((row) => row.includes("▲"))].indexOf("▲");
+  const nearThumb = nearRows.filter((row) => row[nearColumn] === "█").length;
+  const nearTrack = nearRows.filter((row) => row[nearColumn] === "│").length + nearThumb;
+  check(nearThumb >= 1 && nearThumb <= Math.max(1, Math.round(nearTrack * 0.6)), "Thumb hat eine saubere Maximalproportion");
 }
 
 // 7m) Input-Menü (@-Dateien) & BTW-Notizkarte.

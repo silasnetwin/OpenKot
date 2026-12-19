@@ -518,10 +518,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
    */
   let desiredColumn: number | null = null;
   /**
-   * Mausrad-Fallback: kurze Pfeilfolgen am Textfeld-Rand (< 35 ms) scrollen den
-   * Chat, statt die Eingabe-History zu öffnen.
+   * Mausrad-Fallback: kurze Pfeilfolgen am Textfeld-Rand (< 60 ms) oder direkt
+   * nach einem Wheel-Event (< 150 ms) scrollen den Chat, statt die
+   * Eingabe-History zu öffnen.
    */
   let lastEdgeArrowAt = 0;
+  let lastWheelAt = 0;
   let edgeArrowTimer: NodeJS.Timeout | null = null;
   let edgeArrowDirection: -1 | 1 = -1;
   let followUp: string | null = null;
@@ -6065,12 +6067,15 @@ Bei Konflikten gilt diese Datei.
 
   /**
    * Pfeil hoch/runter am Rand des Textfelds: Ein einzelner Druck blättert in
-   * der History; kommt < 35 ms später noch einer (Mausrad-Fallback des
-   * Terminals), scrollt die Folge stattdessen nur den Chat.
+   * der History; kommt < 60 ms später noch einer oder folgt er < 150 ms nach
+   * einem Mausrad-Event (Terminal sendet dann Pfeile), scrollt die Folge
+   * stattdessen nur den Chat.
    */
+  const ARROW_BURST_MS = 60;
+  const WHEEL_BURST_MS = 150;
   const edgeArrow = (direction: -1 | 1): void => {
     const now = Date.now();
-    const burst = now - lastEdgeArrowAt < 35;
+    const burst = now - lastEdgeArrowAt < ARROW_BURST_MS || now - lastWheelAt < WHEEL_BURST_MS;
     lastEdgeArrowAt = now;
     if (!inputValue && historyIndex === -1) {
       if (burst) {
@@ -6085,7 +6090,7 @@ Bei Konflikten gilt diese Datei.
       edgeArrowTimer = setTimeout(() => {
         edgeArrowTimer = null;
         browseHistory(edgeArrowDirection);
-      }, 35);
+      }, ARROW_BURST_MS);
       return;
     }
     browseHistory(direction);
@@ -6509,6 +6514,9 @@ Bei Konflikten gilt diese Datei.
     // Shift/Ctrl-Modifiern und unabhängig davon, ob das Terminal M oder m sendet.
     const wheel = wheelDirection(mouse.button);
     if (wheel !== 0) {
+      // Merken: direkt danach kommende Pfeile sind Mausrad, keine History.
+      lastWheelAt = Date.now();
+      cancelEdgeArrow();
       if (settingsView || permissionMenu) return;
       if (diffView) {
         scrollDiffView(diffView, wheel * 3, term.size().rows);
