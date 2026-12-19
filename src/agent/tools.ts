@@ -1,4 +1,4 @@
-import { spawn } from "cross-spawn";
+import { spawn } from "../lib/proc.js";
 import { diffLines } from "diff";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

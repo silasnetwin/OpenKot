@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "./proc.js";
 
 /**
  * Kopiert Text in die System-Zwischenablage: clip.exe (Windows), pbcopy

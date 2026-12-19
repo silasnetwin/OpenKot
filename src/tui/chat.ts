@@ -8,7 +8,7 @@ import {
   type UserContent,
 } from "ai";
 import chalk from "chalk";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "../lib/proc.js";
 import { existsSync, mkdirSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";

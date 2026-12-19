@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "./proc.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { pullOllamaModel } from "../agent/ollama.js";

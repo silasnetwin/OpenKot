@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../lib/proc.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 

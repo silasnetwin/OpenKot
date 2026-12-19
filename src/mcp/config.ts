@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../lib/proc.js";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -306,9 +306,9 @@ export function resolveSpawnCommand(
     options.onPath ??
     ((name: string): string[] => {
       try {
-        const result = spawnSync("where", [name], { encoding: "utf8", windowsHide: true, timeout: 2000 });
+        const result = spawnSync("where", [name], { encoding: "utf8", timeout: 2000 });
         return result.status === 0
-          ? result.stdout
+          ? String(result.stdout)
               .split(/\r?\n/)
               .map((line) => line.trim())
               .filter(Boolean)

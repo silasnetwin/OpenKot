@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "cross-spawn";
+import { spawn, spawnSync } from "../lib/proc.js";
 
 /**
  * Multi-Harness: erkennt vorhandene CLI-Agenten (opencode, claude, codex, muse)

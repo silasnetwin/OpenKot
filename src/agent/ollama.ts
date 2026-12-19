@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn } from "../lib/proc.js";
 import { ollamaBaseURL, type CkConfig } from "./config.js";
 /** Kurzer Probe-Timeout, damit ein hängender Port den Start nicht ausbremst. */
 const PROBE_TIMEOUT_MS = 800;

@@ -379,6 +379,8 @@ npm run preview        # TUI-Frame ohne Terminal rendern (Layout anschauen)
 npm run assets         # Banner, Icon und ICO neu generieren
 ```
 
+Kindprozesse (Git, Ripgrep, Clipboard, `runCommand`, MCP …) starten ausschließlich über `src/lib/proc.ts` – dort ist unter Windows `windowsHide: true` gesetzt, damit keine leeren Konsolenfenster aufblitzen. Ein Test im Sidebar-Suite stellt sicher, dass kein Modul `node:child_process` oder `cross-spawn` direkt importiert.
+
 ## Lizenz
 
 [MIT](LICENSE) – mach was draus, aber behalt den Copyright-Hinweis.

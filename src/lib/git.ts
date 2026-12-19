@@ -1,13 +1,10 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "./proc.js";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { fail } from "./ui.js";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 200_000;
-
-const execFileAsync = promisify(execFile);
 
 function git(args: string[], cwd = process.cwd()): string {
   return execFileSync("git", args, {
@@ -15,7 +12,7 @@ function git(args: string[], cwd = process.cwd()): string {
     encoding: "utf8",
     maxBuffer: MAX_BUFFER,
     stdio: ["ignore", "pipe", "pipe"],
-  });
+  }) as string;
 }
 
 /**
@@ -23,12 +20,11 @@ function git(args: string[], cwd = process.cwd()): string {
  * bleiben frei, während status/diff im Hintergrund laufen.
  */
 async function gitAsync(args: string[], cwd = process.cwd()): Promise<string> {
-  const { stdout } = (await execFileAsync("git", args, {
+  const { stdout } = await execFile("git", args, {
     cwd,
     encoding: "utf8",
     maxBuffer: MAX_BUFFER,
-    windowsHide: true,
-  })) as { stdout: string };
+  });
   return stdout;
 }
 
@@ -458,13 +454,12 @@ export function ghAvailable(): boolean {
 /** Führt ein gh-Kommando aus (z. B. gh pr create) und fängt Fehler ein. */
 export function runGh(args: string[], cwd = process.cwd()): CommandOutcome {
   try {
-    const output = execFileSync("gh", args, {
+    const output = (execFileSync("gh", args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
       maxBuffer: 16 * 1024 * 1024,
-    }).trim();
+    }) as string).trim();
     return { ok: true, output: output || args.join(" ") };
   } catch (error) {
     return outcomeFromError(error);

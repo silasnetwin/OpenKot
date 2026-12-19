@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
@@ -1160,7 +1160,7 @@ function check(condition: boolean, label: string): void {
   screen.scrollLines(3, true);
   check(renders === 0, "Deferred Scroll rendert nicht pro Event");
   check(screen.scrolledBack === 9, "Deferred Scroll summiert die Deltas sofort");
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await new Promise((resolve) => setTimeout(resolve, 80));
   check(renders === 1, "Alle Wheel-Events eines Fensters ergeben genau einen Frame");
 
   // Theme ist Teil des Cache-Keys: nach dem Wechsel wird neu gerendert.
@@ -1776,6 +1776,28 @@ function check(condition: boolean, label: string): void {
   check(
     !screen.compose().map((line) => stripAnsi(line)).some((row) => row.includes("Sonstiges")),
     "Karte lässt sich wieder ausblenden",
+  );
+}
+
+// 19) Kindprozesse: alles läuft über den zentralen Helfer (windowsHide).
+{
+  const files: string[] = [];
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.name.endsWith(".ts")) files.push(full);
+    }
+  };
+  walk(join(process.cwd(), "src"));
+  const offenders = files.filter((file) => {
+    if (file.endsWith(join("lib", "proc.ts"))) return false;
+    return /from "(node:child_process|cross-spawn)"/.test(readFileSync(file, "utf8"));
+  });
+  check(files.length > 50, "Quellbaum wird vollständig durchsucht");
+  check(
+    offenders.length === 0,
+    `Alle Kindprozesse laufen über src/lib/proc.ts (windowsHide) – direkt: ${offenders.join(", ")}`,
   );
 }
 

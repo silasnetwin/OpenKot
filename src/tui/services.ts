@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../lib/proc.js";
 import { ollamaBaseURL, type CkConfig } from "../agent/config.js";
 import { detectHarnesses } from "../agent/harness.js";
 import { currentBranch, isInsideGitRepo } from "../lib/git.js";

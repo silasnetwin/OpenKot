@@ -1,7 +1,7 @@
 import { createGoogle } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { experimental_generateVideo, generateImage, generateSpeech } from "ai";
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../lib/proc.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
