@@ -244,7 +244,7 @@ import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
 import { createShipView, renderShipBox, type ShipViewState } from "./shipView.js";
 import { renderSoulBox, type SoulViewState } from "./soulView.js";
 import { formatDuration, formatTokens, SessionStats } from "./stats.js";
-import { Terminal, type Key } from "./term.js";
+import { Terminal, wheelDirection, type Key } from "./term.js";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -6422,21 +6422,25 @@ Bei Konflikten gilt diese Datei.
 
   const handleMouse = (key: Key): void => {
     const mouse = key.mouse;
-    if (!mouse || mouse.release) return;
-    // Rad scrollt den Chat und pausiert das Auto-Scrollen nach oben automatisch
-    // (scrollOffset > 0); PageDown bzw. eine neue Nachricht aktiviert es wieder.
-    if (mouse.button === 64) {
-      if (settingsView) return;
-      if (diffView) { scrollDiffView(diffView, 3, term.size().rows); screen.renderNow(); return; }
-      if (!screen.isEmptyState) screen.scrollBy(1);
+    if (!mouse) return;
+    // Mausrad: Bit 64 im Button-Code, Richtung im niedersten Bit – auch mit
+    // Shift/Ctrl-Modifiern und unabhängig davon, ob das Terminal M oder m sendet.
+    const wheel = wheelDirection(mouse.button);
+    if (wheel !== 0) {
+      if (settingsView || permissionMenu) return;
+      if (diffView) {
+        scrollDiffView(diffView, wheel * 3, term.size().rows);
+        screen.renderNow();
+        return;
+      }
+      if (screen.isEmptyState) return;
+      // Nur im linken Chat-Bereich scrollen, nicht über der Sidebar.
+      if (!screen.inChatArea(mouse.x - 1)) return;
+      // 3 Zeilen pro Raste; hält die Position, wenn gerade gestreamt wird.
+      screen.scrollLines(wheel * 3);
       return;
     }
-    if (mouse.button === 65) {
-      if (settingsView) return;
-      if (diffView) { scrollDiffView(diffView, -3, term.size().rows); screen.renderNow(); return; }
-      if (!screen.isEmptyState) screen.scrollBy(-1);
-      return;
-    }
+    if (mouse.release) return;
 
     // Offenes Zugriffs-Popup: Klick auf eine Option übernimmt sie.
     if (permissionMenu) {

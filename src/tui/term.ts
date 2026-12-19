@@ -239,6 +239,16 @@ export interface ParsedKey {
 }
 
 /**
+ * Mausrad-Richtung aus dem SGR-Button-Code: 1 = hoch, -1 = runter, 0 = kein Rad.
+ * Bit 6 (64) markiert das Rad, das niederwertigste Bit die Richtung; Shift-,
+ * Ctrl- und Alt-Bits (4/8/16) werden ignoriert.
+ */
+export function wheelDirection(button: number): 1 | -1 | 0 {
+  if ((button & 64) === 0) return 0;
+  return (button & 1) === 0 ? 1 : -1;
+}
+
+/**
  * Parst genau einen Key vom Anfang des Buffers – rein und ohne Terminal-Zustand.
  *
  * Die Eingabe ist bereits UTF-8-dekodiert (StringDecoder im Terminal):

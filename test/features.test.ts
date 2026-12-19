@@ -187,7 +187,7 @@ import { SessionStats, taskBar } from "../src/tui/stats.js";
 import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
-import { parseKeySequence, type Key, type Terminal } from "../src/tui/term.js";
+import { parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
 import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
 import {
   createSettingsState,
@@ -2287,6 +2287,46 @@ try {
     check(parseKeySequence("\x0b")?.key.name === "ctrl-k", "Ctrl+K wird als ctrl-k geparst");
     check(parseKeySequence("\x1bOP")?.key.name === "f1", "F1 (SS3) wird geparst");
     check(parseKeySequence("\x1b[11~")?.key.name === "f1", "F1 (CSI) wird geparst");
+
+    // Mausrad: SGR-Sequenzen und Richtung (auch mit Modifier-Bits / m-Release).
+    const wheelUp = parseKeySequence("\x1b[<64;10;10M");
+    check(
+      wheelUp?.key.name === "mouse" && wheelUp.key.mouse?.button === 64 && wheelUp.key.mouse.release === false,
+      "Mausrad hoch wird geparst (\\x1b[<64;10;10M)",
+    );
+    const wheelDown = parseKeySequence("\x1b[<65;10;10M");
+    check(wheelDown?.key.mouse?.button === 65, "Mausrad runter wird geparst (\\x1b[<65;10;10M)");
+    const wheelRelease = parseKeySequence("\x1b[<65;10;10m");
+    check(
+      wheelRelease?.key.mouse?.release === true && wheelDirection(wheelRelease.key.mouse!.button) === -1,
+      "Mausrad wird auch bei m (release) erkannt",
+    );
+    check(wheelDirection(64) === 1 && wheelDirection(65) === -1, "Rad-Richtung aus dem Button-Code");
+    check(wheelDirection(68) === 1 && wheelDirection(69) === -1, "Shift/Ctrl-Bits ändern die Rad-Richtung nicht");
+    check(wheelDirection(0) === 0 && wheelDirection(35) === 0, "Normale Klicks sind kein Rad");
+  }
+
+  // ── Mausrad-Scrollen: Position bleibt bei neuem Stream-Text stehen ─
+  {
+    const fakeTerm = (columns: number, rows: number) =>
+      ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+    const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+    const scrollScreen = new Screen(fakeTerm(80, 24), stats, { title: "Scroll" });
+    for (let i = 0; i < 80; i++) scrollScreen.writeLine(`Zeile ${String(i).padStart(2, "0")}`);
+    scrollScreen.compose(); // Layout einmal vermessen
+    scrollScreen.scrollLines(5);
+    check(scrollScreen.scrolledBack === 5, "Mausrad scrollt um einzelne Zeilen (5)");
+    const firstVisible = stripAnsi(scrollScreen.compose()[2]);
+    // Währenddessen streamt neuer Text herein – die Position muss bleiben.
+    scrollScreen.write("Neuer Stream-Text\n");
+    scrollScreen.write("Noch mehr Stream-Text\n");
+    check(
+      stripAnsi(scrollScreen.compose()[2]) === firstVisible,
+      "Scroll-Position bleibt bei neuem Stream-Text erhalten",
+    );
+    check(scrollScreen.scrolledBack > 5, "Offset wächst mit, damit die Ansicht stehen bleibt");
+    scrollScreen.scrollLines(-1000);
+    check(scrollScreen.scrolledBack === 0, "Zurück bis ans Ende setzt den Pin zurück");
   }
 
   // ── Zugriffs-Pill & Popup (ask/auto/full) ─────────────────────────

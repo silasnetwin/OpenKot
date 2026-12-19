@@ -155,6 +155,11 @@ export class Screen {
   private renderTimer: NodeJS.Timeout | null = null;
   private spinnerTick = 0;
   private scrollOffset = 0;
+  /**
+   * Erste sichtbare Log-Zeile, solange man hochgescrollt hat. Während neu
+   * gestreamt wird, wächst der Offset mit, damit die Ansicht nicht wegreißt.
+   */
+  private scrollPin: number | null = null;
   /** Zählt Log-Änderungen für den Zeilen-Cache (Scroll-Klemmung). */
   private logVersion = 0;
   private codeRefCounter = 0;
@@ -356,12 +361,14 @@ export class Screen {
     this.partial = "";
     this.logVersion++;
     this.scrollOffset = 0;
+    this.scrollPin = null;
   }
 
   clearLog(): void {
     this.logLines = [];
     this.partial = "";
     this.scrollOffset = 0;
+    this.scrollPin = null;
     this.logVersion++;
     this.logHits = [];
     this.codePayloads.clear();
@@ -560,24 +567,56 @@ export class Screen {
     return this.sidebarPreferred;
   }
 
+  /**
+   * Effektiver Scroll-Offset: Ist die Ansicht gepinnt, wird die erste sichtbare
+   * Zeile festgehalten – neuer Stream-Text verlängert das Log, ohne die
+   * gelesene Stelle nach oben wegzudrücken.
+   */
+  private effectiveScrollOffset(): number {
+    if (this.scrollPin === null) return this.scrollOffset;
+    const height = Math.max(1, this.lastChatHeight);
+    const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
+    return Math.max(0, Math.min(max, max - this.scrollPin));
+  }
+
+  /** Übernimmt einen neuen Offset und setzt/aktualisiert den Pin. */
+  private setScrollOffset(offset: number): void {
+    const height = Math.max(1, this.lastChatHeight);
+    const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
+    this.scrollOffset = Math.max(0, Math.min(max, offset));
+    this.scrollPin = this.scrollOffset > 0 ? max - this.scrollOffset : null;
+  }
+
   /** Scrollt im Chat-Log (positiv = weiter zurück), exakt geklemmt auf [0, maxScroll]. */
   scrollBy(pages: number): void {
     const height = Math.max(1, this.lastChatHeight);
-    const max = Math.max(0, this.totalLogLines(this.lastLeftWidth) - height);
     const page = Math.max(1, height - 4);
-    this.scrollOffset = Math.max(0, Math.min(max, this.scrollOffset + pages * page));
+    this.setScrollOffset(this.effectiveScrollOffset() + pages * page);
+    this.invalidate();
+    this.renderNow();
+  }
+
+  /** Scrollt um einzelne Zeilen (Mausrad), positiv = weiter zurück. */
+  scrollLines(lines: number): void {
+    this.setScrollOffset(this.effectiveScrollOffset() + lines);
     this.invalidate();
     this.renderNow();
   }
 
   resetScroll(): void {
+    this.scrollPin = null;
     if (this.scrollOffset === 0) return;
     this.scrollOffset = 0;
     this.invalidate();
   }
 
   get scrolledBack(): number {
-    return this.scrollOffset;
+    return this.effectiveScrollOffset();
+  }
+
+  /** Liegt die Spalte x im linken Chat-/Eingabe-Bereich (nicht Sidebar)? */
+  inChatArea(x: number): boolean {
+    return x >= 0 && x < this.lastLeftWidth;
   }
 
   nextSpinnerFrame(): string {
@@ -1159,11 +1198,14 @@ export class Screen {
     this.lastChatHeight = chatHeight;
     this.lastLeftWidth = leftWidth;
 
+    // Pin berücksichtigen: beim Hochscrollen bleibt die Ansicht stehen, auch
+    // wenn parallel neue Stream-Zeilen dazukommen.
+    const scrollOffset = this.effectiveScrollOffset();
     const topBar = renderTopBar(
-      { title: this.title, branch: this.branch, status: this.status, scrolledBack: this.scrollOffset },
+      { title: this.title, branch: this.branch, status: this.status, scrolledBack: scrollOffset },
       leftWidth,
     );
-    const log = this.visibleLog(leftWidth, chatHeight, this.scrollOffset);
+    const log = this.visibleLog(leftWidth, chatHeight, scrollOffset);
     // Klick-Regionen auf absolute Frame-Zeilen verschieben (Tab-Leiste + Top-Bar + Luft).
     this.logHits = log.hits.map((hit) => ({ ...hit, row: hit.row + tabHeight + headerHeight + spacerHeight }));
     const left: string[] = [topBar, ""];

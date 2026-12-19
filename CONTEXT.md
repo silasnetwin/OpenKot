@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- UTF-8-Härtung für Umlaute in Eingabe, Paste und Clipboard (v0.40.0)
+- Mausrad-Scrollen im Chat und stabile Scroll-Position beim Streamen (v0.41.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -147,6 +147,9 @@
 - Terminal.onData nimmt Buffer über StringDecoder("utf8") (bzw. String, falls stdin im String-Modus ist) – mehrbytige Zeichen können nicht zwischen Chunks zerrissen werden
 - Clipboard-Text unter Windows: PowerShell mit [Console]::OutputEncoding = UTF8 vor Get-Clipboard (sonst OEM-Codepage → kaputte Umlaute); Set-Clipboard-Fallback setzt InputEncoding
 - Tests: "für", "weißt", "können", "Äpfel", "Öl", "Übung", "€" einzeln + als Paste-Chunk, Ctrl+K und F1-Parsing
+- Mausrad: wheelDirection(button) nutzt Bit 64 + niederstes Bit (Shift/Ctrl-Bits egal, M/m egal); handleMouse scrollt 3 Zeilen im linken Chat-Bereich (inChatArea) und rendert sofort
+- Screen.scrollLines(Zeilen) für Mausrad; scrollPin hält die erste sichtbare Log-Zeile fest, während Stream-Text wächst – Auto-Scroll kehrt erst bei Offset 0 (resetScroll beim Senden) zurück
+- Tests: SGR-Rad-Sequenzen 64/65 (auch m-Release, Modifier), Scroll-Pin bleibt bei neuem Stream-Text stehen
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
