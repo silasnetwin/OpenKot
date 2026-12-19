@@ -187,7 +187,7 @@ import { SessionStats, taskBar } from "../src/tui/stats.js";
 import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
-import type { Key, Terminal } from "../src/tui/term.js";
+import { parseKeySequence, type Key, type Terminal } from "../src/tui/term.js";
 import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
 import {
   createSettingsState,
@@ -2258,6 +2258,35 @@ try {
     check(outline.some((line) => line.includes("Markdown-Titel")), "Struktur zeigt Markdown-Überschriften");
     check(!outline.some((line) => line.includes("if (x)")), "Kontrollfluss zählt nicht als Struktur");
     check(outline.every((line) => /^\s*\d+ │ /.test(line)), "Jede Struktur-Zeile hat eine Zeilennummer");
+  }
+
+  // ── Key-Parser: Umlaute & Paste bleiben UTF-8-verlustfrei ─────────
+  {
+    const parseAll = (input: string): Key[] => {
+      const keys: Key[] = [];
+      let rest = input;
+      for (;;) {
+        const parsed = parseKeySequence(rest);
+        if (!parsed) break;
+        keys.push(parsed.key);
+        rest = parsed.rest;
+      }
+      return keys;
+    };
+    const textOf = (input: string): string => parseAll(input).map((key) => key.text ?? "").join("");
+
+    for (const word of ["für", "weißt", "können", "Äpfel", "Öl", "Übung", "€"]) {
+      check(textOf(word) === word, `Umlaute bleiben erhalten: ${word}`);
+    }
+    const pasted = "für weißt können Äpfel Öl Übung";
+    const pasteKeys = parseAll(`\x1b[200~${pasted}\x1b[201~`);
+    check(
+      pasteKeys.length === 1 && pasteKeys[0].name === "paste" && pasteKeys[0].text === pasted,
+      "Paste-Chunk bleibt UTF-8-verlustfrei",
+    );
+    check(parseKeySequence("\x0b")?.key.name === "ctrl-k", "Ctrl+K wird als ctrl-k geparst");
+    check(parseKeySequence("\x1bOP")?.key.name === "f1", "F1 (SS3) wird geparst");
+    check(parseKeySequence("\x1b[11~")?.key.name === "f1", "F1 (CSI) wird geparst");
   }
 
   // ── Zugriffs-Pill & Popup (ask/auto/full) ─────────────────────────

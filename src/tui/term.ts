@@ -232,6 +232,98 @@ export function installTerminalGuards(): () => void {
   };
 }
 
+export interface ParsedKey {
+  key: Key;
+  /** Rest des Buffers nach dem Key. */
+  rest: string;
+}
+
+/**
+ * Parst genau einen Key vom Anfang des Buffers – rein und ohne Terminal-Zustand.
+ *
+ * Die Eingabe ist bereits UTF-8-dekodiert (StringDecoder im Terminal):
+ * mehrbytige Zeichen wie ä, ö, ü, ß oder € kommen als vollständige
+ * Graphem-Cluster an und werden hier nie durch Byte- oder Alt-Masken
+ * verstümmelt – sie landen unverändert als { name: "char", text } bzw.
+ * im Paste-Text. null = Sequenz ist noch unvollständig (mehr Daten abwarten).
+ */
+export function parseKeySequence(input: string): ParsedKey | null {
+  let buffer = input;
+  while (buffer) {
+    if (buffer.startsWith(PASTE_START)) {
+      const end = buffer.indexOf(PASTE_END);
+      if (end < 0) return null; // warten, bis die Einfügung komplett ist
+      return {
+        key: { name: "paste", text: buffer.slice(PASTE_START.length, end) },
+        rest: buffer.slice(end + PASTE_END.length),
+      };
+    }
+
+    // SGR-Maus (1006): \x1b[<button;x;yM/m – erst parsen, wenn sie komplett ist.
+    if (buffer.startsWith("\x1b[<")) {
+      const mouse = MOUSE_PATTERN.exec(buffer);
+      if (!mouse) return null;
+      return {
+        key: {
+          name: "mouse",
+          mouse: {
+            button: Number(mouse[1]),
+            x: Number(mouse[2]),
+            y: Number(mouse[3]),
+            release: mouse[4] === "m",
+          },
+        },
+        rest: buffer.slice(mouse[0].length),
+      };
+    }
+
+    if (buffer[0] === "\x1b") {
+      if (buffer.length === 1) return null; // entscheidet der Escape-Timer
+      if (buffer[1] === "[") {
+        const match = /^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(buffer);
+        if (!match) {
+          // Unbekannte/abgeschnittene Sequenz: bei Überlänge verwerfen, sonst warten.
+          if (buffer.length > 12) return { key: { name: "escape" }, rest: buffer.slice(2) };
+          return null;
+        }
+        buffer = buffer.slice(match[0].length);
+        const name = CSI_KEYS[`${match[1]}${match[2]}`];
+        if (name) return { key: { name }, rest: buffer };
+        continue; // unbekannte Sequenz still überspringen
+      }
+      if (buffer[1] === "O") {
+        if (buffer.length < 3) return null;
+        const name = CSI_KEYS[buffer[2]];
+        buffer = buffer.slice(3);
+        if (name) return { key: { name }, rest: buffer };
+        continue;
+      }
+      // Alt+Zeichen (Alt+1 … Alt+9 wechselt Tabs): Zeichen mitliefern.
+      const first = segmenter.segment(buffer.slice(1))[Symbol.iterator]().next().value as
+        | { segment: string }
+        | undefined;
+      if (!first) return null;
+      return { key: { name: "alt", text: first.segment }, rest: buffer.slice(1 + first.segment.length) };
+    }
+
+    const char = buffer[0];
+    if (char === "\r") return { key: { name: "enter" }, rest: buffer.slice(1) };
+    if (char === "\n") return { key: { name: "newline" }, rest: buffer.slice(1) };
+    if (char === "\t") return { key: { name: "tab" }, rest: buffer.slice(1) };
+    if (char === "\x7f") return { key: { name: "backspace" }, rest: buffer.slice(1) };
+    const ctrl = CTRL_NAMES[char];
+    if (ctrl) return { key: { name: ctrl }, rest: buffer.slice(1) };
+
+    // Ein ganzes Graphem-Cluster (Umlaut, Emoji …) einsammeln – nie ein halbes Zeichen.
+    const first = segmenter.segment(buffer)[Symbol.iterator]().next().value as
+      | { segment: string }
+      | undefined;
+    if (!first) return null;
+    return { key: { name: "char", text: first.segment }, rest: buffer.slice(first.segment.length) };
+  }
+  return null;
+}
+
 /**
  * Rohes Terminal: Alternate Screen, Raw Mode, Tastatur-Parsing.
  * Liefert Keys als AsyncIterator – Escape-Sequenzen werden aus chunks zusammengesetzt.
@@ -256,14 +348,17 @@ export class Terminal {
     for (const handler of this.resizeHandlers) handler();
   };
 
-  private onData = (chunk: Buffer): void => {
+  private onData = (chunk: Buffer | string): void => {
     // Während clack-Prompts (suspend) gehört die Tastatur dem Prompt, nicht uns.
     if (this.closed || !this.entered) return;
     if (this.escapeTimer) {
       clearTimeout(this.escapeTimer);
       this.escapeTimer = null;
     }
-    this.buffer += this.decoder.write(chunk);
+    // UTF-8 immer über den StringDecoder: mehrbytige Zeichen (ä, ö, ü, ß, €)
+    // können so nie zwischen zwei Chunks in der Mitte zerrissen werden.
+    // Falls stdin doch einmal im String-Modus ist, den String direkt übernehmen.
+    this.buffer += typeof chunk === "string" ? chunk : this.decoder.write(chunk);
 
     let key: Key | null;
     while ((key = this.parseOne())) this.emit(key);
@@ -288,96 +383,10 @@ export class Terminal {
 
   /** Entnimmt genau einen Key vom Anfang des Buffers – null, wenn mehr Daten nötig sind. */
   private parseOne(): Key | null {
-    if (!this.buffer) return null;
-
-    if (this.buffer.startsWith(PASTE_START)) {
-      const end = this.buffer.indexOf(PASTE_END);
-      if (end < 0) return null; // warten, bis die Einfügung komplett ist
-      const text = this.buffer.slice(PASTE_START.length, end);
-      this.buffer = this.buffer.slice(end + PASTE_END.length);
-      return { name: "paste", text };
-    }
-
-    // SGR-Maus (1006): \x1b[<button;x;yM/m – erst parsen, wenn sie komplett ist.
-    if (this.buffer.startsWith("\x1b[<")) {
-      const mouse = MOUSE_PATTERN.exec(this.buffer);
-      if (!mouse) return null;
-      this.take(mouse[0].length);
-      return {
-        name: "mouse",
-        mouse: {
-          button: Number(mouse[1]),
-          x: Number(mouse[2]),
-          y: Number(mouse[3]),
-          release: mouse[4] === "m",
-        },
-      };
-    }
-
-    if (this.buffer[0] === "\x1b") {
-      if (this.buffer.length === 1) return null; // entscheidet der Escape-Timer
-      if (this.buffer[1] === "[") {
-        const match = /^\x1b\[([0-9;?]*)([A-Za-z~])/.exec(this.buffer);
-        if (!match) {
-          // Unbekannte/abgeschnittene Sequenz: bei Überlänge verwerfen, sonst warten.
-          if (this.buffer.length > 12) {
-            this.take(2);
-            return { name: "escape" };
-          }
-          return null;
-        }
-        this.take(match[0].length);
-        const name = CSI_KEYS[`${match[1]}${match[2]}`];
-        // Unbekannte Sequenz still ignorieren, aber den Rest des Buffers weiter parsen.
-        return name ? { name } : this.parseOne();
-      }
-      if (this.buffer[1] === "O") {
-        if (this.buffer.length < 3) return null;
-        const code = this.buffer[2];
-        this.take(3);
-        const name = CSI_KEYS[code];
-        return name ? { name } : null;
-      }
-      // Alt+Zeichen (Alt+1 … Alt+9 wechselt Tabs): Zeichen mitliefern.
-      const first = segmenter.segment(this.buffer.slice(1))[Symbol.iterator]().next().value as
-        | { segment: string }
-        | undefined;
-      if (!first) return null;
-      this.take(1 + first.segment.length);
-      return { name: "alt", text: first.segment };
-    }
-
-    const char = this.buffer[0];
-    if (char === "\r") {
-      this.take(1);
-      return { name: "enter" };
-    }
-    if (char === "\n") {
-      // Ctrl+J – neue Zeile in der mehrzeiligen Eingabe.
-      this.take(1);
-      return { name: "newline" };
-    }
-    if (char === "\t") {
-      this.take(1);
-      return { name: "tab" };
-    }
-    if (char === "\x7f") {
-      this.take(1);
-      return { name: "backspace" };
-    }
-    const ctrl = CTRL_NAMES[char];
-    if (ctrl) {
-      this.take(1);
-      return { name: ctrl };
-    }
-
-    // Ein ganzes Graphem-Cluster (Umlaut, Emoji …) einsammeln.
-    const first = segmenter.segment(this.buffer)[Symbol.iterator]().next().value as
-      | { segment: string }
-      | undefined;
-    if (!first) return null;
-    this.take(first.segment.length);
-    return { name: "char", text: first.segment };
+    const parsed = parseKeySequence(this.buffer);
+    if (!parsed) return null;
+    this.buffer = parsed.rest;
+    return parsed.key;
   }
 
   private emit(key: Key): void {

@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- 3-stufiges Zugriffs-System (permissionMode) mit klickbarem Pill und Popup an der Eingabebox (v0.39.0)
+- UTF-8-Härtung für Umlaute in Eingabe, Paste und Clipboard (v0.40.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -143,6 +143,10 @@
 - Ctrl+P → Automatik & Gedächtnis zeigt dieselben drei Zugriffsstufen (synchron über config.permissionMode)
 - [A] „voller Zugriff speichern“ in Bestätigungs-Dialogen setzt permissionMode dauerhaft auf full (onPermissionEscalate)
 - ask: Löschungen + Shell + externe Pfade fragen · auto: Projektdateien direkt, Shell/extern fragen · full: alles direkt (außer extrem destruktive Befehle)
+- Key-Parser als reine, testbare Funktion parseKeySequence extrahiert (Terminal.parseOne delegiert); keine Byte-/Alt-Masken, Graphem-Cluster bleiben ganz (ä ö ü ß €)
+- Terminal.onData nimmt Buffer über StringDecoder("utf8") (bzw. String, falls stdin im String-Modus ist) – mehrbytige Zeichen können nicht zwischen Chunks zerrissen werden
+- Clipboard-Text unter Windows: PowerShell mit [Console]::OutputEncoding = UTF8 vor Get-Clipboard (sonst OEM-Codepage → kaputte Umlaute); Set-Clipboard-Fallback setzt InputEncoding
+- Tests: "für", "weißt", "können", "Äpfel", "Öl", "Übung", "€" einzeln + als Paste-Chunk, Ctrl+K und F1-Parsing
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

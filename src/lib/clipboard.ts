@@ -11,7 +11,16 @@ export function copyToClipboard(text: string): boolean {
       ? [
           ["clip", []],
           // Fallback, falls clip.exe fehlt (z. B. eingeschränktes PATH).
-          ["powershell", ["-NoProfile", "-NonInteractive", "-Command", "$input | Set-Clipboard"]],
+          // UTF-8 explizit setzen, damit Umlaute nicht in der OEM-Codepage landen.
+          [
+            "powershell",
+            [
+              "-NoProfile",
+              "-NonInteractive",
+              "-Command",
+              "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; $input | Set-Clipboard",
+            ],
+          ],
         ]
       : process.platform === "darwin"
         ? [["pbcopy", []]]

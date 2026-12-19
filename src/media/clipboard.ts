@@ -86,7 +86,17 @@ export function readClipboardText(deps: ClipboardDeps = {}): string | null {
   const run = deps.run ?? defaultRun;
   const [command, args] =
     platform === "win32"
-      ? ["powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"]]
+      ? [
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            // Ohne UTF-8-Ausgabe liefert Windows PowerShell Umlaute in der
+            // OEM-Codepage (z. B. CP850) – Node würde sie als kaputte Zeichen lesen.
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+          ],
+        ]
       : platform === "darwin"
         ? ["pbpaste", []]
         : ["wl-paste", ["--no-newline"]];
