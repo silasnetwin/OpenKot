@@ -1098,8 +1098,7 @@ export class Screen {
   /**
    * Angehängte Kontext-Pills als Zeilen mit Klick-Regionen:
    * [× @AppController.cs · 1.2k tok] – die ×-Region ist die ganze Pill.
-   */
-  private renderContextPills(width: number): Array<{
+   */  private renderContextPills(width: number): Array<{
     line: string;
     hits: Array<{ start: number; end: number; id: number }>;
   }> {
@@ -1125,6 +1124,25 @@ export class Screen {
     }
     flush();
     return rows;
+  }
+
+  /**
+   * Kompakte Live-Zeile(n) laufender Subagenten über der Eingabe:
+   * ▸ Subagent 1/2: Aufgabe … · tool
+   */
+  private renderSubAgentBar(width: number): string[] {
+    if (this.subAgents.length === 0) return [];
+    const total = this.subAgents.length;
+    const lines = this.subAgents.slice(0, 2).map((agent, index) => {
+      const status = agent.tool ? `${agent.tool} …` : "arbeitet …";
+      const taskWidth = Math.max(8, width - 34);
+      return padAnsi(
+        ` ${brand.amber("▸")} ${brand.white(`Subagent ${index + 1}/${total}:`)} ${chalk.gray(truncateAnsi(agent.task, taskWidth))} ${brand.sand(status)}`,
+        width,
+      );
+    });
+    if (total > 2) lines.push(padAnsi(` ${chalk.gray(`… +${total - 2} weitere`)}`, width));
+    return lines;
   }
 
   /** Hebt die Auswahl innerhalb einer VisualLine hervor (Ctrl+A). */
@@ -1530,7 +1548,9 @@ export class Screen {
     const pillRows = this.renderContextPills(leftWidth);
     const menuHeight = this.inputMenu.length;
     const queueLines = this.queueState ? queueBarLines(this.queueState, leftWidth) : [];
-    const inputHeight = input.inputHeight + input.hintHeight + menuHeight + pillRows.length + queueLines.length;
+    const subAgentLines = this.renderSubAgentBar(leftWidth);
+    const inputHeight =
+      input.inputHeight + input.hintHeight + menuHeight + pillRows.length + queueLines.length + subAgentLines.length;
     // Top-Bar + eine Zeile Luft darunter.
     const headerHeight = 1;
     const spacerHeight = 1;
@@ -1556,10 +1576,12 @@ export class Screen {
     this.chatTextRows = log.lines;
     this.paintChatSelection(left, leftWidth);
     this.renderChatChrome(left, leftWidth, chatHeight, tabHeight);
+    // Live-Status laufender Subagenten direkt über der Eingabe.
+    left.push(...subAgentLines);
     // Datei-Menü sitzt direkt über der Eingabe-Card.
     left.push(...this.inputMenu);
     // Kontext-Pills zwischen Menü und Eingabe (klickbar zum Entfernen).
-    const pillsTop = tabHeight + headerHeight + spacerHeight + chatHeight + menuHeight;
+    const pillsTop = tabHeight + headerHeight + spacerHeight + chatHeight + subAgentLines.length + menuHeight;
     pillRows.forEach((pill, index) => {
       left.push(pill.line);
       for (const hit of pill.hits) {
@@ -1591,6 +1613,7 @@ export class Screen {
             headerHeight +
             spacerHeight +
             chatHeight +
+            subAgentLines.length +
             menuHeight +
             pillRows.length +
             queueLines.length +

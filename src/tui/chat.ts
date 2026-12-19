@@ -101,6 +101,7 @@ import {
   type SubAgentRole,
   type SubAgentRun,
 } from "../agent/subAgent.js";
+import { createSubAgentGate } from "../agent/subAgent.js";
 import { AgentSession, stripBinaryContent, runAgentTurn } from "../agent/engine.js";
 import { CheckpointManager, type RevertSummary } from "../agent/checkpointManager.js";
 import {
@@ -256,7 +257,7 @@ import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
 import { createShipView, renderShipBox, type ShipViewState } from "./shipView.js";
 import { renderSoulBox, type SoulViewState } from "./soulView.js";
-import { formatDuration, formatTokens, SessionStats } from "./stats.js";
+import { contextLimit, formatDuration, formatTokens, SessionStats } from "./stats.js";
 import { Terminal, wheelDirection, type Key } from "./term.js";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -509,6 +510,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   /** Prompt-Queue-UI und Sub-Agent-Zähler. */
   let queueCounter = 0;
   let subAgentCounter = 0;
+  /**
+   * Cloud-Provider (Groq & Co.) mögen keine parallelen Requests – dort laufen
+   * Subagenten gestaffelt/seriell. Lokal (Ollama) dürfen bis zu 3 parallel.
+   */
+  const subAgentGate = createSubAgentGate(() => (config.provider === "ollama" ? 3 : 1));
   let subAgentTimer: NodeJS.Timeout | null = null;
   let queueView: QueueViewState | null = null;
   /** Offenes /media-Modal (Bibliothek + Provider-Settings). */
@@ -952,17 +958,22 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
             // Unbekanntes Modell: beim aktiven bleiben.
           }
         }
-        const result = await runSubAgent({
-          id,
-          role: resolvedRole,
-          task,
-          model: resolvedModel,
-          cwd: folder,
-          runtime,
-          mcpTools: mcpManager.getTools(),
-          signal: tab.controller?.signal,
-          onEvent: (event) => handleSubAgentEvent(tab, event),
-        });
+        // Gestaffelt: Cloud-Anbieter seriell, lokal parallel – mit derselben
+        // gefilterten Fallback-Kette wie der Hauptagent.
+        const result = await subAgentGate.run(() =>
+          runSubAgent({
+            id,
+            role: resolvedRole,
+            task,
+            model: resolvedModel,
+            cwd: folder,
+            runtime,
+            mcpTools: mcpManager.getTools(),
+            signal: tab.controller?.signal,
+            contextWindow: config.provider === "ollama" ? 8192 : contextLimit(config.provider, model ?? config.model),
+            onEvent: (event) => handleSubAgentEvent(tab, event),
+          }),
+        );
         return formatSubAgentResult(result);
       },
     };
@@ -2750,17 +2761,20 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
   const startManualSubAgent = async (role: SubAgentRole, task: string): Promise<void> => {
     const tab = activeTab;
     const id = ++subAgentCounter;
-    const result = await runSubAgent({
-      id,
-      role,
-      task,
-      model: activeModel,
-      cwd,
-      runtime: tab.runtime,
-      mcpTools: mcpManager.getTools(),
-      signal: tab.controller?.signal,
-      onEvent: (event) => handleSubAgentEvent(tab, event),
-    });
+    const result = await subAgentGate.run(() =>
+      runSubAgent({
+        id,
+        role,
+        task,
+        model: activeModel,
+        cwd,
+        runtime: tab.runtime,
+        mcpTools: mcpManager.getTools(),
+        signal: tab.controller?.signal,
+        contextWindow: config.provider === "ollama" ? 8192 : contextLimit(config.provider, config.model),
+        onEvent: (event) => handleSubAgentEvent(tab, event),
+      }),
+    );
     if (tab !== activeTab) return;
     recorder.line(
       result.ok

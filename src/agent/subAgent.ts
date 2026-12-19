@@ -63,7 +63,51 @@ export interface SubAgentOptions {
   mcpTools?: ToolSet;
   signal?: AbortSignal;
   maxSteps?: number;
+  /** Kontextfenster des Modells für die Step-Diät (0 = kein Limit). */
+  contextWindow?: number;
   onEvent?: (event: SubAgentEvent) => void;
+}
+
+/**
+ * Begrenzt parallele Sub-Agenten. Cloud-Provider wie Groq mögen keine
+ * gleichzeitigen Requests (429 für alle) – dort wird seriell gearbeitet,
+ * lokal dürfen mehrere Worker parallel laufen. Die Grenze darf sich zur
+ * Laufzeit ändern (Modellwechsel).
+ */
+export interface SubAgentGate {
+  run<T>(task: () => Promise<T>): Promise<T>;
+}
+
+export function createSubAgentGate(limit: number | (() => number) = 1): SubAgentGate {
+  const cap = (): number => Math.max(1, typeof limit === "function" ? limit() : limit);
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  const acquire = (): Promise<void> =>
+    new Promise((resolve) => {
+      if (active < cap()) {
+        active++;
+        resolve();
+      } else {
+        waiting.push(() => {
+          active++;
+          resolve();
+        });
+      }
+    });
+  const release = (): void => {
+    active--;
+    waiting.shift()?.();
+  };
+  return {
+    async run<T>(task: () => Promise<T>): Promise<T> {
+      await acquire();
+      try {
+        return await task();
+      } finally {
+        release();
+      }
+    },
+  };
 }
 
 const ROLE_INSTRUCTIONS: Record<SubAgentRole, string> = {
@@ -145,7 +189,7 @@ export { taskTitle };
 
 /** Startet einen isolierten Sub-Agenten und liefert dessen kompaktes Ergebnis. */
 export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentResult> {
-  const { id, role, task, model, cwd, runtime, mcpTools, signal, onEvent } = options;
+  const { id, role, task, model, cwd, runtime, mcpTools, signal, contextWindow, onEvent } = options;
   const startedAt = Date.now();
   const maxSteps = Math.max(3, Math.min(20, options.maxSteps ?? 12));
   const run: SubAgentRun = {
@@ -189,6 +233,7 @@ export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentRes
       tools,
       maxSteps,
       abortSignal: controller.signal,
+      contextWindow,
       onEvent: (event) => {
         if (event.type === "tool-start") {
           run.tool = event.name;
@@ -245,14 +290,17 @@ export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentRes
   }
 }
 
-/** Kompaktes, strukturiertes Endergebnis für den Haupt-Agenten. */
+/** Kompaktes, strukturiertes Endergebnis für den Haupt-Agenten (gekappt). */
 export function formatSubAgentResult(result: SubAgentResult): string {
   const status = result.ok ? "ok" : result.aborted ? "abgebrochen" : "fehler";
   const seconds = (result.durationMs / 1000).toFixed(1);
+  const MAX_SUMMARY_CHARS = 4000;
+  const summary =
+    result.summary.length > MAX_SUMMARY_CHARS ? `${result.summary.slice(0, MAX_SUMMARY_CHARS)}…` : result.summary;
   const lines = [
     `<sub-agent ergebnis="${status}" rolle="${result.role}" dauer="${seconds}s" tools="${result.toolCalls}">`,
     `Aufgabe: ${result.task}`,
-    `Ergebnis:\n${result.summary}`,
+    `Ergebnis:\n${summary}`,
   ];
   lines.push(
     result.changedFiles.length > 0

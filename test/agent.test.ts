@@ -8,7 +8,13 @@ import { MockLanguageModelV4, convertArrayToReadableStream } from "ai/test";
 import type { AgentEvent } from "../src/agent/events.js";
 import { renderDiff } from "../src/agent/diff.js";
 import { AgentSession, runAgentTurn, slimMessagesForRetry } from "../src/agent/engine.js";
-import { formatSubAgentResult, runSubAgent } from "../src/agent/subAgent.js";
+import {
+  createSubAgentGate,
+  formatSubAgentResult,
+  runSubAgent,
+  type SubAgentEvent,
+} from "../src/agent/subAgent.js";
+import { isRetryableGroqError, withModelFallback } from "../src/agent/opencodeRouter.js";
 import {
   createAgentTools,
   isCatastrophicCommand,
@@ -522,6 +528,75 @@ try {
     check(called.prompt.includes("aufgerufen: mcp_blender_x"), "callMcpTool reicht an den MCP-Manager durch");
     const noMcp = await runWithTool(tools, "configureMcpServer", { name: "x", command: "y", autoApprove: false });
     check(noMcp.prompt.includes("nicht verfügbar"), "Ohne MCP-Runtime bleibt configureMcpServer sauber");
+  }
+
+  // 11) Subagenten: Erfolg, Rate-Limit-Fallback, Gate und Ergebnis-Rückgabe.
+  {
+    const subModel = new MockLanguageModelV4({
+      doStream: async () => textStream("Subagent fertig: nichts geändert."),
+    });
+    const events: SubAgentEvent[] = [];
+    const result = await runSubAgent({
+      id: 1,
+      role: "research",
+      task: "Prüfe die API-Routen",
+      model: subModel,
+      cwd: dir,
+      runtime,
+      onEvent: (event) => events.push(event),
+    });
+    check(result.ok && result.summary.includes("Subagent fertig"), "Subagent liefert eine Zusammenfassung");
+    check(
+      events.some((event) => event.type === "start") && events.some((event) => event.type === "done"),
+      "Subagent meldet Start und Ende",
+    );
+    const formatted = formatSubAgentResult(result);
+    check(
+      formatted.includes("<sub-agent") && formatted.includes('rolle="research"'),
+      "Ergebnis ist strukturiert für den Hauptagenten",
+    );
+
+    // Rate-Limit: Subagent nutzt dieselbe Fallback-Kette wie der Hauptagent.
+    const limited = new MockLanguageModelV4({
+      doStream: async () => {
+        throw new Error("429 Too Many Requests");
+      },
+    });
+    const working = new MockLanguageModelV4({ doStream: async () => textStream("vom Fallback") });
+    const routed = withModelFallback(limited, {
+      current: "openai/gpt-oss-120b",
+      candidates: ["qwen/qwen3-32b"],
+      create: () => working,
+      isRetryable: isRetryableGroqError,
+    });
+    const fallbackResult = await runSubAgent({
+      id: 2,
+      role: "research",
+      task: "Rate-Limit-Test",
+      model: routed,
+      cwd: dir,
+      runtime,
+    });
+    check(
+      fallbackResult.ok && fallbackResult.summary.includes("vom Fallback"),
+      "Subagent nutzt die Fallback-Kette bei 429",
+    );
+
+    // Gemeinsame Grenze: Cloud-Aufrufe laufen seriell, nie alle gleichzeitig.
+    let running = 0;
+    let peak = 0;
+    const gate = createSubAgentGate(1);
+    await Promise.all(
+      [0, 1, 2].map((index) =>
+        gate.run(async () => {
+          running++;
+          peak = Math.max(peak, running);
+          await new Promise((resolve) => setTimeout(resolve, 5 + index));
+          running--;
+        }),
+      ),
+    );
+    check(peak === 1, "Subagenten-Gate hält Cloud-Aufrufe seriell");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

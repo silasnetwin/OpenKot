@@ -1257,6 +1257,25 @@ function check(condition: boolean, label: string): void {
   const narrowRows = narrow.compose().map((line) => stripAnsi(line));
   check(narrowRows.some((row) => row.includes("Chat-History")), "Eingabe bricht an Wortgrenzen um (Chat-History bleibt ganz)");
   check(!narrowRows.some((row) => /Chat-Hist(?!ory)/.test(row)), "Kein abgeschnittenes Chat-Hist am Zeilenende");
+
+  // Live-Status laufender Subagenten über der Eingabe.
+  const live = new Screen(fakeTerm(80, 24), stats, { title: "Live" });
+  live.writeLine("Antwort läuft");
+  live.setSubAgents([
+    { role: "research", task: "API-Routen prüfen", tool: "searchCode", startedAt: Date.now() },
+    { role: "coder", task: "Tests schreiben", tool: null, startedAt: Date.now() },
+  ]);
+  const liveRows = live.compose().map((line) => stripAnsi(line));
+  check(
+    liveRows.some((row) => row.includes("Subagent 1/2:") && row.includes("API-Routen prüfen")),
+    "Subagenten-Leiste zeigt Aufgabe und Position",
+  );
+  check(liveRows.some((row) => row.includes("searchCode …")), "Subagenten-Leiste zeigt das laufende Tool");
+  live.setSubAgents([]);
+  check(
+    !live.compose().map((line) => stripAnsi(line)).some((row) => row.includes("Subagent 1/2:")),
+    "Ohne laufende Subagenten verschwindet die Leiste",
+  );
 }
 
 // 7m2) Chat-Textauswahl per Maus: nur im linken Bereich, kopierbarer Text.
