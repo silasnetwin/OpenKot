@@ -2438,6 +2438,36 @@ try {
     check(wheelDirection(68) === 1 && wheelDirection(69) === -1, "Shift/Ctrl-Bits ändern die Rad-Richtung nicht");
     check(wheelDirection(0) === 0 && wheelDirection(35) === 0, "Normale Klicks sind kein Rad");
 
+    // Alle Wheel-Varianten (Modifier-Bits) bleiben Rad-Events.
+    for (const button of [64, 65, 68, 69, 72, 73, 80, 81]) {
+      const parsed = parseKeySequence(`\x1b[<${button};10;10M`);
+      const expected = button % 2 === 0 ? 1 : -1;
+      check(
+        parsed?.key.name === "mouse" && wheelDirection(parsed.key.mouse!.button) === expected,
+        `SGR-Wheel ${button} erkennt die Rad-Richtung`,
+      );
+    }
+
+    // X10-Mausrad (Fallback älterer Terminals) wird als Maus erkannt, nie als Text.
+    const x10Up = parseKeySequence(`\x1b[M${String.fromCharCode(96, 42, 42)}`);
+    check(
+      x10Up?.key.name === "mouse" && wheelDirection(x10Up.key.mouse!.button) === 1,
+      "X10-Mausrad hoch wird als Maus erkannt",
+    );
+    const x10Down = parseKeySequence(`\x1b[M${String.fromCharCode(97, 42, 42)}`);
+    check(
+      x10Down?.key.name === "mouse" && wheelDirection(x10Down.key.mouse!.button) === -1,
+      "X10-Mausrad runter wird als Maus erkannt",
+    );
+    check(
+      parseAll(`\x1b[M${String.fromCharCode(96, 42, 42)}`).every((key) => key.name !== "char"),
+      "X10-Sequenz erzeugt keinen Geister-Text",
+    );
+    const x10Split = new KeyStream();
+    check(x10Split.feed(`\x1b[M${String.fromCharCode(96)}`).length === 0, "Unvollständige X10-Maus wird gepuffert");
+    const x10Done = x10Split.feed(String.fromCharCode(42, 42));
+    check(x10Done.length === 1 && x10Done[0].name === "mouse", "Geteilte X10-Maus wird erkannt");
+
     // Alle Pfeil-/Modifier-Kombinationen: bekannter Key oder still geschluckt,
     // aber niemals Geister-Text in der Eingabe.
     const combos: Array<[string, string | null]> = [

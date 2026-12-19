@@ -517,6 +517,13 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
    * bei horizontaler Bewegung oder Texteingabe zurückgesetzt.
    */
   let desiredColumn: number | null = null;
+  /**
+   * Mausrad-Fallback: kurze Pfeilfolgen am Textfeld-Rand (< 35 ms) scrollen den
+   * Chat, statt die Eingabe-History zu öffnen.
+   */
+  let lastEdgeArrowAt = 0;
+  let edgeArrowTimer: NodeJS.Timeout | null = null;
+  let edgeArrowDirection: -1 | 1 = -1;
   let followUp: string | null = null;
   /** @-Context-Dropdown über der Eingabe (null = geschlossen). */
   let mentionMenu: { token: string; index: number; items: ContextItem[] } | null = null;
@@ -748,6 +755,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         }
         scheduleChangesRefresh();
       },
+      // Kindprozesse können den Terminal-Modus verstellen – Maus-Tracking zurückholen.
+      onCommandDone: () => term.ensureMouseTracking(),
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
       onContextUpdate: () => {
         tab.contextSyncIndex = tab.session.history.length;
@@ -6023,10 +6032,73 @@ Bei Konflikten gilt diese Datei.
     return true;
   };
 
+  /** Ausstehende History-Entscheidung verwerfen – jede andere Taste gewinnt. */
+  const cancelEdgeArrow = (): void => {
+    if (!edgeArrowTimer) return;
+    clearTimeout(edgeArrowTimer);
+    edgeArrowTimer = null;
+  };
+
+  /** History blättern – ausschließlich für bewusste einzelne Tastendrücke. */
+  const browseHistory = (direction: -1 | 1): void => {
+    if (direction === -1) {
+      if (history.length === 0) return;
+      if (historyIndex === -1) {
+        historyDraft = inputValue;
+        historyIndex = history.length - 1;
+      } else if (historyIndex > 0) {
+        historyIndex--;
+      }
+      setInput(history[historyIndex] ?? "");
+    } else {
+      if (historyIndex === -1) return;
+      if (historyIndex < history.length - 1) {
+        historyIndex++;
+        setInput(history[historyIndex] ?? "");
+      } else {
+        historyIndex = -1;
+        setInput(historyDraft);
+      }
+    }
+    screen.scheduleRender();
+  };
+
+  /**
+   * Pfeil hoch/runter am Rand des Textfelds: Ein einzelner Druck blättert in
+   * der History; kommt < 35 ms später noch einer (Mausrad-Fallback des
+   * Terminals), scrollt die Folge stattdessen nur den Chat.
+   */
+  const edgeArrow = (direction: -1 | 1): void => {
+    const now = Date.now();
+    const burst = now - lastEdgeArrowAt < 35;
+    lastEdgeArrowAt = now;
+    if (!inputValue && historyIndex === -1) {
+      if (burst) {
+        cancelEdgeArrow();
+        // Auch das erste, zurückgehaltene Event scrollen (2 Rasten).
+        screen.scrollLines(direction === -1 ? 6 : -6, true);
+        return;
+      }
+      // Einzeldruck: nach kurzer Prüfpause entscheiden, ob ein Burst folgt.
+      cancelEdgeArrow();
+      edgeArrowDirection = direction;
+      edgeArrowTimer = setTimeout(() => {
+        edgeArrowTimer = null;
+        browseHistory(edgeArrowDirection);
+      }, 35);
+      return;
+    }
+    browseHistory(direction);
+  };
+
   const handleEditKey = async (key: Key): Promise<void> => {
+    // Jede andere Taste beendet eine ausstehende History-/Scroll-Entscheidung.
+    if (key.name !== "up" && key.name !== "down") cancelEdgeArrow();
+
     // @-Context-Dropdown: Pfeile wählen, Tab/Enter übernimmt, Esc schließt.
     if (mentionMenu) {
       if (key.name === "down" || key.name === "up") {
+        cancelEdgeArrow();
         const delta = key.name === "down" ? 1 : -1;
         mentionMenu.index =
           (mentionMenu.index + delta + mentionMenu.items.length) % mentionMenu.items.length;
@@ -6229,14 +6301,7 @@ Bei Konflikten gilt diese Datei.
           setInput(inputValue, moved.index, null, true);
           break;
         }
-        if (history.length === 0) break;
-        if (historyIndex === -1) {
-          historyDraft = inputValue;
-          historyIndex = history.length - 1;
-        } else if (historyIndex > 0) {
-          historyIndex--;
-        }
-        setInput(history[historyIndex] ?? "");
+        edgeArrow(-1);
         break;
       }
       case "down": {
@@ -6246,14 +6311,7 @@ Bei Konflikten gilt diese Datei.
           setInput(inputValue, moved.index, null, true);
           break;
         }
-        if (historyIndex === -1) break;
-        if (historyIndex < history.length - 1) {
-          historyIndex++;
-          setInput(history[historyIndex] ?? "");
-        } else {
-          historyIndex = -1;
-          setInput(historyDraft);
-        }
+        edgeArrow(1);
         break;
       }
       case "ctrl-u": {
@@ -6367,6 +6425,8 @@ Bei Konflikten gilt diese Datei.
   const disposeConsoleGuard = installConsoleGuard();
   // Bei jeder Größenänderung sofort neu layouten und komplett neu zeichnen.
   const offResize = term.onResizeEvent(() => {
+    // Nach einem Resize kann das Maus-Tracking verloren gehen – erneut setzen.
+    term.ensureMouseTracking();
     screen.invalidate();
     screen.renderNow();
   });

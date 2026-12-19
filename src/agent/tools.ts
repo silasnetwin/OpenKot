@@ -32,6 +32,8 @@ export interface ToolRuntime {
   notify(message: string): void;
   /** Wird nach jedem erfolgreichen Schreiben gerufen (für Undo). */
   onFileWrite?(path: string, before: string | null): void;
+  /** Nach einem externen Kommando: Terminal-Zustand (Maus-Tracking) wiederherstellen. */
+  onCommandDone?(): void;
   /** Nach einem updateContext – setzt den Auto-Sync-Anker des Tabs zurück. */
   onContextUpdate?(): void;
   /** Aktualisiert die sichtbare Task-Liste (updatePlan-Tool) für die Sidebar. */
@@ -876,6 +878,8 @@ function makeRunCommandTool(runtime: ToolRuntime) {
         return `Exit-Code: ${exitCode}\n${output || "(keine Ausgabe)"}`;
       } finally {
         spinner.stop();
+        // Kindprozesse können den Terminal-Modus verstellen – Maus-Tracking zurückholen.
+        runtime.onCommandDone?.();
       }
     },
   });

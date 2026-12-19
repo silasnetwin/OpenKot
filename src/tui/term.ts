@@ -16,8 +16,8 @@ const MOUSE_OFF = "\x1b[?1000l\x1b[?1006l";
 /** Verlässt den Alt-Screen, schaltet Maus (inkl. Motion) & Bracketed Paste ab, zeigt den Cursor. */
 const RESTORE_SEQUENCE = `\x1b[?1002l${MOUSE_OFF}\x1b[?2004l\x1b[?25h\x1b[?1049l`;
 
-/** Kurze Wartezeit für echtes alleiniges Esc (danach ist es ein Escape-Druck). */
-const ESCAPE_TIMEOUT_MS = 15;
+/** Wartezeit für echtes alleiniges Esc – großzügig genug für geteilte Chunks. */
+const ESCAPE_TIMEOUT_MS = 45;
 /** Sicherheitsnetz für unvollständige CSI-/SS3-Sequenzen – nie ewig puffern. */
 const SEQUENCE_TIMEOUT_MS = 100;
 /** Hält einen möglichen verwaisten SGR-Maus-Rest kurz zurück. */
@@ -227,6 +227,16 @@ export class Terminal {
   onResizeEvent(handler: () => void): () => void {
     this.resizeHandlers.add(handler);
     return () => this.resizeHandlers.delete(handler);
+  }
+
+  /**
+   * Maus-Tracking erneut aktivieren, falls ein Kindprozess, ein Prompt oder
+   * ein Terminal-Reset es abgeschaltet hat. Idempotent – bereits aktive Modi
+   * ignoriert das Terminal.
+   */
+  ensureMouseTracking(): void {
+    if (!this.entered || this.closed) return;
+    process.stdout.write(MOUSE_ON);
   }
 
   /**

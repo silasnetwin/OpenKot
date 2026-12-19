@@ -153,6 +153,8 @@ const CSI_KEYS: Record<string, KeyName> = {
 };
 
 const MOUSE_PATTERN = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
+/** X10-Maus (ältere Terminals): \x1b[M + 3 Bytes, jeweils Wert + 32. */
+const X10_MOUSE_PATTERN = /^\x1b\[M([\x20-\x7e])([\x20-\x7e])([\x20-\x7e])/;
 /**
  * Verwaister SGR-Maus-Rest (z. B. "[64;22;43M"), wenn der ESC-Teil in einem
  * früheren Chunk verloren ging – Terminal-Rauschen, niemals Text.
@@ -224,6 +226,26 @@ export function parseKeySequence(input: string): ParsedKey | null {
           },
         },
         rest: buffer.slice(mouse[0].length),
+      };
+    }
+
+    // X10-Maus (Fallback): \x1b[M + Button/X/Y als Byte+32. Das Rad nutzt
+    // dieselben Button-Codes 64/65 wie SGR – wheelDirection greift also auch hier.
+    if (buffer.startsWith("\x1b[M")) {
+      const x10 = X10_MOUSE_PATTERN.exec(buffer);
+      if (!x10) return null; // Chunk unvollständig – warten, nie als Text ausgeben
+      const button = x10[1].charCodeAt(0) - 32;
+      return {
+        key: {
+          name: "mouse",
+          mouse: {
+            button,
+            x: x10[2].charCodeAt(0) - 32,
+            y: x10[3].charCodeAt(0) - 32,
+            release: (button & 3) === 3 && (button & 64) === 0,
+          },
+        },
+        rest: buffer.slice(x10[0].length),
       };
     }
 

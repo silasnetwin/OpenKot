@@ -1498,6 +1498,10 @@ function check(condition: boolean, label: string): void {
     check(written.join("").includes("\x1b[?1002h"), "Motion-Meldungen lassen sich für den Thumb-Zug einschalten");
     term.setMouseMotion(false);
     check(written.join("").includes("\x1b[?1002l"), "Motion-Meldungen werden danach wieder abgeschaltet");
+    const mouseOnCount = (): number => written.join("").split("\x1b[?1000h\x1b[?1006h").length - 1;
+    const beforeEnsure = mouseOnCount();
+    term.ensureMouseTracking();
+    check(mouseOnCount() === beforeEnsure + 1, "ensureMouseTracking aktiviert das Maus-Tracking erneut");
     const altOne = await feed("\x1b1");
     check(altOne?.name === "alt" && altOne.text === "1", "Alt+1 kommt als Alt-Key an");
     const mouseKey = await feed("\x1b[<0;5;1M");
