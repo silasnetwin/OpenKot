@@ -15,6 +15,7 @@ import {
   type SubAgentEvent,
 } from "../src/agent/subAgent.js";
 import { isRetryableGroqError, withModelFallback } from "../src/agent/opencodeRouter.js";
+import { extractQuestionsFromAssistantText } from "../src/agent/askParser.js";
 import {
   createAgentTools,
   isCatastrophicCommand,
@@ -667,6 +668,39 @@ try {
       ),
     );
     check(peak === 1, "Subagenten-Gate hält Cloud-Aufrufe seriell");
+  }
+
+  // 12) Text-Rückfragen werden automatisch zur askUser-Karte.
+  {
+    const parsed = extractQuestionsFromAssistantText(
+      `1. Welcher Name soll das Café haben?\nOptionen:\n* "Café Bella"\n* "Café Morgenstunde"\n* Dein eigener Vorschlag\n\n2. Welche Öffnungszeiten?\nOptionen:\n* 8–16 Uhr\n* 10–18 Uhr`,
+    );
+    check(parsed?.length === 2, "Zwei Text-Rückfragen werden erkannt");
+    check(parsed?.[0].options.length === 2, "Generische Option (eigener Vorschlag) wird entfernt");
+    check(parsed?.[0].options[0].label === "Café Bella", "Anführungszeichen werden aus Optionen entfernt");
+    check(parsed?.[1].options[1].label === "10–18 Uhr", "Optionen bleiben in Reihenfolge");
+
+    const askCalls: Array<{ questions: Array<{ question: string; options: Array<{ label: string }> }> }> = [];
+    const askModel = new MockLanguageModelV4({
+      doStream: [
+        textStream(
+          `1. Welcher Name?\nOptionen:\n* "Café Bella"\n* "Café Morgenstunde"\n* Dein eigener Vorschlag`,
+        ),
+        textStream("Alles klar, ich baue das Café."),
+      ],
+    });
+    const askSession = new AgentSession({ model: askModel, system: "test" });
+    const answer = await askSession.runTurn("Stell mir erst 3 kurze Rückfragen", {
+      askUser: async (input) => {
+        askCalls.push(input);
+        return "<antworten>\n1. Welcher Name?\n   → Café Bella\n</antworten>";
+      },
+    });
+    check(askCalls.length === 1, "askUser wird bei Text-Rückfragen automatisch ausgelöst");
+    check(askCalls[0].questions[0].options[0].label === "Café Bella", "Geparste Optionen gehen an die Karte");
+    check(answer === "Alles klar, ich baue das Café.", "Nach den Antworten läuft der nächste Modell-Schritt");
+    const secondPrompt = JSON.stringify(askModel.doStreamCalls[1]?.prompt ?? []);
+    check(secondPrompt.includes("Café Bella"), "Die Antworten gehen an das Modell zurück");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

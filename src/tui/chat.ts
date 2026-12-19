@@ -1771,6 +1771,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           }
         },
         onBeforeCompress: (messages) => saveHandoffBeforeCompress(turnTab, messages),
+        // Fängt Modelle ab, die Rückfragen nur als Text schreiben.
+        askUser: (input) => askInTui(input),
       });
     } catch (error) {
       if (isAbortError(error)) {

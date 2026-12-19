@@ -11,6 +11,7 @@ import {
 } from "ai";
 import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
 import { compactContext } from "./contextCompactor.js";
+import { extractQuestionsFromAssistantText, hasToolCall, type ParsedQuestion } from "./askParser.js";
 import { describeAgentError, isAbortError } from "./errors.js";
 import type { AgentEvent } from "./events.js";
 import { isPayloadTooLargeError } from "./opencodeRouter.js";
@@ -292,6 +293,11 @@ export interface RunTurnOptions {
   compressThreshold?: number;
   /** Vor verlustbehafteter Verdichtung (Sicherung von Fakten/Dateipfaden). */
   onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
+  /**
+   * Rückfrage-Karte der TUI. Fängt Modelle ab, die Rückfragen nur als Text
+   * schreiben, und liefert die gesammelten <antworten> zurück.
+   */
+  askUser?: (input: { questions: ParsedQuestion[]; allowCustom?: boolean }) => Promise<string>;
 }
 
 /**
@@ -360,6 +366,7 @@ export class AgentSession {
 
   async runTurn(input: string | UserContent, turnOptions: RunTurnOptions = {}): Promise<string> {
     this.undoStack.push([...this.messages]);
+    const previous = [...this.messages];
     this.messages.push({ role: "user", content: input });
 
     const runOnce = (system: string) =>
@@ -378,15 +385,32 @@ export class AgentSession {
       });
 
     try {
-      const result = await runOnce(this.options.system);
+      let result = await runOnce(this.options.system);
       this.messages.push(...result.responseMessages);
+
+      // Interceptor: Das Modell hat Rückfragen als Text gestellt, statt askUser
+      // aufzurufen. Karte öffnen, Antworten anhängen und direkt weiterlaufen.
+      if (turnOptions.askUser && !hasToolCall(result.responseMessages)) {
+        const askedForQuestions =
+          typeof input === "string" && /r(?:ü|u)ckfrage|frag(?:e)? mich|nachfrag/i.test(input);
+        const questions = extractQuestionsFromAssistantText(result.text, askedForQuestions);
+        if (questions) {
+          const answers = await turnOptions.askUser({ questions, allowCustom: true });
+          this.messages.push({
+            role: "user",
+            content: `${answers}\n\nBitte setze die Aufgabe jetzt mit diesen Antworten um.`,
+          });
+          result = await runOnce(this.options.system);
+          this.messages.push(...result.responseMessages);
+        }
+      }
       return result.text;
     } catch (error) {
       // Zu großer Request (413 / „Request too large"): Verlauf und System-
       // Kontext aggressiv kürzen und genau einmal schlanker wiederholen.
       if (!isPayloadTooLargeError(error)) {
         // Abgebrochene/fehlgeschlagene Turns hinterlassen keinen halben Verlauf.
-        this.messages.pop();
+        this.messages = previous;
         this.undoStack.pop();
         throw error;
       }
@@ -396,7 +420,7 @@ export class AgentSession {
         this.messages.push(...result.responseMessages);
         return result.text;
       } catch (retryError) {
-        this.messages.pop();
+        this.messages = previous;
         this.undoStack.pop();
         throw retryError;
       }
