@@ -129,6 +129,7 @@ import { checkForUpdate, compareVersions, updateAvailable, updateSteps } from ".
 import {
   bestOpenCodeFreeModel,
   ensureProjectStore,
+  memoryScopeText,
   OPENCODE_FREE_MODELS,
   openCodeRequestHeaders,
   projectSlug,
@@ -2292,45 +2293,76 @@ try {
     check(THEMES.amber.colors.gradient[0] === "#A47148", "Amber startet im Espresso-Braun");
     check(applyTheme("quatsch") === "amber", "Unbekanntes Theme fällt auf Amber zurück");
 
+    const scopeConfig = (mode: "hybrid" | "project-only" | "global-only"): CkConfig => ({
+      provider: "ollama",
+      model: "qwen2.5-coder",
+      providers: {},
+      memoryScope: mode,
+    });
+    check(memoryScopeText(scopeConfig("hybrid")) === "Allgemein + Projekt", "Gedächtnis-Label: hybrid");
+    check(memoryScopeText(scopeConfig("project-only")) === "Nur dieses Projekt", "Gedächtnis-Label: project-only");
+    check(memoryScopeText(scopeConfig("global-only")) === "Nur Allgemein", "Gedächtnis-Label: global-only");
+
     const values: SettingsValues = {
       theme: "amber",
       tone: "pro",
       autoApprove: true,
       mouseMode: "click",
       autoCompress: true,
-      compressThreshold: 80,
       memoryScope: "hybrid",
       provider: "ollama",
       model: "qwen3.5:9b",
       localModels: ["qwen3.5:9b", "llama3.2:3b"],
       cloudModels: [{ provider: "openai", model: "gpt-4o-mini" }],
     };
-    check(SETTINGS_SECTIONS.length === 4, "Settings hat vier Reiter");
-    check(settingsRows("theme", values).length === 4, "Theme-Reiter listet alle Presets");
-    check(settingsRows("context", values).some((row) => row.value === "AN"), "Kontext-Reiter zeigt Auto-Komprimierung");
+    check(SETTINGS_SECTIONS.length === 4, "Settings hat vier Bereiche");
     check(
-      settingsRows("context", values).find((row) => row.id === "memory-hybrid")?.current === true,
-      "Memory-Scope ist hybrid (Default)",
+      SETTINGS_SECTIONS.map((section) => section.id).join(",") === "model,theme,tone,automation",
+      "Reihenfolge: Modell, Aussehen, Schreibstil, Automatik",
+    );
+    check(settingsRows("theme", values).length === 4, "Aussehen listet alle Presets");
+    check(settingsRows("automation", values).some((row) => row.value === "An"), "Automatik zeigt die Schalter");
+    check(
+      settingsRows("automation", values).find((row) => row.id === "memory-hybrid")?.current === true,
+      "Gedächtnis-Speicherort ist hybrid (Default)",
     );
     check(
-      settingsRows("context", values).some((row) => row.id === "memory-project-only") &&
-        settingsRows("context", values).some((row) => row.id === "memory-global-only"),
-      "Memory-Scope bietet Isolation und Global-only",
+      settingsRows("automation", values).some((row) => row.id === "memory-project-only") &&
+        settingsRows("automation", values).some((row) => row.id === "memory-global-only"),
+      "Gedächtnis bietet Projekt-Isolation und Nur-Allgemein",
     );
     check(
       settingsRows("model", values).filter((row) => row.kind === "model").length === 3,
-      "Modell-Reiter listet lokale und Cloud-Modelle",
+      "Modell-Bereich listet lokale und Cloud-Modelle",
+    );
+    check(
+      settingsRows("model", values).some((row) => row.id === "action-models") &&
+        settingsRows("model", values).some((row) => row.id === "action-connect"),
+      "Modell-Bereich bietet Hub- und Connect-Aktionen",
     );
 
     const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });
     const text = stripAnsi(lines.join("\n"));
     check(text.includes("EINSTELLUNGEN"), "Settings-Modal hat einen Titel");
     check(
-      text.includes("[1 Allgemein]") &&
-        text.includes("[2 Modell & Provider]") &&
-        text.includes("[3 Theme & Look]") &&
-        text.includes("[4 Kontext & Memory]"),
-      "Settings zeigt alle vier Reiter",
+      text.includes("[1 Modell & KI-Anbieter]") &&
+        text.includes("[2 Aussehen]") &&
+        text.includes("[3 Schreibstil]") &&
+        text.includes("[4 Automatik & Gedächtnis]"),
+      "Settings zeigt alle vier Bereiche",
+    );
+    check(text.includes("Bernstein") && text.includes("Schwarz-Weiß"), "Aussehen zeigt die Theme-Namen");
+    const automationText = stripAnsi(
+      renderSettingsBox({ state: createSettingsState("automation"), values, width: 120 }).join("\n"),
+    );
+    check(
+      automationText.includes("Gedächtnis: Allgemein + Projekt") && !automationText.includes("Memory-Scope"),
+      "Gedächtnis-Optionen sind menschlich beschriftet (kein Memory-Scope)",
+    );
+    check(
+      automationText.includes("ändert Dateien ohne Rückfrage") &&
+        automationText.includes("hält lange Chats klein"),
+      "Jede Automatik-Option hat eine kurze Erklärung",
     );
     check(text.includes("Speichern & Schließen"), "Settings hat einen klaren Footer");
     check(new Set(lines.map((line) => visibleWidth(line))).size === 1, "Settings-Zeilen sind gleich breit");
@@ -2339,7 +2371,7 @@ try {
     const preview = handleSettingsKey(state, { name: "down" }, values);
     check(
       preview.handled && preview.actions[0]?.type === "apply" && (preview.actions[0] as { patch: SettingsPatch }).patch.theme === "cobalt",
-      "Theme-Durchschalten zeigt die Farben live",
+      "Aussehen-Durchschalten zeigt die Farben live",
     );
     state.row = 0;
     const picked = handleSettingsKey(state, { name: "enter" }, values);
@@ -2348,9 +2380,9 @@ try {
       "Enter wählt das markierte Theme",
     );
     handleSettingsKey(state, { name: "char", text: "4" }, values);
-    check(state.section === 3, "Zifferntaste springt direkt zum Reiter");
+    check(state.section === 3, "Zifferntaste springt direkt zum Bereich");
     handleSettingsKey(state, { name: "tab" }, values);
-    check(state.section === 0, "Tab wechselt den Reiter (mit Wrap)");
+    check(state.section === 0, "Tab wechselt den Bereich (mit Wrap)");
     const closed = handleSettingsKey(state, { name: "escape" }, values);
     check(closed.actions[0]?.type === "close", "Esc schließt das Modal");
 
@@ -2364,19 +2396,29 @@ try {
     );
     const hubAction = handleSettingsKey(modelState, { name: "char", text: "m" }, values);
     check(hubAction.actions[0]?.type === "open-models", "M öffnet den Model-Hub");
+    const connectAction = handleSettingsKey(modelState, { name: "char", text: "c" }, values);
+    check(connectAction.actions[0]?.type === "open-connect", "C öffnet /connect");
 
-    const contextState = createSettingsState("context");
-    const toggle = handleSettingsKey(contextState, { name: "enter" }, values);
+    const automationState = createSettingsState("automation");
+    const toggle = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
-      toggle.actions[0]?.type === "apply" && (toggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
-      "Auto-Komprimierung lässt sich umschalten",
+      toggle.actions[0]?.type === "apply" &&
+        (toggle.actions[0] as { patch: SettingsPatch }).patch.autoApprove === false,
+      "Dateien direkt bearbeiten lässt sich umschalten",
     );
-    contextState.row = 1;
-    const threshold = handleSettingsKey(contextState, { name: "enter" }, values);
+    automationState.row = 1;
+    const compressToggle = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
-      threshold.actions[0]?.type === "apply" &&
-        (threshold.actions[0] as { patch: SettingsPatch }).patch.compressThreshold === 60,
-      "Schwelle wird durchgeschaltet (80 → 60)",
+      compressToggle.actions[0]?.type === "apply" &&
+        (compressToggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
+      "Chat automatisch kürzen lässt sich umschalten",
+    );
+    automationState.row = 2;
+    const memoryPick = handleSettingsKey(automationState, { name: "enter" }, values);
+    check(
+      memoryPick.actions[0]?.type === "apply" &&
+        (memoryPick.actions[0] as { patch: SettingsPatch }).patch.memoryScope === "hybrid",
+      "Gedächtnis-Speicherort ist wählbar",
     );
 
     // Maus-Hit-Test nutzt dasselbe Layout wie das Rendering.
@@ -2386,11 +2428,16 @@ try {
     const x0 = Math.floor((120 - settingsBoxWidth(120)) / 2);
     check(
       settingsHitTest(x0 + 2, y0 + 2, 120, 40, hitState, values)?.kind === "section",
-      "Mausklick auf den ersten Reiter trifft die Sektion",
+      "Mausklick auf den ersten Reiter trifft den Bereich",
     );
     check(
       settingsHitTest(x0 + 2, y0 + 4, 120, 40, hitState, values)?.kind === "row",
       "Mausklick auf eine Option trifft die Zeile",
+    );
+    check(
+      settingsHitTest(x0 + 2, y0 + 2, 120, 40, hitState, values)?.kind === "section" &&
+        (settingsHitTest(x0 + 35, y0 + 2, 120, 40, hitState, values) as { index: number } | null)?.index === 1,
+      "Mausklick auf den zweiten Reiter trifft den zweiten Bereich",
     );
 
     applyTheme("amber");

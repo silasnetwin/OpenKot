@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- TUI-Visual-Fixes: blickdichte Overlays, Wortumbruch, kompakte Meta-Pills, lesbare Tool-Pfade, Select-Mode im Footer (v0.25.0)
+- Verständliche UI-Texte und vereinfachtes Settings-Modal mit Modellwahl (v0.26.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -98,6 +98,10 @@
 - readFile-Tool-Zeile zeigt "." als „Projekt-Root (verzeichnis)" statt nur eines Punktes
 - User-Karten mit 1 Zeichen Innenabstand und Wortumbruch
 - Footer zeigt den Alt+M-Select-Mode (Text-Auswahl AN) live; /sessions ist jetzt ein In-App-Overlay statt clack-Prompt
+- Gedächtnis-Labels ohne Jargon: „Gedächtnis: Allgemein + Projekt“ / „Nur dieses Projekt“ / „Nur Allgemein“ (Sidebar-Dienst heißt jetzt Gedächtnis)
+- Einstellungen komplett vereinfacht in vier Bereiche: [1 Modell & KI-Anbieter] (aktives Modell, lokale Ollama-Modelle per Enter, [M] alle Modelle, [C] API-Key), [2 Aussehen] (Bernstein/Blau/Schwarz-Weiß/Grün mit Live-Vorschau), [3 Schreibstil] (Sachlich & Direkt/Freundlich/Locker mit Humor), [4 Automatik & Gedächtnis] (Dateien direkt bearbeiten, Chat automatisch kürzen, Gedächtnis-Speicherort, Maus-Bedienung)
+- Jede Einstellung hat eine 1-Satz-Erklärung; /memory ort (Alias scope) beschreibt den Speicherort in Alltagssprache
+- Tab-Leiste ist auf allen drei Zeilen klickbar (nicht nur der Beschriftungszeile) – isTabBarRow in tabs.ts
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

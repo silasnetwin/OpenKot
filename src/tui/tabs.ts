@@ -13,6 +13,15 @@ import { truncateAnsi, visibleWidth } from "./ansi.js";
 /** Drei Zeilen: Gold-Linie, Beschriftung, Gold-Linie. */
 export const TAB_BAR_HEIGHT = 3;
 
+/**
+ * Gehört die 1-basierte Terminalzeile zur Tab-Leiste? Geklickt werden darf
+ * die komplette dreizeilige Leiste (Labels, Goldlinien, +) – nicht nur die
+ * Beschriftungszeile, sonst wirkt der Tabwechsel kaputt.
+ */
+export function isTabBarRow(y: number): boolean {
+  return y >= 1 && y <= TAB_BAR_HEIGHT;
+}
+
 const MAX_TAB_LABEL = 18;
 
 export type TabHit =

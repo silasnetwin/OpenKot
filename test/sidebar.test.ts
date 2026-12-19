@@ -91,7 +91,7 @@ import {
   SessionStats,
 } from "../src/tui/stats.js";
 import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
-import { renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
+import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 
 let checks = 0;
@@ -479,6 +479,10 @@ function check(condition: boolean, label: string): void {
   chalk.level = 3;
   const bar = renderTabBar(["Chat", "Projekt"], 0, 100);
   check(bar.lines.length === TAB_BAR_HEIGHT && TAB_BAR_HEIGHT === 3, "Tab-Leiste hat drei Zeilen");
+  check(
+    isTabBarRow(1) && isTabBarRow(2) && isTabBarRow(3) && !isTabBarRow(0) && !isTabBarRow(4),
+    "Alle drei Zeilen der Tab-Leiste sind klickbar",
+  );
   check(bar.lines.every((line) => visibleWidth(line) === 100), "Tab-Leiste füllt die volle Breite exakt");
   const text = bar.lines.map((line) => stripAnsi(line)).join("\n");
   const labelRow = stripAnsi(bar.lines[1]);

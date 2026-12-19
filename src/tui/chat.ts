@@ -34,7 +34,7 @@ import {
   compressThreshold,
   ensureProjectStore,
   memoryScopeMode,
-  memoryScopeLabel,
+  memoryScopeText,
   PROVIDERS,
   type CkConfig,
   type ProviderName,
@@ -219,6 +219,7 @@ import {
   type SetupWizardState,
 } from "./setupWizard.js";
 import { renderStatsReport, shortenHome, SIDEBAR_MIN_COLUMNS } from "./sidebar.js";
+import { isTabBarRow } from "./tabs.js";
 import { isInstantSlashCommand, isSlashCommand } from "./slash.js";
 import { renderHarnessBox, type HarnessViewState } from "./harnessView.js";
 import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
@@ -1156,7 +1157,6 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     autoApprove: autoApproveEnabled(config),
     mouseMode: config.mouseMode === "text" ? "text" : "click",
     autoCompress: autoCompressEnabled(config),
-    compressThreshold: Math.round(compressThreshold(config) * 100),
     memoryScope: memoryScopeMode(config),
     provider: config.provider,
     model: config.model,
@@ -1183,10 +1183,9 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       screen.setSelectMode(selectMode);
     }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
-    if (patch.compressThreshold !== undefined) config = { ...config, compressThreshold: patch.compressThreshold / 100 };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     saveConfig(config);
-    // Sidebar (MEM: …) und Dienste sofort nachziehen.
+    // Gedächtnis-Label und Dienste in der Sidebar sofort nachziehen.
     if (patch.memoryScope !== undefined) refreshContextServices();
     if (patch.tone) {
       for (const tab of tabs) {
@@ -2342,7 +2341,11 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
       });
     }
     const memories = memoryEntries(cwd, undefined, memoryScopeMode(config));
-    entries.push({ name: "Memory", ok: true, detail: `${memoryScopeLabel(config)} · ${memories.length} Einträge` });
+    entries.push({
+      name: "Gedächtnis",
+      ok: true,
+      detail: `${memoryScopeText(config)} · ${memories.length} Einträge`,
+    });
     // Handoff-Status: goldener Punkt bei geladenem Stand, gedimmt wenn leer.
     const contextLocation = resolveContextLocation(cwd);
     const contextInfo = readContextFile(contextLocation);
@@ -4194,7 +4197,7 @@ Bei Konflikten gilt diese Datei.
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom)",
       "  /setup    – Hardware-Scan & Auto-Setup (Ollama installieren, Modell laden)",
       "  /soul     – SOUL.md ansehen, im Editor öffnen oder lokal anlegen",
-      "  /memory   – MEMORY.md verwalten · /memory scope [hybrid|project-only|global-only]",
+      "  /memory   – gemerktes Wissen ansehen · /memory ort [hybrid|project-only|global-only] = Speicherort",
       "  /init     – Projekt-Profil (.openkot/) oder AGENTS.md im aktuellen Ordner anlegen",
       "  /context  – CONTEXT.md ansehen, aus dem Chat aktualisieren (sync), zurücksetzen",
       "  /attach <pfad> – Bild/Audio/Video an die nächste Nachricht anhängen (auch Drag & Drop/Paste)",
@@ -4378,14 +4381,6 @@ Bei Konflikten gilt diese Datei.
         case "open-connect":
           closeSettings();
           openConnectModal();
-          return;
-        case "edit-soul":
-          closeSettings();
-          openSoulView();
-          return;
-        case "open-context":
-          closeSettings();
-          openContextView();
           return;
       }
     }
@@ -4700,20 +4695,23 @@ Bei Konflikten gilt diese Datei.
         openSoulView();
         return;
       case "memory": {
-        // /memory scope [hybrid|project-only|global-only] schaltet die Isolation.
+        // /memory ort (alias scope) legt fest, wo gemerkte Fakten liegen.
         const [sub, arg] = rest.toLowerCase().split(/\s+/);
-        if (sub === "scope") {
+        if (sub === "scope" || sub === "ort") {
           if (!arg) {
-            recorder.line(hint(`Memory-Scope: ${memoryScopeMode(config)} · Optionen: hybrid, project-only, global-only`));
+            recorder.line(hint(`Gedächtnis-Speicherort: ${memoryScopeText(config)}`));
+            recorder.line(
+              hint("Optionen: hybrid (Allgemein + Projekt) · project-only (Nur dieses Projekt) · global-only (Nur Allgemein)"),
+            );
             break;
           }
           if (arg !== "hybrid" && arg !== "project-only" && arg !== "global-only") {
-            recorder.line(hint("Nutzung: /memory scope [hybrid|project-only|global-only]"));
+            recorder.line(hint("Nutzung: /memory ort [hybrid|project-only|global-only]"));
             break;
           }
           applySettings({ memoryScope: arg });
           refreshContextServices();
-          recorder.line(kot(`Memory-Scope: ${memoryScopeLabel(config)}`));
+          recorder.line(kot(`Gedächtnis-Speicherort: ${memoryScopeText(config)}`));
           screen.renderNow();
           break;
         }
@@ -6222,8 +6220,9 @@ Bei Konflikten gilt diese Datei.
       return;
     }
 
-    // Tab-Leiste: nur die Beschriftungszeile (Zeile 2 der dreizeiligen Bar) trifft Tabs.
-    if (mouse.y !== 2) return;
+    // Tab-Leiste: alle drei Zeilen (Goldlinien + Beschriftung) sind klickbar –
+    // ein Klick irgendwo auf den Tab wechselt sofort dorthin.
+    if (!isTabBarRow(mouse.y)) return;
     const hit = screen.tabAt(mouse.x - 1);
     if (!hit) return;
     if (hit.kind === "tab") switchTab(tabs[hit.index]);

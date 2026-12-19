@@ -7,10 +7,10 @@ import { renderBox } from "./box.js";
 import type { Key } from "./term.js";
 
 /**
- * /settings und Ctrl+P: schwebendes Einstellungs-Modal mit vier Reitern
- * (Allgemein, Modell & Provider, Theme & Look, Kontext & Memory).
- * Die View ist reine Render-/Key-Logik: Werte kommen aus der Config, Änderungen
- * gehen als Aktionen an den Aufrufer (chat.ts), der sie sofort anwendet.
+ * /settings und Ctrl+P: schwebendes Einstellungs-Modal mit vier verständlichen
+ * Bereichen – Modell & KI-Anbieter, Aussehen, Schreibstil, Automatik &
+ * Gedächtnis. Die View ist reine Render-/Key-Logik: Werte kommen aus der
+ * Config, Änderungen gehen als Aktionen an den Aufrufer (chat.ts).
  */
 
 export interface SettingsModelOption {
@@ -24,8 +24,6 @@ export interface SettingsValues {
   autoApprove: boolean;
   mouseMode: "click" | "text";
   autoCompress: boolean;
-  /** Schwelle in Prozent (60 / 70 / 80). */
-  compressThreshold: number;
   memoryScope: MemoryScopeMode;
   provider: string;
   model: string;
@@ -33,7 +31,7 @@ export interface SettingsValues {
   cloudModels: SettingsModelOption[];
 }
 
-export type SettingsSectionId = "general" | "model" | "theme" | "context";
+export type SettingsSectionId = "model" | "theme" | "tone" | "automation";
 
 export interface SettingsSection {
   id: SettingsSectionId;
@@ -43,17 +41,17 @@ export interface SettingsSection {
 }
 
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
-  { id: "general", label: "Allgemein", short: "Allg." },
-  { id: "model", label: "Modell & Provider", short: "Modell" },
-  { id: "theme", label: "Theme & Look", short: "Theme" },
-  { id: "context", label: "Kontext & Memory", short: "Memory" },
+  { id: "model", label: "Modell & KI-Anbieter", short: "Modell" },
+  { id: "theme", label: "Aussehen", short: "Aussehen" },
+  { id: "tone", label: "Schreibstil", short: "Stil" },
+  { id: "automation", label: "Automatik & Gedächtnis", short: "Automatik" },
 ];
 
 export interface SettingsRow {
   id: string;
   label: string;
   detail?: string;
-  /** Rechts angezeigter Wert, z. B. "an", "80 %". */
+  /** Rechts angezeigter Wert, z. B. "An", "80 %". */
   value?: string;
   /** Ist dieser Wert aktuell aktiv? (Radio-Punkt) */
   current?: boolean;
@@ -67,53 +65,32 @@ export interface SettingsState {
   row: number;
 }
 
-export function createSettingsState(section: SettingsSectionId = "general"): SettingsState {
+export function createSettingsState(section: SettingsSectionId = "model"): SettingsState {
   const index = SETTINGS_SECTIONS.findIndex((entry) => entry.id === section);
   return { section: index >= 0 ? index : 0, row: 0 };
 }
 
 const TONE_LABELS: Record<ToneMode, { label: string; detail: string }> = {
-  pro: { label: "Seriös", detail: "sachlich, präzise (Standard)" },
-  balanced: { label: "Ausgewogen", detail: "freundlich, ohne Floskeln" },
-  wurst: { label: "Hardcore-Wurst-Koter", detail: "locker, flapsig, mit Humor" },
+  pro: { label: "Sachlich & Direkt", detail: "kurz und präzise, ohne Floskeln (Standard)" },
+  balanced: { label: "Freundlich", detail: "warm und aufgeräumt" },
+  wurst: { label: "Locker mit Humor", detail: "flapsig, aber immer präzise" },
 };
 
-const THRESHOLD_CHOICES = [60, 70, 80] as const;
+const THEME_LABELS: Record<ThemeName, { label: string; detail: string }> = {
+  amber: { label: "Bernstein", detail: "warmes Gold auf Schwarz (Standard)" },
+  cobalt: { label: "Blau", detail: "kühles Blau auf dunklem Slate" },
+  monochrome: { label: "Schwarz-Weiß", detail: "minimal, ohne bunte Akzente" },
+  emerald: { label: "Grün", detail: "gedämpftes Smaragd im Terminal-Look" },
+};
 
 /** Zeilen der aktiven Sektion – abhängig von den aktuellen Werten. */
 export function settingsRows(section: SettingsSectionId, values: SettingsValues): SettingsRow[] {
   switch (section) {
-    case "general":
-      return [
-        ...(["pro", "balanced", "wurst"] as const).map((tone) => ({
-          id: `tone-${tone}`,
-          label: TONE_LABELS[tone].label,
-          detail: TONE_LABELS[tone].detail,
-          current: values.tone === tone,
-          kind: "option" as const,
-        })),
-        {
-          id: "auto-approve",
-          label: "Auto-Accept Dateien",
-          detail: values.autoApprove ? "im Projektordner ohne Rückfrage" : "immer fragen",
-          value: values.autoApprove ? "AN" : "AUS",
-          current: values.autoApprove,
-          kind: "option",
-        },
-        {
-          id: "mouse-mode",
-          label: "Maus / Text-Markierung",
-          detail: values.mouseMode === "click" ? "Klick-UI (Maus-Support)" : "Text-Auswahl-Modus (Alt+M)",
-          value: values.mouseMode === "click" ? "Klick-UI" : "Text-Auswahl",
-          current: values.mouseMode === "click",
-          kind: "option",
-        },
-      ];
     case "model": {
       const rows: SettingsRow[] = values.localModels.map((model) => ({
         id: `model-ollama-${model}`,
         label: model,
-        detail: "Ollama · installiert",
+        detail: "Lokal installiert",
         provider: "ollama",
         model,
         current: values.provider === "ollama" && values.model === model,
@@ -130,68 +107,93 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           kind: "model",
         });
       }
-      if (rows.length === 0) {
-        rows.push({
-          id: "model-none",
-          label: "Keine Modelle gefunden",
-          detail: "[M] Model-Hub oder [C] Provider verbinden",
+      rows.push(
+        {
+          id: "action-models",
+          label: "Alle Modelle",
+          detail: "vollständiger Model-Hub",
+          value: "[M]",
           kind: "action",
-        });
-      }
+        },
+        {
+          id: "action-connect",
+          label: "API-Key einrichten",
+          detail: "neuen KI-Anbieter verbinden",
+          value: "[C]",
+          kind: "action",
+        },
+      );
       return rows;
     }
     case "theme":
       return THEME_NAMES.map((name) => ({
         id: `theme-${name}`,
-        label: THEMES[name].label,
-        detail: THEMES[name].description,
+        label: THEME_LABELS[name].label,
+        detail: THEME_LABELS[name].detail,
         current: values.theme === name,
-        kind: "option" as const,
+        kind: "option",
       }));
-    case "context":
+    case "tone":
+      return (["pro", "balanced", "wurst"] as const).map((tone) => ({
+        id: `tone-${tone}`,
+        label: TONE_LABELS[tone].label,
+        detail: TONE_LABELS[tone].detail,
+        current: values.tone === tone,
+        kind: "option",
+      }));
+    case "automation":
       return [
         {
+          id: "auto-approve",
+          label: "Dateien direkt bearbeiten",
+          detail: values.autoApprove ? "ändert Dateien ohne Rückfrage" : "fragt vor jeder Änderung",
+          value: values.autoApprove ? "An" : "Aus",
+          current: values.autoApprove,
+          kind: "option",
+        },
+        {
           id: "auto-compress",
-          label: "Auto-Komprimierung",
-          detail: values.autoCompress ? "alte Turns zusammenfassen" : "Verlauf bleibt unangetastet",
-          value: values.autoCompress ? "AN" : "AUS",
+          label: "Chat automatisch kürzen",
+          detail: "hält lange Chats klein (fasst Altes zusammen)",
+          value: values.autoCompress ? "An" : "Aus",
           current: values.autoCompress,
           kind: "option",
         },
         {
-          id: "threshold",
-          label: "Schwellenwert",
-          detail: "ab welcher Auslastung komprimiert wird",
-          value: `${Math.round(values.compressThreshold)} %`,
+          id: "memory-hybrid",
+          label: "Gedächtnis: Allgemein + Projekt",
+          detail: "gemeinsames Wissen plus Projektdetails",
+          current: values.memoryScope === "hybrid",
           kind: "option",
         },
-        ...(["hybrid", "project-only", "global-only"] as const).map((mode) => ({
-          id: `memory-${mode}`,
-          label:
-            mode === "hybrid" ? "Hybrid" : mode === "project-only" ? "Nur dieses Projekt" : "Nur Global",
-          detail:
-            mode === "hybrid"
-              ? "Global + Projekt"
-              : mode === "project-only"
-                ? "Speichert Fakten nur für diesen Projektordner"
-                : "Nur ~/.openkot/MEMORY.md",
-          current: values.memoryScope === mode,
-          kind: "option" as const,
-        })),
-        { id: "action-soul", label: "SOUL.md bearbeiten", detail: "globale oder lokale Seele im Editor", value: "[S]", kind: "action" },
-        { id: "action-context", label: "CONTEXT.md öffnen", detail: "Handoff-Stand ansehen/syncen", value: "[O]", kind: "action" },
+        {
+          id: "memory-project-only",
+          label: "Gedächtnis: Nur dieses Projekt",
+          detail: "alles bleibt in diesem Projektordner",
+          current: values.memoryScope === "project-only",
+          kind: "option",
+        },
+        {
+          id: "memory-global-only",
+          label: "Gedächtnis: Nur Allgemein",
+          detail: "nur persönliches Wissen, keine Projektdetails",
+          current: values.memoryScope === "global-only",
+          kind: "option",
+        },
+        {
+          id: "mouse-mode",
+          label: "Maus-Bedienung",
+          detail: "Klick-UI · Text-Auswahl jederzeit mit Alt+M",
+          value: values.mouseMode === "click" ? "Klick" : "Text",
+          current: values.mouseMode === "click",
+          kind: "option",
+        },
       ];
   }
 }
 
-/** Aktionen für die aktuell markierte Zeile (Mausklick oder Enter). */
-export function activateSettingsRow(state: SettingsState, values: SettingsValues): SettingsAction[] {
-  const section = SETTINGS_SECTIONS[state.section];
-  return activateRow(settingsRows(section.id, values)[state.row], values);
-}
-
 export type SettingsPatch = Partial<
-  Pick<SettingsValues, "theme" | "tone" | "autoApprove" | "mouseMode" | "autoCompress" | "compressThreshold" | "memoryScope">
+  Pick<SettingsValues, "theme" | "tone" | "autoApprove" | "mouseMode" | "autoCompress" | "memoryScope">
 >;
 
 export type SettingsAction =
@@ -199,20 +201,12 @@ export type SettingsAction =
   | { type: "apply"; patch: SettingsPatch }
   | { type: "select-model"; provider: string; model: string }
   | { type: "open-models" }
-  | { type: "open-connect" }
-  | { type: "edit-soul" }
-  | { type: "open-context" };
+  | { type: "open-connect" };
 
 export interface SettingsKeyResult {
   /** Taste wurde konsumiert – der Aufrufer soll neu rendern. */
   handled: boolean;
   actions: SettingsAction[];
-}
-
-function nextThreshold(current: number): number {
-  const choices = [...THRESHOLD_CHOICES];
-  const index = choices.indexOf(current as (typeof THRESHOLD_CHOICES)[number]);
-  return choices[(index + 1) % choices.length];
 }
 
 /** Aktion beim Bestätigen einer Zeile (Enter/Space oder Mausklick). */
@@ -222,8 +216,8 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
     case "model":
       return row.provider && row.model ? [{ type: "select-model", provider: row.provider, model: row.model }] : [];
     case "action":
-      if (row.id === "action-soul") return [{ type: "edit-soul" }];
-      if (row.id === "action-context") return [{ type: "open-context" }];
+      if (row.id === "action-models") return [{ type: "open-models" }];
+      if (row.id === "action-connect") return [{ type: "open-connect" }];
       return [];
     default: {
       if (row.id.startsWith("tone-")) return [{ type: "apply", patch: { tone: row.id.slice(5) as ToneMode } }];
@@ -232,20 +226,25 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
         return [{ type: "apply", patch: { memoryScope: row.id.slice(7) as MemoryScopeMode } }];
       }
       if (row.id === "auto-approve") return [{ type: "apply", patch: { autoApprove: !values.autoApprove } }];
+      if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
       if (row.id === "mouse-mode") {
         return [{ type: "apply", patch: { mouseMode: values.mouseMode === "click" ? "text" : "click" } }];
       }
-      if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
-      if (row.id === "threshold") return [{ type: "apply", patch: { compressThreshold: nextThreshold(values.compressThreshold) } }];
       return [];
     }
   }
 }
 
+/** Aktionen für die aktuell markierte Zeile (Mausklick oder Enter). */
+export function activateSettingsRow(state: SettingsState, values: SettingsValues): SettingsAction[] {
+  const section = SETTINGS_SECTIONS[state.section];
+  return activateRow(settingsRows(section.id, values)[state.row], values);
+}
+
 /**
- * Tastatur-Logik des Modals. Ziffern 1–4 springen direkt zu einem Reiter,
+ * Tastatur-Logik des Modals. Ziffern 1–4 springen direkt zu einem Bereich,
  * ←/→/Tab wechseln, ↑/↓ wählen (Theme-Wechsel wird live vorgeschaut),
- * Enter/Space aktiviert, M/C/S/O sind die Schnellaktionen.
+ * Enter/Space aktiviert, M/C sind die Schnellaktionen für Modelle/Connect.
  */
 export function handleSettingsKey(state: SettingsState, key: Key, values: SettingsValues): SettingsKeyResult {
   const section = SETTINGS_SECTIONS[state.section];
@@ -270,7 +269,7 @@ export function handleSettingsKey(state: SettingsState, key: Key, values: Settin
     case "down": {
       if (rows.length === 0) return done();
       state.row = (state.row + (key.name === "up" ? -1 : 1) + rows.length) % rows.length;
-      // Theme-Reiter: Durchschalten zeigt die Farben sofort.
+      // Aussehen-Reiter: Durchschalten zeigt die Farben sofort.
       if (section.id === "theme") {
         const row = rows[state.row];
         if (row) return done([{ type: "apply", patch: { theme: row.id.slice(6) as ThemeName } }]);
@@ -288,8 +287,6 @@ export function handleSettingsKey(state: SettingsState, key: Key, values: Settin
         }
         if (text === "m") return done([{ type: "open-models" }]);
         if (text === "c") return done([{ type: "open-connect" }]);
-        if (text === "s") return done([{ type: "edit-soul" }]);
-        if (text === "o") return done([{ type: "open-context" }]);
         if (text !== " ") return { handled: false, actions: [] };
       }
       return done(activateRow(rows[state.row], values));
@@ -356,18 +353,18 @@ export function renderSettingsBox({ state, values, width }: SettingsRenderOption
 
   // Reiter: aktiver Reiter in Amber, die anderen gedämpft.
   const tabLine = sectionTabParts(inner)
-    .map((part) =>
-      part.index === state.section ? bold(brand.amber(part.label)) : brand.label(part.label),
-    )
+    .map((part) => (part.index === state.section ? bold(brand.amber(part.label)) : brand.label(part.label)))
     .join("  ");
   rows.push(padAnsi(` ${tabLine}`, inner));
   rows.push(brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
 
   const section = SETTINGS_SECTIONS[state.section];
   const sectionRows = settingsRows(section.id, values);
-  // Modell-Reiter zeigt oben, was gerade aktiv ist.
+  // Modell-Bereich zeigt oben, was gerade aktiv ist.
   if (section.id === "model") {
-    rows.push(padAnsi(` ${chalk.gray("Aktiv")}  ${bold(brand.white(`${values.provider} · ${values.model}`))}`, inner));
+    rows.push(
+      padAnsi(` ${chalk.gray("Aktiv")}  ${bold(brand.white(`${values.provider} · ${values.model}`))}`, inner),
+    );
   }
   for (const [index, entry] of sectionRows.entries()) {
     const active = index === state.row;
@@ -376,6 +373,7 @@ export function renderSettingsBox({ state, values, width }: SettingsRenderOption
     const label = active ? bold(brand.white(entry.label)) : brand.white(entry.label);
     const prefix = ` ${marker} ${radio} ${label}`;
     const value = entry.value ? brand.sand(entry.value) : "";
+    // Erklärung bekommt genau den Platz, der neben Wert und Rand bleibt.
     const detailSpace = inner - visibleWidth(prefix) - visibleWidth(value) - 2;
     const detail =
       entry.detail && detailSpace > 6 ? chalk.gray(truncateAnsi(` ${entry.detail}`, detailSpace)) : "";

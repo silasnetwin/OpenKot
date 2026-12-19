@@ -111,10 +111,19 @@ export function memoryScopeMode(config: CkConfig): MemoryScopeMode {
   return mode === "project-only" || mode === "global-only" ? mode : "hybrid";
 }
 
-/** Kurzlabel für die Sidebar: MEM: HYBRID / MEM: PROJEKT / MEM: GLOBAL. */
-export function memoryScopeLabel(config: CkConfig): string {
+/** Menschlicher Name des Gedächtnis-Speicherorts (ohne Technik-Jargon). */
+export function memoryScopeText(config: CkConfig): string {
   const mode = memoryScopeMode(config);
-  return mode === "project-only" ? "MEM: PROJEKT" : mode === "global-only" ? "MEM: GLOBAL" : "MEM: HYBRID";
+  return mode === "project-only"
+    ? "Nur dieses Projekt"
+    : mode === "global-only"
+      ? "Nur Allgemein"
+      : "Allgemein + Projekt";
+}
+
+/** Vollständiges Label, z. B. für Einstellungen: "Gedächtnis: Allgemein + Projekt". */
+export function memoryScopeLabel(config: CkConfig): string {
+  return `Gedächtnis: ${memoryScopeText(config)}`;
 }
 
 /** Theme-Name aus der Config (Validierung passiert in applyTheme). */
