@@ -297,7 +297,8 @@ export function projectSlug(cwd = process.cwd()): string {
   const resolved = resolve(cwd).replace(/\\/g, "/");
   const normalized = process.platform === "win32" ? resolved.toLowerCase() : resolved;
   const readable =
-    basename(normalized)
+    basename(resolved)
+      .toLowerCase()
       .replace(/[^a-z0-9._-]+/g, "-")
       .replace(/^-+|-+$/g, "") || "projekt";
   const hash = createHash("sha1").update(normalized).digest("hex").slice(0, 8);
