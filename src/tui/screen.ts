@@ -735,8 +735,9 @@ export class Screen {
   scrollbarClick(x: number, y: number): boolean {
     const action = this.scrollbarActionAt(x, y);
     if (!action) return false;
-    if (action === "up") this.scrollLines(3);
-    else if (action === "down") this.scrollLines(-3);
+    // deferred: schnelle Klick-/Wheel-Folgen ergeben einen Frame.
+    if (action === "up") this.scrollLines(3, true);
+    else if (action === "down") this.scrollLines(-3, true);
     else if (action === "thumb") this.scrollbarBeginDrag(x, y);
     else this.scrollbarSeekAt(x, y);
     return true;
@@ -756,7 +757,7 @@ export class Screen {
     const target = Math.max(0, Math.min(travel, trackRow));
     this.setScrollOffset(Math.round(this.maxScroll() * (1 - target / travel)));
     this.invalidate();
-    this.renderNow();
+    this.scheduleRender();
     return true;
   }
 
@@ -783,7 +784,8 @@ export class Screen {
     const target = Math.max(0, Math.min(travel, trackRow - drag.grab));
     this.setScrollOffset(Math.round(this.maxScroll() * (1 - target / travel)));
     this.invalidate();
-    this.renderNow();
+    // Motion-Events kommen in Salven – ein Frame pro Batch reicht.
+    this.scheduleRender();
     return true;
   }
 
