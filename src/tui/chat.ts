@@ -200,6 +200,15 @@ import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { installConsoleGuard } from "./consoleGuard.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
+import {
+  askHitTest,
+  askSummary,
+  createAskState,
+  handleAskKey,
+  renderAskBox,
+  type AskRequest,
+  type AskState,
+} from "./askView.js";
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
@@ -615,6 +624,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const confirmQueue: ConfirmRequest[] = [];
   let confirmResolver: ((choice: ConfirmChoice) => void) | null = null;
 
+  // ── Rückfragen des Agenten (askUser) ────────────────────────────────
+  /** Offene Rückfrage-Karte (null = keine) und die wartende Antwort. */
+  let askState: AskState | null = null;
+  let askAnswer: ((answer: string) => void) | null = null;
+  const askQueue: Array<{ request: AskRequest; resolve: (answer: string) => void }> = [];
+
   const showNextConfirm = (): void => {
     if (confirmResolver || confirmQueue.length === 0) return;
     // Erst wenn kein Overlay im Weg ist – die Bestätigung geht sonst verloren.
@@ -655,6 +670,54 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     request?.resolve(choice);
     screen.renderNow();
     showNextConfirm();
+  };
+
+  /** Nächste Rückfrage als blickdichte Karte über dem Chat zeigen. */
+  const showNextAsk = (): void => {
+    if (askState || askQueue.length === 0) return;
+    const next = askQueue.shift()!;
+    askAnswer = next.resolve;
+    askState = createAskState(next.request);
+    screen.setOverlay((width) => (askState ? renderAskBox(askState, width) : []));
+    screen.renderNow();
+  };
+
+  /** Rückfrage beantworten (oder überspringen) und den Tool-Aufruf auflösen. */
+  const finishAsk = (answer: string): void => {
+    const resolve = askAnswer;
+    const question = askState?.question ?? "";
+    askState = null;
+    askAnswer = null;
+    screen.setOverlay(null);
+    if (resolve) {
+      if (question) recorder.line(hint(`  ${askSummary(question, answer)}`));
+      resolve(answer);
+    }
+    showNextAsk();
+    screen.renderNow();
+  };
+
+  /** askUser aus einem Tool: Karte zeigen und auf die Antwort warten. */
+  const askInTui = (request: AskRequest): Promise<string> =>
+    new Promise((resolve) => {
+      askQueue.push({ request, resolve });
+      showNextAsk();
+    });
+
+  /** Maus auf der Rückfrage-Karte: Option übernimmt, freies Feld fokussiert. */
+  const handleAskMouse = (key: Key): void => {
+    const mouse = key.mouse;
+    if (!mouse || mouse.release || mouse.button !== 0 || !askState) return;
+    const size = term.size();
+    const hit = askHitTest(askState, mouse.x - 1, mouse.y - 1, size.columns, size.rows);
+    if (!hit) return;
+    if (hit.kind === "option") {
+      askState.index = hit.index;
+      finishAsk(askState.options[hit.index]);
+      return;
+    }
+    askState.index = askState.options.length;
+    screen.renderNow();
   };
 
   // ── MCP: Server, Tools & Bestätigungen ──────────────────────────────
@@ -772,6 +835,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       },
       // Kindprozesse können den Terminal-Modus verstellen – Maus-Tracking zurückholen.
       onCommandDone: () => term.ensureMouseTracking(),
+      // Rückfragen des Agenten (askUser) laufen als modale Karte in der TUI.
+      askUser: (input) => askInTui(input),
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
       onContextUpdate: () => {
         tab.contextSyncIndex = tab.session.history.length;
@@ -6776,6 +6841,19 @@ Bei Konflikten gilt diese Datei.
         else if (key.name === "char" && key.text === "a" && screen.confirm?.allowAlways) resolveConfirm("always");
         else if (key.name === "enter") resolveConfirm("yes");
         else if (key.name === "escape" || key.name === "ctrl-c") resolveConfirm("no");
+        continue;
+      }
+
+      // Offene Rückfrage des Agenten: Karte ist modal, alle Tasten gehören ihr.
+      if (askState) {
+        if (key.name === "mouse") {
+          handleAskMouse(key);
+        } else {
+          const action = handleAskKey(askState, key);
+          if (action?.type === "answer") finishAsk(action.text);
+          else if (action?.type === "cancel") finishAsk("(übersprungen – entscheide selbst)");
+          else screen.renderNow();
+        }
         continue;
       }
 

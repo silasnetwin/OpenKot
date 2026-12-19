@@ -84,6 +84,7 @@ try {
   let confirmCalls = 0;
   const notifications: string[] = [];
   const writes: Array<{ path: string; before: string | null }> = [];
+  const asks: Array<{ question: string; options?: string[]; allowCustom?: boolean }> = [];
   const runtime: ToolRuntime = {
     cwd: dir,
     confirm: async () => {
@@ -92,6 +93,10 @@ try {
     },
     notify: (message) => notifications.push(message),
     onFileWrite: (path, before) => writes.push({ path, before }),
+    askUser: async (input) => {
+      asks.push(input);
+      return input.options?.[1] ?? "frei geantwortet";
+    },
   };
   const tools = createAgentTools("full", runtime);
 
@@ -331,6 +336,17 @@ try {
     // Kein Schema-Maximum mehr: große maxResults werden intern geklemmt statt abgelehnt.
     const oversized = await runWithTool(tools, "searchCode", { pattern: "Fixture", maxResults: 5000 });
     check(oversized.prompt.includes("fixture.txt:2"), "searchCode akzeptiert maxResults über dem alten Schema-Limit");
+  }
+
+  // 3b) askUser: Rückfrage an die TUI, Antwort geht zurück ans Modell.
+  {
+    asks.length = 0;
+    const { prompt } = await runWithTool(tools, "askUser", {
+      question: "Welches Design?",
+      options: ["Schlicht", "Verspielt"],
+    });
+    check(asks.length === 1 && asks[0].options?.length === 2, "askUser reicht die Rückfrage an die TUI");
+    check(prompt.includes("Verspielt"), "Antwort der Rückfrage landet im Modell-Prompt");
   }
 
   // 4) runCommand
