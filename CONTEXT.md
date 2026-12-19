@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Settings-Modal: volle Maus-Bedienung (Zeilen, Footer, Außenklick) und nur noch die Karte selbst deckend (v0.28.0)
+- Automatischer Task-Abschluss in der Plan-Anzeige und kompakte Antwort-Metadaten (v0.29.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -107,6 +107,9 @@
 - [Löschen]-Pill unter jeder Antwort ergänzt den direkten Turn-Abbau inkl. Checkpoint-Rollback
 - Settings-Hitboxes erweitert: jede Optionszeile, der Footer-Button (settingsHitTest kind "footer") und Klick-außerhalb (settingsContainsPoint → closeSettings)
 - Settings-Overlay nutzt keine Vollbild-Maske mehr (background:null): nur die zentrierte Karte ist deckend, Startscreen/Chat bleiben drumherum sichtbar
+- plan.ts: completeTasksForFiles erledigt Tasks, deren Zieldatei (aus dem Titel erkannt) gerade geschrieben wurde; finishPlan schließt am Ende eines erfolgreichen Runs alle Rest-Tasks auf 100 %
+- chat.ts ruft completeTasksForFiles im onFileWrite-Hook und finishPlan im Turn-Finally (nur ohne Abbruch/Fehler)
+- actionLines: Pills hängen jetzt mit einem Leerzeichen aneinander direkt hinter der Meta-Zeile (Kopieren/Neu/Löschen)
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

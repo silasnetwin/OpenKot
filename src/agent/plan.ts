@@ -120,6 +120,58 @@ export function mergeDetectedPlan(plan: PlanState | null, text: string, now = Da
   return createPlan(detected.map((task) => ({ title: task.title, status: task.done ? "done" : undefined })), "stream", now);
 }
 
+/** Dateiendungen, die in Task-Titeln als Zieldatei gelten. */
+const FILE_PATTERN =
+  /(?:[\w@~.-]+[\\/])*[\w@.-]+\.(?:ts|tsx|js|jsx|mjs|cjs|json|md|css|scss|html|py|cs|java|go|rs|rb|php|sh|ps1|yml|yaml|toml|xml|sql|vue|svelte)\b/gi;
+
+function normalizePath(value: string): string {
+  return value.replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase();
+}
+
+/** Zieldateien aus einem Task-Titel, z. B. "Baue src/agent/plan.ts um" -> ["src/agent/plan.ts"]. */
+export function taskFiles(title: string): string[] {
+  const matches = title.match(FILE_PATTERN) ?? [];
+  return [...new Set(matches.map(normalizePath))];
+}
+
+/** Pfade passen, wenn sie identisch sind oder einer auf den anderen endet. */
+function pathMatches(changed: string, target: string): boolean {
+  return changed === target || changed.endsWith(`/${target}`) || target.endsWith(`/${changed}`);
+}
+
+/**
+ * Erledigt Tasks, deren genannte Zieldateien gerade erstellt oder bearbeitet
+ * wurden – so verschwinden hängengebliebene offene Schritte schon während
+ * des Runs, ohne auf einen finalen updatePlan-Call des Modells zu warten.
+ */
+export function completeTasksForFiles(plan: PlanState, files: readonly string[], now = Date.now()): PlanState {
+  if (plan.tasks.length === 0 || files.length === 0) return plan;
+  const changed = files.map(normalizePath);
+  let matched = false;
+  const tasks = plan.tasks.map((task) => {
+    if (task.status === "done") return task;
+    const targets = taskFiles(task.title);
+    if (targets.length === 0) return task;
+    if (!targets.some((target) => changed.some((file) => pathMatches(file, target)))) return task;
+    matched = true;
+    return { ...task, status: "done" as const };
+  });
+  return matched ? createPlan(tasks, plan.source, now) : plan;
+}
+
+/**
+ * Abschluss eines erfolgreichen Runs (letzte Antwort ohne offene Tool-Calls):
+ * alle noch offenen Tasks gelten als erledigt – 100 % statt hängender Reste.
+ */
+export function finishPlan(plan: PlanState, now = Date.now()): PlanState {
+  if (plan.tasks.length === 0 || plan.tasks.every((task) => task.status === "done")) return plan;
+  return createPlan(
+    plan.tasks.map((task) => ({ ...task, status: "done" as const })),
+    plan.source,
+    now,
+  );
+}
+
 /** Einen Schritt weiter: aktiven Task abschließen, nächsten aktivieren. */
 export function advancePlan(plan: PlanState, now = Date.now()): PlanState {
   const tasks = plan.tasks.map((task) => ({ ...task }));

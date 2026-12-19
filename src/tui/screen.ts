@@ -878,8 +878,8 @@ export class Screen {
       line += `${brand.amber("[")}${brand.sand(pill.label)}${brand.amber("]")}`;
       x += pillWidth;
       if (index < pills.length - 1) {
-        line += "  ";
-        x += 2;
+        line += " ";
+        x += 1;
       }
     });
     return { lines: [line], hits };

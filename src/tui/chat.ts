@@ -100,7 +100,8 @@ import {
   type PickerRow,
 } from "./messagePicker.js";
 import {
-  advancePlan,
+  completeTasksForFiles,
+  finishPlan,
   mergeDetectedPlan,
   planFromTool,
   type PlanState,
@@ -704,6 +705,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         tabJournal.record({ path, before });
         // Shadow-Backup für /rewind – unabhängig von Git und Session-Ende.
         tab.checkpoints.record(path, before);
+        // Task-Liste: Schritte, deren Zieldatei gerade geändert wurde, direkt erledigen.
+        if (tab.plan) {
+          const completed = completeTasksForFiles(tab.plan, [path]);
+          if (completed !== tab.plan) applyPlan(tab, completed);
+        }
         scheduleChangesRefresh();
       },
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
@@ -1588,9 +1594,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       turnStats.endTurn();
       // Kontext-Diät: alten Ballast sofort aus dem Verlauf werfen.
       turnSession.pruneHistory();
-      // Stream-Pläne: nach getaner Arbeit einen Schritt weiterzählen.
-      if (!aborted && facts.toolCalls > 0 && turnTab.plan?.source === "stream" && !turnTab.plan.finishedAt) {
-        applyPlan(turnTab, advancePlan(turnTab.plan));
+      // Erfolgreicher Run ohne offene Tool-Calls: hängengebliebene Task-Reste
+      // automatisch abschließen (100 %), statt auf ein finales updatePlan zu warten.
+      if (!aborted && !facts.hadError && turnTab.plan && !turnTab.plan.finishedAt) {
+        applyPlan(turnTab, finishPlan(turnTab.plan));
       }
       // Dezente Meta-Zeile unter jeder Agenten-Antwort, danach Luft bis zum nächsten Turn.
       if (!aborted) {

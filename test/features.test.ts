@@ -50,7 +50,17 @@ import {
   moveMessagePicker,
   renderMessagePicker,
 } from "../src/tui/messagePicker.js";
-import { advancePlan, createPlan, detectPlanInText, mergeDetectedPlan, planFromTool } from "../src/agent/plan.js";
+import {
+  advancePlan,
+  completeTasksForFiles,
+  createPlan,
+  detectPlanInText,
+  finishPlan,
+  mergeDetectedPlan,
+  planFromTool,
+  planProgress,
+  taskFiles,
+} from "../src/agent/plan.js";
 import { structureOutline } from "../src/agent/tools.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
@@ -2184,6 +2194,27 @@ try {
     check(merged?.tasks.length === 3, "Gleiche Liste aktualisiert den Plan");
     const toolPlan = planFromTool([{ title: "X", status: "active" }], 6);
     check(mergeDetectedPlan(toolPlan, "1. ganz\n2. anders", 7) === toolPlan, "updatePlan hat Vorrang vor Stream-Erkennung");
+
+    // Automatischer Task-Abschluss: Zieldateien und erfolgreicher Run.
+    check(
+      taskFiles("Baue src/agent/plan.ts und README.md um").join(",") === "src/agent/plan.ts,readme.md",
+      "Zieldateien werden aus Task-Titeln gelesen",
+    );
+    const filePlan = createPlan(
+      [{ title: "src/agent/plan.ts umbauen" }, { title: "Tests grün" }, { title: "README.md aktualisieren" }],
+      "tool",
+      1,
+    );
+    const afterFile = completeTasksForFiles(filePlan, ["C:/dev/openKot/src/agent/plan.ts"], 2);
+    check(afterFile.tasks[0].status === "done", "Task mit geänderter Zieldatei wird automatisch erledigt");
+    check(afterFile.tasks[1].status !== "done", "Unbeteiligte Tasks bleiben offen");
+    const finished = finishPlan(afterFile, 3);
+    check(
+      finished.tasks.every((task) => task.status === "done") && finished.finishedAt !== null,
+      "Erfolgreicher Run schließt alle Rest-Tasks ab",
+    );
+    check(planProgress(finished).percent === 100, "Fortschritt steht dann auf 100%");
+    check(finishPlan(finished, 4) === finished, "Bereits fertige Pläne bleiben unverändert");
 
     check(taskBar(0, 3, 10) === "░".repeat(10), "Task-Balken startet leer");
     check(taskBar(1, 3, 10) === "███░░░░░░░", "Task-Balken zeigt den Anteil");
