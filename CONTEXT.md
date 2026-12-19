@@ -128,7 +128,7 @@
 - settingsMouseClick (settingsView.ts) bündelt Hit-Test + Aktionen (section/row/footer/outside); chat.handleMouse nutzt nur noch diese Auswertung, dadurch bleibt sie am Rendering-Layout gekoppelt
 - Integrationstest rendert das Modal im echten Screen und klickt auf die gerenderten Zeilen (Theme, Modell, Footer, außerhalb); Mausrad scrollt nicht mehr hinter dem offenen Modal
 - System-Prompt-Regel fürs lokale Öffnen: runCommand mit code/start/explorer.exe (Windows), open (macOS), xdg-open (Linux) – statt „kein Befehl dafür“; runCommand-Toolbeschreibung nennt es ebenfalls
-- src/agent/stt.py komplett entfernt (Aufnahme, Whisper-Transkription, /mic, Alt+M/Alt+R-Mic-Bindings, Mic-Statusmeldungen)
+- src/agent/stt.ts komplett entfernt (Aufnahme, Whisper-Transkription, /mic, Alt+M/Alt+R-Mic-Bindings, Mic-Statusmeldungen)
 - Auswahl-Modus komplett entfernt: kein Alt+M/Alt+S-Handler, kein Footer-Schalter, keine Settings-Zeile, kein Screen.selectMode/term.setMouse – Mouse-Tracking (1000h/1006h) bleibt dauerhaft an, Text markiert man über Shift+Maus (Footer-Hinweis)
 - TTS-Ausgabe (/audio, /speak, generateAudio) bleibt bestehen – nur die Spracheingabe ist weg
 
