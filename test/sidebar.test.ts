@@ -1300,7 +1300,7 @@ function check(condition: boolean, label: string): void {
     screen.extendChatSelection(8, targetRow);
     const highlighted = screen.compose().join("\n");
     check(stripAnsi(highlighted).includes("Zeile 19"), "Hervorhebung verändert den Text nicht");
-    check(highlighted.includes("48;2;28;28;34"), "Auswahl bekommt den Theme-Hintergrund");
+    check(highlighted.includes("48;2;92;61;30"), "Auswahl bekommt den kontrastreichen Theme-Hintergrund");
   } finally {
     chalk.level = previousLevel;
   }

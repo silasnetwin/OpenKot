@@ -2726,6 +2726,14 @@ try {
     check(THEMES.emerald.colors.background === "#0B0F0D", "Emerald nutzt den Sage-Hintergrund");
     check(THEMES.amber.colors.gradient[0] === "#A47148", "Amber startet im Espresso-Braun");
     check(THEMES.amber.colors.scrollTrack === "#3A3A42", "Scrollbar-Schiene hat eine sichtbare eigene Farbe");
+    for (const name of THEME_NAMES) {
+      const colors = THEMES[name].colors;
+      check(
+        colors.selectionBg !== colors.surfaceActive && colors.selectionBg !== colors.background,
+        `Textauswahl hebt sich in ${name} vom Hintergrund ab`,
+      );
+      check(/^#[0-9A-F]{6}$/i.test(colors.selectionFg), `Textauswahl in ${name} hat eine Vordergrundfarbe`);
+    }
     check(applyTheme("quatsch") === "amber", "Unbekanntes Theme fällt auf Amber zurück");
 
     const scopeConfig = (mode: "hybrid" | "project-only" | "global-only"): CkConfig => ({

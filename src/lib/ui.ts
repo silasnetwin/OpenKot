@@ -22,7 +22,7 @@ export const brand = {
   /** Feine Trennlinien in Modals und Panels. */
   hairline: chalk.hex("#5C5346"),
   /** Hintergrund der markierten Zeile in Listen. */
-  selection: chalk.bgHex("#1C1C22"),
+  selection: chalk.bgHex("#5C3D1E").hex("#FFFFFF"),
   /** Schiene der Chat-Scrollbar – sichtbar, aber dezent. */
   scrollTrack: chalk.hex("#3A3A42"),
 };
