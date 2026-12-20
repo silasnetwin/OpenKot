@@ -328,22 +328,37 @@ export class Screen {
     for (const part of parts) this.pushLog(part);
   }
 
+  /**
+   * Schließt die offene Streaming-Zeile als eigenen Log-Eintrag ab. Vor jeder
+   * Karte (Tool-Ausgabe, Diff, Code, Aktionen) muss das passieren – sonst hängt
+   * der nächste Text-Chunk an ihr und Sätze kleben zusammen.
+   */
+  private flushPartial(): void {
+    if (!this.partial) return;
+    this.pushLog(this.partial);
+    this.partial = "";
+  }
+
   writeLine(line = ""): void {
+    this.flushPartial();
     this.write(`${line}\n`);
   }
 
   /** User-Nachricht als Karte – wird beim Rendern auf die volle Panelbreite gezogen. */
   writeCard(text: string, ref?: number): void {
+    this.flushPartial();
     this.pushLog({ card: text, ref });
   }
 
   /** Meta-Zeile mit klickbaren Action-Pills (z. B. [Kopieren] [Neu]). */
   writeActions(text: string, pills: ScreenPill[]): void {
+    this.flushPartial();
     this.pushLog({ actions: text, pills });
   }
 
   /** Edle Code-Box mit Header und Kopier-Pill; gibt die Referenz für den Klick zurück. */
   writeCodeBlock(language: string, code: string, highlighted: string[]): number {
+    this.flushPartial();
     const ref = ++this.codeRefCounter;
     this.codePayloads.set(ref, code);
     // Nur die letzten Blöcke behalten – der Rest ist ohnehin nicht mehr sichtbar.
@@ -391,11 +406,13 @@ export class Screen {
 
   /** BTW-Nebenfrage als abgesetzte Notizkarte anhängen. */
   writeBtw(id: number, text: string, pending = false): void {
+    this.flushPartial();
     this.pushLog({ btw: { id, text, pending } });
   }
 
   /** /race: zwei Agenten auf derselben Aufgabe – linke und rechte Spalte. */
   writeRace(id: number, leftLabel: string, rightLabel: string, prompt: string): void {
+    this.flushPartial();
     this.pushLog({
       race: {
         id,

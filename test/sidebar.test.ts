@@ -1425,13 +1425,25 @@ function check(condition: boolean, label: string): void {
     const dotMemory = join(project, ".openkot", "MEMORY.md");
     mkdirSync(join(project, ".openkot"), { recursive: true });
     writeFileSync(dotMemory, "# MEMORY.md – Projekt\n\n- Dieses Repo nutzt pnpm\n", "utf8");
-    const prompt = baseSystemPrompt(project);
-    check(
-      prompt.includes("<long-term-memory>") && prompt.includes("[projekt] Dieses Repo nutzt pnpm"),
-      "Gedächtnis landet im <long-term-memory>-Block",
-    );
-    check(prompt.includes("remember({fact"), "Prompt verweist auf das remember-Tool");
-    check(prompt.includes("merk dir") && prompt.includes("✓ Gemerkt"), "Prompt enthält Merk-Regel und Bestätigung");
+    // Eigenes Home setzen: das echte ~/.openkot/MEMORY.md darf das Prompt-Budget
+    // dieses Tests nicht verschieben (er prüft das Projekt-Gedächtnis im Prompt).
+    const realHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      const prompt = baseSystemPrompt(project);
+      check(
+        prompt.includes("<long-term-memory>") && prompt.includes("[projekt] Dieses Repo nutzt pnpm"),
+        "Gedächtnis landet im <long-term-memory>-Block",
+      );
+      check(prompt.includes("remember({fact"), "Prompt verweist auf das remember-Tool");
+      check(prompt.includes("merk dir") && prompt.includes("✓ Gemerkt"), "Prompt enthält Merk-Regel und Bestätigung");
+    } finally {
+      if (realHome.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = realHome.HOME;
+      if (realHome.USERPROFILE === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = realHome.USERPROFILE;
+    }
     rmSync(dotMemory);
 
     const removed = removeMemory("knapp", "global", project, home);

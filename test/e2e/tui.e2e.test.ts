@@ -304,9 +304,9 @@ function startMockOllama(): Promise<MockOllama> {
         if (/bearbeite|edit/i.test(userText)) {
           return answer(
             sinceLastUser.includes("editFile")
-              ? "Fertig: app.ts ist bearbeitet."
+              ? "Fertig 🌭: app.ts ist bearbeitet."
               : [
-                  "Ich plane kurz und bearbeite dann die Datei.",
+                  "Ich plane kurz und bearbeite dann die Datei. Fang an:",
                   "```json",
                   JSON.stringify([
                     { name: "updatePlan", arguments: { tasks: [{ title: "app.ts bearbeiten", status: "active" }] } },
@@ -630,6 +630,10 @@ try {
     "Live-Diff zeigt die Änderung",
     8000,
   );
+  // Text vor und nach dem Tool-Call bleibt getrennt, Emojis sind gefiltert.
+  check(!coding.screen.text.includes("Fang an:Fertig"), "Text vor und nach dem Tool klebt nicht zusammen");
+  check(coding.screen.text.includes("Fang an:"), "Text vor dem Tool-Call ist sichtbar");
+  check(!coding.screen.text.includes("🌭"), "Emoji aus der Modell-Antwort wird gefiltert");
   const codingSpawnLog = join(coding.home, ".openkot", "spawn-debug.log");
   await coding.waitFor(
     () => existsSync(codingSpawnLog) && readFileSync(codingSpawnLog, "utf8").includes("npm test"),

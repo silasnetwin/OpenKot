@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import type { AgentEvent } from "../agent/events.js";
+import { createEmojiStreamFilter } from "../lib/emojiFilter.js";
 import { bold, brand, fail, startSpinner } from "../lib/ui.js";
 
 export interface Renderer {
@@ -115,6 +116,8 @@ export function createStreamRenderer(options: StreamRendererOptions = {}): Rende
   const sink = options.sink ?? ((chunk: string) => process.stdout.write(chunk));
   const spinner = (options.spinner ?? !options.sink) && process.stdout.isTTY ? startSpinner("openKot denkt nach…") : null;
   const indent = " ".repeat(options.indent ?? 0);
+  // Emojis aus Modell-Antworten filtern – die geometrischen UI-Zeichen bleiben.
+  const emoji = createEmojiStreamFilter();
   const pendingTools: PendingTool[] = [];
 
   let spinnerStopped = false;
@@ -171,7 +174,9 @@ export function createStreamRenderer(options: StreamRendererOptions = {}): Rende
       codeLines = [];
       return;
     }
-    write(`${indent}${styleLine(line)}\n`);
+    // Prosa filtern (Emojis raus), Codeblöcke bleiben unangetastet.
+    const prose = emoji.push(line) + emoji.flush();
+    write(`${indent}${styleLine(prose)}\n`);
   };
 
   const drain = () => {
@@ -209,11 +214,16 @@ export function createStreamRenderer(options: StreamRendererOptions = {}): Rende
           buffer += event.text;
           drain();
           break;
-        case "tool-start":
+        case "tool-start": {
+          // Laufenden Textblock sauber beenden: Absatz-Trennung, damit Text
+          // vor und nach dem Tool nie zusammenklebt.
+          const hadText = buffer.trim().length > 0 || inCode;
           endBlock();
           ensureNewline();
+          if (hadText) write("\n");
           pendingTools.push({ name: event.name, input: event.input, startedAt: Date.now() });
           break;
+        }
         case "tool-end": {
           const index = pendingTools.findIndex((pending) => pending.name === event.name);
           const pending = index >= 0 ? pendingTools.splice(index, 1)[0] : undefined;

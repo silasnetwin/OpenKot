@@ -320,6 +320,15 @@ interface Recorder {
  */
 function createRecorder(target: () => Screen | null, record: SessionRecord): Recorder {
   let partial = "";
+  /**
+   * Schließt die offene Textzeile im Transkript. Karten und Tool-Zeilen dürfen
+   * nie mitten in einem Satz stehen – sonst klebt späterer Text daran.
+   */
+  const flushPartial = (): void => {
+    if (!partial) return;
+    record.transcript.push(partial);
+    partial = "";
+  };
   return {
     get pending() {
       return partial;
@@ -331,6 +340,7 @@ function createRecorder(target: () => Screen | null, record: SessionRecord): Rec
       record.transcript.push(...parts);
     },
     line(text) {
+      flushPartial();
       target()?.writeLine(text);
       record.transcript.push(text);
     },
@@ -338,14 +348,17 @@ function createRecorder(target: () => Screen | null, record: SessionRecord): Rec
       for (const text of texts) this.line(text);
     },
     card(text, ref) {
+      flushPartial();
       target()?.writeCard(text, ref);
       for (const line of text.split("\n")) record.transcript.push(`┃ ${line}`);
     },
     actions(text, pills) {
+      flushPartial();
       target()?.writeActions(text, pills);
       record.transcript.push(text);
     },
     codeBlock(language, code, highlighted) {
+      flushPartial();
       target()?.writeCodeBlock(language, code, highlighted);
       lastCodePayload = code;
       record.transcript.push(`\`\`\`${language}`, ...code.split("\n"), "```");

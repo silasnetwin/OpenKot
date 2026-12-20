@@ -223,7 +223,8 @@ import { extractCommitMessage } from "../src/commands/commit.js";
 import { mentionPopupItems } from "../src/tui/mentionPopup.js";
 import { renderCompactDiff } from "../src/tui/diffRenderer.js";
 import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "../src/agent/autoVerify.js";
-import { describeToolPath } from "../src/tui/render.js";
+import { createStreamRenderer, describeToolPath } from "../src/tui/render.js";
+import { createEmojiStreamFilter, sanitizeEmoji } from "../src/lib/emojiFilter.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
   createPermissionMenu,
@@ -3082,6 +3083,58 @@ try {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  }
+
+  // ── Streaming: Emoji-Filter und Text-Trennung um Tool-Calls ─────────
+  {
+    const geometry = "▸ • ▪ ✓ ▲ ▼ ↓ × █ │ ╭─╮│╰─╯ ▀▄ ▁▃▆ ▰▱";
+    check(sanitizeEmoji(geometry) === geometry, "geometrische UI-Zeichen bleiben erhalten");
+    check(
+      sanitizeEmoji("Fertig 🌭: Datei geschrieben") === "Fertig: Datei geschrieben",
+      "Emoji wird entfernt und Leerzeichen geglättet",
+    );
+    check(sanitizeEmoji("Hallo 👨‍👩‍👧 Welt") === "Hallo Welt", "ZWJ-Emoji verschwindet komplett");
+    check(sanitizeEmoji("Flagge 🇩🇪 hier") === "Flagge hier", "Flaggen-Emoji wird entfernt");
+    check(sanitizeEmoji("ohne Emoji") === "ohne Emoji", "Text ohne Emoji bleibt unverändert");
+
+    // Surrogate-Pair über zwei Chunk-Grenzen: erst das hohe, dann das niedrige.
+    const filter = createEmojiStreamFilter();
+    const first = filter.push("Hallo \uD83C");
+    const second = filter.push("\uDF2D Welt");
+    const rest = filter.flush();
+    check(!`${first}${second}${rest}`.includes("🌭"), "gesplittetes Emoji wird über Chunk-Grenzen erkannt");
+    check(`${first}${second}${rest}` === "Hallo Welt", "kein doppelter Leerraum nach dem Entfernen");
+    const probe = createEmojiStreamFilter();
+    check(probe.push("▸ ✓ ▰▱") + probe.flush() === "▸ ✓ ▰▱", "Streaming lässt Geometrie unangetastet");
+
+    // Text vor Tool-Call + Tool + Text danach darf nie zusammenkleben.
+    const chunks: string[] = [];
+    const renderer = createStreamRenderer({ sink: (chunk) => chunks.push(chunk), spinner: false });
+    renderer.handle({ type: "text", text: "Fang an:" });
+    renderer.handle({ type: "tool-start", name: "writeFile", input: {} });
+    renderer.handle({ type: "tool-end", name: "writeFile", ok: true });
+    renderer.handle({ type: "text", text: "Fein, weiter." });
+    renderer.finish();
+    const streamed = chunks.join("");
+    check(!streamed.includes("Fang an:Fein"), "Text vor und nach dem Tool klebt nicht zusammen");
+    check(streamed.includes("Fang an:\n\n"), "Textblock endet mit Absatz vor dem Tool-Call");
+    check(streamed.includes("Fein, weiter."), "Text nach dem Tool-Call erscheint vollständig");
+
+    // Screen: offener Text wird vor einer Karte abgeschlossen, nie gemischt.
+    const flushTerm = (columns: number, rows: number) =>
+      ({ size: () => ({ columns, rows }), takeResized: () => false }) as unknown as Terminal;
+    const flushScreen = new Screen(flushTerm(100, 30), new SessionStats({ provider: "ollama", model: "x" }), {
+      title: "Flush",
+    });
+    flushScreen.write("Fang an:");
+    flushScreen.writeCard("KARTE");
+    flushScreen.write("Fein");
+    const flushed = flushScreen.compose().map(stripAnsi).join("\n");
+    check(!flushed.includes("Fang an:Fein"), "offener Text wird vor einer Karte abgeschlossen");
+    check(
+      flushed.indexOf("Fang an:") < flushed.indexOf("KARTE") && flushed.indexOf("KARTE") < flushed.indexOf("Fein"),
+      "Reihenfolge bleibt Text, Karte, Text",
+    );
   }
 
   // ── Ollama-Verwaltung: ps, list, stop, warm über HTTP (ohne Subprozess) ──
