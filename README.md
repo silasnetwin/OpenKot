@@ -87,7 +87,7 @@ Die wichtigsten Befehle: `/plan`, `/build`, `/dual`, `/models`, `/connect`, `/un
 - **First-Run-Onboarding & Hardware-Setup** – ohne lokales Modell und ohne Cloud-Key öffnet `ok` beim Start automatisch den Setup-Assistenten (`/setup`, `ok setup`): System-Scan (CPU, RAM, GPU/VRAM, freier Speicher, Ollama-Status), eine Modell-Empfehlung passend zur Hardware und auf Wunsch 1-Klick-Auto-Setup – Ollama installieren (winget/brew/Install-Skript), Dienst starten und das Modell mit Live-Fortschritt (`▰▱`, Prozent, MB/GB, Restzeit) laden. Danach liegt die Auswahl in `~/.openkot/config.json`.
 - **Session- & Projekt-Handoff (CONTEXT.md)** – der Arbeitsstand wandert automatisch mit: `CONTEXT.md` im Repo-Root (Fallback `~/.openkot/CONTEXT.md`) wird bei jedem Request in den System-Prompt geladen, vom Agenten über das Tool `updateContext` selbstständig gepflegt und vor `/new`, `/clear`, `/compact` oder dem Schließen eines Tabs im Hintergrund aus dem Verlauf zusammengefasst. `/context` öffnet das In-App-Modal (Pfad, Inhalt, `[E]` Editor, `[U]` aus Chat aktualisieren, `[R]` zurücksetzen); `/context sync|clear|init` steuert es direkt. Auf dem Startscreen steht dezent `▸ Kontext geladen: ./CONTEXT.md (aktualisiert vor X Min.)`.
 - **Eigener Agent-Loop** – Multi-Step-ReAct über das Vercel AI SDK (`streamText`), Standard `maxSteps: 15`, mit JSON-Tool-Call-Reparatur für zickige Modelle.
-- **Echte lokale Tools** – `readFile`, `writeFile`, `editFile`, `deleteFile`, `searchCode`, `gitInfo`, `runCommand`, `updatePlan` – Datei-Änderungen laufen innerhalb des Projektordners direkt durch und werden kompakt geloggt (`✓ Bearbeitet: src/tui.ts (+14/-3)`) mit einem kurzen Live-Diff darunter (– gedimmt rot, + klar grün, Zeilennummern; ab 25 Zeilen gekürzt mit Hinweis auf `/diff`); außerhalb des Projekts und für Shell-Befehle entscheidet die Zugriffsstufe.
+- **Echte lokale Tools** – `readFile`, `writeFile`, `editFile`, `deleteFile`, `searchCode`, `findSymbol`, `gitInfo`, `runCommand`, `updatePlan`, `verifyProject`, `askUser`, `manageOllama`, `spawnSubAgent`/`spawnSubagents`, `remember`, `updateContext` – Datei-Änderungen laufen innerhalb des Projektordners direkt durch und werden kompakt geloggt (`✓ Bearbeitet: src/tui.ts (+14/-3)`) mit einem kurzen Live-Diff darunter (– gedimmt rot, + klar grün, Zeilennummern; ab 25 Zeilen gekürzt mit Hinweis auf `/diff`); außerhalb des Projekts und für Shell-Befehle entscheidet die Zugriffsstufe.
 - **Willkommens-Assistent beim Erststart** – ohne `~/.openkot/config.json` (oder über `/setup`) erscheint eine übersichtliche Karte im aktuellen Theme: Sie prüft live, ob Ollama läuft und welche Modelle installiert sind, und zeigt vorhandene Cloud-Schlüssel aus der Umgebung. Drei Startwege: lokal loslegen (bestes Modell nutzen oder empfohlenes herunterladen), Cloud-Anbieter verbinden (`/connect`) oder später entscheiden. Der Schreibstil (Sachlich & Direkt, Freundlich, Locker mit Humor) lässt sich direkt wählen; alles per Tastatur und Maus.
 - **3-stufiger Zugriffsmodus** – `ask` (Genehmigung anfordern), `auto` (Für mich genehmigen, Standard) und `full` (Uneingeschränkter Zugriff) als klickbarer Pill direkt unter der Eingabebox (`Alt+A` öffnet das Popup mit Erklärungen und ✓ am aktiven Modus) und synchron in `Ctrl+P` → Automatik & Gedächtnis. Der Modus liegt dauerhaft als `permissionMode` in `~/.openkot/config.json`; `[a]lle (voller Zugriff speichern)` in einem Bestätigungs-Dialog stellt ihn sofort auf `full`.
 - **Build & Plan Mode** – `▸ Build Mode` (Standard) darf Dateien ändern und Befehle ausführen; `▸ Plan Mode` ist reine Analyse: Schreib-/Ausführ-Tools werden weder angeboten noch ausgeführt, nur `readFile`, `searchCode`, `gitInfo`, `askUser` und `updatePlan` sind verfügbar. Der Prompt verlangt im Plan Mode ausdrücklich einen strukturierten Schritt-für-Schritt-Plan statt Änderungen. Umschalten per Klick auf den Pill unter der Eingabe, `Alt+M`, `Tab` bei leerer Eingabe, `/plan` und `/build` (optional mit Prompt: `/plan baue …`). Ist ein Plan fertig, setzt die Pill `Plan umsetzen` ihn per Klick im Build Mode um. Im **Smart-Dual-Modus** (`/dual` oder Einstellungen → Modell) bekommt jeder Modus sein eigenes Modell: Planer fürs Analysieren, Coder fürs Umsetzen – auch über Anbietergrenzen hinweg (z. B. Cloud-Planer, lokaler Coder). Beim Wechsel zwischen zwei lokalen Modellen wird das vorherige aus dem VRAM entladen, damit Planer und Coder nicht um den Speicher streiten.
@@ -96,7 +96,7 @@ Die wichtigsten Befehle: `/plan`, `/build`, `/dual`, `/models`, `/connect`, `/un
 - **Auto-Verify nach Änderungen** – openKot erkennt das Projekt-Setup selbst (`package.json`-Skripte `typecheck`/`build`/`test`, `pyproject.toml`/pytest, `Cargo.toml`, `go.mod`) und prüft nach größeren Datei-Änderungen im Build Mode automatisch Typecheck, Build und Tests (`verifyProject`-Tool). Schlägt etwas fehl, landet der Fehlerbericht direkt als Reparatur-Auftrag in der Queue – das Modell behebt ihn, bevor die Erfolgsmeldung kommt. Die Ausführung ist zeitlich begrenzt und blockiert die Eingabe nicht.
 - **Rückfragen (askUser)** – bei großen, mehrdeutigen Aufträgen (Tech-Stack, Umfang, Speicherort, Design, unklare Datenfälle) oder wenn du im Prompt ausdrücklich darum bittest („stell mir Rückfragen", „frag nach, wenn etwas unklar ist"): Der Agent ruft zwingend das Tool `askUser` auf (nie nur Text) und stellt 1–3 Fragen direkt über der Eingabebox. Die Karte im Claude-Code-Stil zeigt `1/3` mit `▲`/`▼`/`×`, Optionen mit Titel, Beschreibung und Ziffern-Badge `[1]`–`[4]` (wählbar per Ziffer, `↑/↓` oder Maus), ein `Sonstiges`-Feld („Gib hier deine eigene Antwort ein", `Esc` verlässt es) sowie `[Überspringen]` und `[Weiter]`/`[Absenden]`. Schreibt ein Modell die Fragen trotzdem nur als Text (nummerierte Fragen mit Bullet-Optionen – auch ohne `?` am Zeilenende, wenn der Kontext nach Rückfragen klingt), fängt der Agent-Loop das automatisch ab, öffnet dieselbe Karte und schickt die gesammelten Antworten als `<antworten>` zurück ans Modell. Bei klaren kleinen Aufgaben oder „mach einfach" wird ohne Rückfrage durchgezogen.
 - **Gezieltes Datei-Lesen** – `readFile` lädt große Dateien (> 200 Zeilen / 8 KB) nie mehr komplett: es gibt automatisch eine Struktur-Vorschau (Zeilenzahl, Funktions-/Klassen-Signaturen mit Zeilennummern) plus einen Chunk (Default 150, max. 400 Zeilen). Mit `startLine`/`endLine` (oder `offset`/`limit`) lädt das Modell nur die relevanten Stellen nach.
-- **Zwei Tonfälle** – standardmäßig sachlich-professionell (`pro`); mit `/tone wurst` kommt der lockere Kollege mit Humor zurück.
+- **Drei Tonfälle** – standardmäßig sachlich-professionell (`pro`); `/tone balanced` wird freundlich, `/tone wurst` bringt den lockeren Kollegen mit Humor zurück.
 - **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet. Bei zu wenig Grafikspeicher (Ollama `HTTP 500`, `cudaMalloc failed`) entlädt openKot zuerst geladene Modelle (`keep_alive: 0`), versucht es genau einmal mit reduziertem Kontext (`num_ctx: 8192`) und bricht sonst sofort mit einer klaren deutschen Meldung samt kleinerer lokaler Alternativen ab – `llama-server` startet so nicht mehrfach neu.
 - **Ollama-Verwaltung** – `/ollama` zeigt geladene und installierte Modelle, `/ollama stop` entlädt alles sofort aus dem Grafikspeicher, `/ollama warm <modell>` lädt gezielt vor (bleibt 10 Minuten). Derselbe Weg steht dem Agenten als Tool `manageOllama` zur Verfügung (auch im Plan Mode, da es keine Projektdateien ändert) – alles über die lokale HTTP-API, ohne Konsolenfenster. Im Smart-Dual-Modus gibt ein Modus-Wechsel das vorherige lokale Modell automatisch frei.
 - **Projektkontext** – `OK.md`, `AGENTS.md` oder `CLAUDE.md` (Legacy: `.kotrules`/`.kumpelrules`) werden automatisch in den System-Prompt geladen, für lokale Modelle kompakt gekappt. `/init` legt auf Wunsch eine maßgeschneiderte `OK.md` an: Sprache, Framework sowie Build-/Test-/Start-Befehle werden automatisch erkannt und als Regeln plus Befehlsliste geschrieben (bestehende `OK.md` bleibt unangetastet).
@@ -160,19 +160,25 @@ ok check        # oder direkt: Änderungen prüfen
 | Command | Bedeutung |
 | --- | --- |
 | `/new` | Neuen leeren Chat starten |
+| `/tab <n>` | Zum n-ten Tab wechseln (auch `Alt+1…9`, `Alt+←/→`, `Ctrl+PageUp/Down`) |
 | `/sessions` | Gespeicherte Chats des Projekts verwalten: `Enter` laden, `d`/`Entf` löschen, `r` inline umbenennen (alias `/resume`) |
 | `/rename <titel>` | Session umbenennen |
 | `/commands` | Command-Palette öffnen (auch `Ctrl+K`) |
-| `/settings` | Einstellungen öffnen: Theme, Tonfall, Kontext, Rechte, Memory (auch `Ctrl+P`) |
+| `/settings` | Einstellungen öffnen: Modell & KI-Anbieter, Aussehen, Schreibstil, Automatik & Gedächtnis (auch `Ctrl+P`) |
 | `/ollama [ps\|list\|stop\|warm <modell>]` | Ollama-Modelle anzeigen, aus dem VRAM entladen oder vorladen |
 | `/plan [prompt]` | Plan Mode: nur analysieren und planen, nichts ändern (auch `Alt+M` / `Tab` bei leerer Eingabe) |
 | `/build [prompt]` | Build Mode: Änderungen umsetzen (Standard) |
 | `/dual [plan\|build <modell>]` | Smart-Dual: eigenes Planer-/Coder-Modell setzen, anzeigen oder mit `off` abschalten |
+| `/think` / `/nothink` | Thinking-Modus an/aus (tief vs. schnell) |
+| `/tone [pro\|balanced\|wurst]` | Tonfall wechseln – ohne Argument durchschalten |
 | `/theme` | Theme wechseln (`amber`, `cobalt`, `monochrome`, `emerald`) – ohne Argument öffnet das Modal |
 | `/models` | Model-Hub: lokale Ollama-Modelle laden/aktivieren, Cloud-Modelle mit Kosten-Badges |
 | `/connect` | Provider verbinden (Ollama, OpenCode Free / Zen, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom) – als In-App-Modal mit Live-Test |
 | `/setup` | Setup-Assistent: Hardware-Scan, Modell-Empfehlung und 1-Klick-Auto-Setup (Ollama + Modell) – auch `ok setup` |
+| `/init` | Projekt-Menü: maßgeschneiderte `OK.md` (Regeln + erkannte Build-/Test-Befehle), `.openkot`-Profil oder `AGENTS.md` anlegen |
 | `/soul` | SOUL.md-Vorschau: im Editor öffnen, lokale SOUL.md anlegen, neu laden |
+| `/memory` | Gedächtnis ansehen/bearbeiten – `/memory ort [hybrid\|project-only\|global-only]` legt den Speicherort fest |
+| `/remember <fakt>` | Fakt merken – `/remember projekt <fakt>` schreibt ihn ins Projekt-Gedächtnis |
 | `/context [show\|sync\|clear\|init\|edit]` | CONTEXT.md-Modal: ansehen, aus dem Chat aktualisieren, zurücksetzen, anlegen oder im Editor öffnen |
 | `/mcp [list\|reload\|add\|reconnect]` | MCP-Hub: Server verbinden/an/aus, Presets, Tools inspizieren – `add <name> <command> [args…]` oder `reconnect <name>` |
 | `/queue [clear\|pause\|resume]` | Prompt-Queue ansehen, bearbeiten, sortieren, leeren oder pausieren |
@@ -186,6 +192,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/btw <frage>` | Kurze Nebenfrage parallel beantworten – auch während ein Turn läuft |
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
+| `/select [on\|off]` | Markieren im Chat per Maus umschalten (auch `Alt+S`) |
 | `/check` | Diff-Review starten |
 | `/commit` | Commit-Message generieren & bestätigen (Enter committet, `P` committet + pusht, `E` bearbeitet, `Esc` bricht ab) |
 | `/pr` / `/ship` | Commit, Push & GitHub-PR: Thread + Diff analysieren, Vorschau-Karte, dann ausführen (ohne `gh` landet der PR-Text in der Zwischenablage) |
@@ -200,6 +207,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/copy` | Letzten Codeblock in die Zwischenablage kopieren |
 | `/undo` | Letzten Austausch zurücknehmen – inkl. Dateiänderungen des Turns (nach Rückfrage) |
 | `/rewind` | Nachrichten-Auswahl: Datei-Änderungen ab einer Nachricht rückgängig machen, bearbeiten, löschen, neu generieren oder kopieren (auch `Ctrl+E` oder `Esc Esc`) |
+| `/update` | Auf eine neue openKot-Version aktualisieren (git pull, build, link) |
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
 

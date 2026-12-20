@@ -273,6 +273,27 @@ function startMockOllama(): Promise<MockOllama> {
                 ].join("\n"),
           );
         }
+        // Rückfrage-Karte: askUser-Tool-Call, danach die Bestätigung.
+        if (/frag/i.test(userText)) {
+          return answer(
+            sinceLastUser.includes("askUser")
+              ? "Danke für die Antwort."
+              : [
+                  "Ich frage kurz nach.",
+                  "```json",
+                  JSON.stringify([
+                    {
+                      name: "askUser",
+                      arguments: {
+                        questions: [{ question: "Welche Sprache?", options: ["Deutsch", "Englisch"] }],
+                        allowCustom: false,
+                      },
+                    },
+                  ]),
+                  "```",
+                ].join("\n"),
+          );
+        }
         // Datei bearbeiten: Text-JSON-Tool-Call (wird vom Repair zu echten Calls).
         if (/bearbeite|edit/i.test(userText)) {
           return answer(
@@ -518,7 +539,51 @@ try {
   // Projekt-Symbol über den nativen Index finden (findSymbol-Tool).
   coding.send("Bitte finde das Symbol add\r");
   await coding.waitFor(() => coding.screen.text.includes("findSymbol"), "Mock-Modell ruft findSymbol auf", 15_000);
-  coding.send("Bitte bearbeite app.ts\r");
+
+  // Mehrstufige Rückfrage-Karte (askUser) erscheint und wird beantwortet.
+  coding.send("Bitte frag mich nach der Sprache\r");
+  await coding.waitFor(
+    () => coding.screen.text.includes("Welche Sprache?") && coding.screen.text.includes("Überspringen"),
+    "Rückfrage-Karte erscheint",
+    15_000,
+  );
+  coding.send("\r");
+  await coding.waitFor(
+    () => coding.screen.text.includes("Danke für die Antwort"),
+    "Antwort geht zurück ans Modell",
+    15_000,
+  );
+
+  // Plan Mode mit fertigem Plan: [Plan umsetzen] setzt ihn per Klick im Build Mode um.
+  coding.send("/plan\r");
+  await coding.waitFor(() => coding.screen.text.includes("Plan Mode"), "/plan schaltet den Plan Mode", 8000);
+  coding.send("Wie ist der Stand?\r");
+  await coding.waitFor(() => coding.screen.text.includes("Plan umsetzen"), "Pill [Plan umsetzen] erscheint", 15_000);
+  const pillRow = coding.screen.lines.findIndex((line) => line.includes("Plan umsetzen"));
+  if (pillRow >= 0) {
+    const pillColumn = coding.screen.lines[pillRow].indexOf("Plan umsetzen");
+    // Linksklick (SGR-Maus) mitten auf die Pill.
+    coding.send(`\x1b[<0;${pillColumn + 2};${pillRow + 1}M\x1b[<0;${pillColumn + 2};${pillRow + 1}m`);
+  }
+  await coding.waitFor(
+    () => coding.screen.text.includes("Setze diesen Plan um"),
+    "Klick auf [Plan umsetzen] startet den Plan im Build Mode",
+    8000,
+  );
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 700));
+
+  // @-Datei-Erwähnung: Tab übernimmt den Pfad, der Inhalt landet im Prompt.
+  const promptCountBefore = mock.prompts().length;
+  coding.send("@app");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
+  coding.send("\t");
+  await coding.waitFor(() => coding.screen.text.includes("@app.ts"), "Tab übernimmt app.ts", 8000);
+  coding.send(" Bitte bearbeite app.ts\r");
+  await coding.waitFor(
+    () => mock.prompts().slice(promptCountBefore).some((prompt) => prompt.includes("export function add")),
+    "@-Datei landet als Kontext im Prompt",
+    15_000,
+  );
   await coding.waitFor(
     () => readFileSync(join(coding.work, "app.ts"), "utf8").includes("const a = 2;"),
     "Mock-Modell bearbeitet app.ts über den Text-Tool-Call",
