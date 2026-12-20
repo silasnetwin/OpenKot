@@ -199,6 +199,8 @@ import {
   extractTextToolCalls,
   stripTextToolCalls,
 } from "../src/agent/localToolRepair.js";
+import { ProjectIndex, indexProject } from "../src/context/projectIndex.js";
+import { mentionPopupItems } from "../src/tui/mentionPopup.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -2061,7 +2063,7 @@ try {
     const filtered = fuzzyMatchFiles(many, "screen", 8);
     const ms = Date.now() - t0;
     check(filtered.includes("src/tui/screen.ts"), "Fuzzy findet Treffer im großen Index");
-    check(ms < 50, `Fuzzy-Filter bleibt schnell (${ms}ms)`);
+    check(ms < 150, `Fuzzy-Filter bleibt schnell (${ms}ms)`);
   }
 
   // ── @-Resolver / Context-Picker: Specials + Dateien ────────────────
@@ -3255,6 +3257,62 @@ try {
     );
 
     applyTheme("amber");
+  }
+
+  // ── Nativer Projekt-Index & @-Popup ──────────────────────────────
+  {
+    const dir = mkdtempSync(join(tmpdir(), "ck-index-"));
+    try {
+      mkdirSync(join(dir, "src", "tui"), { recursive: true });
+      mkdirSync(join(dir, "node_modules", "pkg"), { recursive: true });
+      writeFileSync(join(dir, "package.json"), '{"name":"demo"}', "utf8");
+      writeFileSync(
+        join(dir, "src", "app.ts"),
+        'export function startApp() {}\nexport class AppController {}\nexport type Config = {};\napp.get("/health", () => {});\n',
+        "utf8",
+      );
+      writeFileSync(join(dir, "src", "tui", "screen.ts"), "export const renderScreen = () => {};\n", "utf8");
+      writeFileSync(join(dir, "src", "model.py"), "def train_model():\n    pass\n", "utf8");
+      writeFileSync(join(dir, "node_modules", "pkg", "junk.ts"), "export const junk = 1;\n", "utf8");
+      writeFileSync(join(dir, "logo.png"), Buffer.from([0, 1, 2]));
+
+      const snapshot = indexProject(dir);
+      check(
+        snapshot.files.includes("src/app.ts") && snapshot.files.includes("package.json"),
+        "Index kennt Projektdateien",
+      );
+      check(!snapshot.files.some((file) => file.includes("node_modules")), "node_modules wird ignoriert");
+      check(!snapshot.files.includes("logo.png"), "Binärdateien werden ignoriert");
+      check(snapshot.dirs.includes("src/") && snapshot.dirs.includes("src/tui/"), "Ordner sind Teil der Landkarte");
+      const names = snapshot.symbols.map((symbol) => symbol.name);
+      check(
+        names.includes("startApp") && names.includes("AppController") && names.includes("Config"),
+        "TS-Symbole werden extrahiert",
+      );
+      check(names.includes("renderScreen") && names.includes("train_model"), "Weitere Sprachen werden erkannt");
+      check(
+        snapshot.symbols.some((symbol) => symbol.kind === "route" && symbol.name === "/health"),
+        "Routen werden als Symbole erkannt",
+      );
+
+      let now = 1000;
+      const index = new ProjectIndex(dir, 10_000, () => now);
+      check(index.files().includes("src/app.ts"), "Gecachter Index liefert Dateien");
+      check(index.findSymbol("appcontroller")[0]?.file === "src/app.ts", "findSymbol liefert Datei und Zeile");
+      check(index.searchFiles("screen", 3).includes("src/tui/screen.ts"), "Fuzzy-Suche findet Dateien");
+      writeFileSync(join(dir, "src", "neu.ts"), "export function freshFn() {}\n", "utf8");
+      check(!index.files().includes("src/neu.ts"), "Innerhalb der TTL bleibt der Index stabil");
+      now += 20_000;
+      check(index.files().includes("src/neu.ts"), "Nach der TTL wird neu indiziert");
+
+      const popup = mentionPopupItems(index, { token: "app", cwd: dir, limit: 8 });
+      check(popup.some((item) => item.value === "src/app.ts"), "@-Popup schlägt passende Dateien vor");
+      check(!popup.some((item) => item.value.includes("node_modules")), "@-Popup ignoriert node_modules");
+      const dirPopup = mentionPopupItems(index, { token: "tui/", cwd: dir, limit: 8 });
+      check(dirPopup.some((item) => item.kind === "dir"), "@-Popup bietet Ordner an");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

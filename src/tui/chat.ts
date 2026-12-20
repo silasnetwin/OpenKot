@@ -129,9 +129,10 @@ import {
   currentMention,
   expandAttachments,
   expandMentions,
-  repoFiles,
   type ContextAttachment,
 } from "../agent/smartContext.js";
+import { ProjectIndex } from "../context/projectIndex.js";
+import { mentionPopupItems } from "./mentionPopup.js";
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
@@ -206,7 +207,7 @@ import {
   handleAskKey,
   type AskState,
 } from "./askView.js";
-import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
+import { renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
 import { createDiffView, diffVisibleRows, renderDiffView, scrollDiffView, setDiffContent, type DiffFileEntry, type DiffViewState } from "./diffView.js";
@@ -593,6 +594,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const selectionRange = (): { start: number; end: number } | null => {
     if (selectionAnchor === null || selectionAnchor === cursor) return null;
     return { start: Math.min(selectionAnchor, cursor), end: Math.max(selectionAnchor, cursor) };
+  };
+
+  /** Nativer Projekt-Index pro Ordner: @-Popup ohne Git-Subprozess. */
+  const projectIndexes = new Map<string, ProjectIndex>();
+  const projectIndexFor = (folder: string): ProjectIndex => {
+    let index = projectIndexes.get(folder);
+    if (!index) {
+      index = new ProjectIndex(folder);
+      projectIndexes.set(folder, index);
+    }
+    return index;
   };
 
   const setInput = (
@@ -1520,7 +1532,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       screen.setGhost(null);
       return;
     }
-    const mention = mentionCompletion(inputValue, cursor, repoFiles(cwd));
+    const mention = mentionCompletion(inputValue, cursor, projectIndexFor(cwd).files());
     if (mention) {
       screen.setGhost(mention.ghost || null);
       return;
@@ -1551,7 +1563,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       return;
     }
     // Schon ein nacktes @ öffnet das Dropdown – Spezial-Pills zuerst.
-    const matches = pickContextItems({ token: mention.token, files: repoFiles(cwd), cwd, limit: 8 });
+    const matches = mentionPopupItems(projectIndexFor(cwd), { token: mention.token, cwd, limit: 8 });
     if (matches.length === 0) {
       screen.setInputHint(`@${mention.token} – keine Treffer`);
       closeMentionMenu();
@@ -6580,7 +6592,7 @@ Bei Konflikten gilt diese Datei.
           setInput(slash.completed, slash.completed.length);
           break;
         }
-        const mention = mentionCompletion(inputValue, cursor, repoFiles(cwd));
+        const mention = mentionCompletion(inputValue, cursor, projectIndexFor(cwd).files());
         if (mention) {
           setInput(mention.completed, mention.start + 1 + mention.matches[0].length);
           break;

@@ -88,7 +88,11 @@ export function fuzzyMatchScore(query: string, candidate: string): number | null
   const needle = query.toLowerCase();
   const hay = candidate.toLowerCase();
   if (!needle) return 0;
+  return scoreFuzzy(needle, hay);
+}
 
+/** Kern der Fuzzy-Bewertung – Eingaben sind bereits kleingeschrieben. */
+function scoreFuzzy(needle: string, hay: string): number | null {
   let score = 0;
   let hayIndex = 0;
   let lastMatch = -2;
@@ -132,9 +136,11 @@ export function fuzzyMatchFiles(files: readonly string[], query: string, limit =
   const exact = matchMention(files, normalized, limit);
   if (exact.length >= limit) return exact.slice(0, limit);
 
+  // Nadel einmal kleinschreiben statt pro Datei – hält große Indizes schnell.
+  const needle = normalized.toLowerCase();
   const scored: Array<{ file: string; score: number }> = [];
   for (const file of files) {
-    const score = fuzzyMatchScore(normalized, file.replace(/\\/g, "/"));
+    const score = scoreFuzzy(needle, file.replace(/\\/g, "/").toLowerCase());
     if (score !== null) scored.push({ file, score });
   }
   scored.sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file));
