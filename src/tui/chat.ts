@@ -242,6 +242,7 @@ import { createStreamRenderer, highlightCode } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
 import { checkOllama, detectServices, type ServiceStatus } from "./services.js";
 import { needsFirstRunSetup, prepareOllama } from "./setup.js";
+import { createProjectOkFile } from "../agent/projectProfile.js";
 import {
   createOnboardingState,
   handleOnboardingKey,
@@ -5078,6 +5079,7 @@ Bei Konflikten gilt diese Datei.
 
   // ── /init: Projekt-Profil oder AGENTS.md im aktuellen Ordner anlegen ─
   const INIT_OPTIONS = [
+    { id: "ok", label: "OK.md anlegen", detail: "Projektregeln + erkannte Build-/Test-Befehle" },
     { id: "profile", label: ".openkot/-Profil anlegen", detail: "SOUL.md (ergänzend) + MEMORY.md" },
     { id: "override", label: "SOUL.md als Override", detail: "ersetzt die globale Seele in diesem Projekt" },
     { id: "agents", label: "AGENTS.md anlegen", detail: "Projektregeln für den Agenten" },
@@ -5138,6 +5140,13 @@ Bei Konflikten gilt diese Datei.
               ? `AGENTS.md angelegt: ${shortenHome(result.path)}`
               : "AGENTS.md existiert bereits"
             : "AGENTS.md konnte nicht geschrieben werden";
+        } else if (option.id === "ok") {
+          const result = createProjectOkFile(cwd);
+          initPrompt.status = result.ok
+            ? result.created
+              ? `OK.md angelegt: ${shortenHome(result.path)}`
+              : "OK.md existiert bereits"
+            : "OK.md konnte nicht geschrieben werden";
         } else {
           const result = createProjectProfile(cwd, { override: option.id === "override" });
           initPrompt.status = result.ok

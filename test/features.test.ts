@@ -200,6 +200,7 @@ import {
   stripTextToolCalls,
 } from "../src/agent/localToolRepair.js";
 import { ProjectIndex, indexProject } from "../src/context/projectIndex.js";
+import { createProjectOkFile, detectProjectProfile, renderOkFile } from "../src/agent/projectProfile.js";
 import { mentionPopupItems } from "../src/tui/mentionPopup.js";
 import { renderCompactDiff } from "../src/tui/diffRenderer.js";
 import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "../src/agent/autoVerify.js";
@@ -3372,6 +3373,61 @@ try {
       !failedRun.ok && failedRun.report.includes("✗ test") && failedRun.report.includes("kaputt"),
       "Fehlgeschlagene Prüfung wird mit Ausgabe gemeldet",
     );
+  }
+
+  // ── OK.md/CLAUDE.md-Auto-Loader und /init-Profil ─────────────────
+  {
+    const rulesDir = mkdtempSync(join(tmpdir(), "ck-rules-"));
+    try {
+      writeFileSync(join(rulesDir, "OK.md"), "# Projekt\n- Antworte auf Deutsch\n", "utf8");
+      writeFileSync(join(rulesDir, "CLAUDE.md"), "Regel aus Claude\n", "utf8");
+      const rules = loadProjectRules(rulesDir);
+      check(rules.some((rule) => rule.source.endsWith("OK.md")), "OK.md wird automatisch geladen");
+      check(rules.some((rule) => rule.source.endsWith("CLAUDE.md")), "CLAUDE.md wird automatisch geladen");
+    } finally {
+      rmSync(rulesDir, { recursive: true, force: true });
+    }
+
+    const projectDir = mkdtempSync(join(tmpdir(), "ck-profile-"));
+    try {
+      writeFileSync(
+        join(projectDir, "package.json"),
+        JSON.stringify({
+          name: "demo-app",
+          scripts: { build: "tsc", test: "vitest", dev: "vite" },
+          dependencies: { react: "^19.0.0" },
+        }),
+        "utf8",
+      );
+      writeFileSync(join(projectDir, "tsconfig.json"), "{}", "utf8");
+      const profile = detectProjectProfile(projectDir);
+      check(
+        profile.name === "demo-app" && profile.language === "TypeScript" && profile.framework === "React",
+        "Profil erkennt Name, Sprache und Framework",
+      );
+      check(
+        profile.build === "npm run build" && profile.test === "npm test" && profile.dev === "npm run dev",
+        "Profil erkennt die Befehle",
+      );
+      const rendered = renderOkFile(profile);
+      check(
+        rendered.includes("# OK.md") && rendered.includes("npm run build") && rendered.includes("React"),
+        "OK.md enthält Projektinfos und Befehle",
+      );
+      const created = createProjectOkFile(projectDir);
+      check(created.ok && created.created && existsSync(join(projectDir, "OK.md")), "OK.md wird angelegt");
+      check(!createProjectOkFile(projectDir).created, "Bestehende OK.md wird nicht überschrieben");
+
+      const rustDir = mkdtempSync(join(tmpdir(), "ck-rust-"));
+      try {
+        writeFileSync(join(rustDir, "Cargo.toml"), "[package]\nname = \"demo\"\n", "utf8");
+        check(detectProjectProfile(rustDir).test === "cargo test", "Rust-Profil erkennt cargo test");
+      } finally {
+        rmSync(rustDir, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

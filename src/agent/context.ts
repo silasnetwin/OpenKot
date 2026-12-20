@@ -13,7 +13,7 @@ import {
   workingDiff,
 } from "../lib/git.js";
 
-const RULE_FILES = ["AGENTS.md", ".kotrules", ".kumpelrules"];
+const RULE_FILES = ["OK.md", "AGENTS.md", "CLAUDE.md", ".kotrules", ".kumpelrules"];
 /** AGENTS.md landet in jedem Request – kompakt halten, Details liest der Agent bei Bedarf. */
 const MAX_RULES_CHARS = 4_000;
 
@@ -436,8 +436,9 @@ export interface ProjectRules {
   source: string;
   content: string;
 }/**
- * Sucht AGENTS.md / .kotrules (inkl. Legacy .kumpelrules) im Arbeitsverzeichnis
- * und (falls verschieden) im Repo-Root. Mehrere gefundene Dateien werden kombiniert.
+ * Sucht OK.md / AGENTS.md / CLAUDE.md / .kotrules (inkl. Legacy .kumpelrules) im
+ * Arbeitsverzeichnis und (falls verschieden) im Repo-Root. Gefundene Dateien
+ * werden kombiniert und für lokale Modelle kompakt gekappt.
  */
 export function loadProjectRules(cwd = process.cwd()): ProjectRules[] {
   const dirs = [resolve(cwd)];
