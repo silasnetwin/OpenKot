@@ -179,7 +179,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/stats` | Detaillierte Session-Statistik (Tokens, Speed, TTFT, Kontext, Tools, Kosten) |
 | `/sidebar` | Live-Seitenleiste ein- oder ausblenden |
 | `/check` | Diff-Review starten |
-| `/commit` | Commit-Message generieren & bestätigen |
+| `/commit` | Commit-Message generieren & bestätigen (Enter committet, `P` committet + pusht, `E` bearbeitet, `Esc` bricht ab) |
 | `/pr` / `/ship` | Commit, Push & GitHub-PR: Thread + Diff analysieren, Vorschau-Karte, dann ausführen (ohne `gh` landet der PR-Text in der Zwischenablage) |
 | `/diff` | Farbiger Unified-Diff aller Änderungen als schwebendes Overlay (scrollbar, `[r]` lädt neu) |
 | `/branch <name>` | Thread-Branch: eigenen Git-Branch für den Tab anlegen oder wechseln |

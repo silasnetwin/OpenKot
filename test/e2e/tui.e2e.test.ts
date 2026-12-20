@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChildProcess } from "node:child_process";
-import { spawn } from "../../src/lib/proc.js";
+import { spawn, resolveOnPath, spawnSync } from "../../src/lib/proc.js";
 import { VirtualScreen } from "./virtualScreen.js";
 
 /**
@@ -48,6 +48,8 @@ function launch(
     ollamaMock?: string;
     /** Zusätzliche Felder für die config.json (z. B. Smart-Dual-Slots). */
     config?: Record<string, unknown>;
+    /** Zusätzliche PATH-Einträge für den gestarteten Prozess (z. B. Git). */
+    extraPath?: string[];
     /** Dateien vor dem Start in den Arbeitsordner legen. */
     prepare?: (work: string) => void;
   } = {},
@@ -109,7 +111,11 @@ function launch(
   writeFileSync(rejectionFile, "");
   env.OPENKOT_E2E_REJECTION_FILE = rejectionFile;
   // Minimaler PATH: kein Ollama/Git, damit der Test nichts Echtes startet.
-  env.PATH = `${dirname(process.execPath)}${delimiter}${process.env.SystemRoot ?? "C:\\Windows"}\\System32`;
+  env.PATH = [
+    ...(options.extraPath ?? []),
+    dirname(process.execPath),
+    `${process.env.SystemRoot ?? "C:\\Windows"}\\System32`,
+  ].join(delimiter);
 
   const child = spawn(process.execPath, [entry], {
     cwd: work,
@@ -180,6 +186,8 @@ interface MockOllama {
   chatCalls: () => number;
   /** Welche Modelle per /api/chat angefragt wurden (in Reihenfolge). */
   chatModels: () => string[];
+  /** Rohe /api/chat-Requests (JSON) – zeigt, was im Prompt ankam. */
+  prompts: () => string[];
   /** /api/generate-Aufrufe (Vorladen/Entladen) mit Modell und keep_alive. */
   generateCalls: () => Array<{ model?: string; keepAlive?: unknown }>;
   /** Geladene Modelle für die nächste /api/ps-Antwort setzen. */
@@ -196,13 +204,14 @@ interface MockOllama {
 function startMockOllama(): Promise<MockOllama> {
   let chatCalls = 0;
   const chatModels: string[] = [];
+  const prompts: string[] = [];
   const generateCalls: Array<{ model?: string; keepAlive?: unknown }> = [];
   let running: string[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
-      let body: { model?: string; keep_alive?: unknown; messages?: Array<{ role?: string }> } = {};
+      let body: { model?: string; keep_alive?: unknown; messages?: Array<{ role?: string; content?: unknown }> } = {};
       try {
         body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body) : {};
       } catch {
@@ -231,14 +240,22 @@ function startMockOllama(): Promise<MockOllama> {
       if (request.url === "/api/chat") {
         chatCalls++;
         chatModels.push(body.model ?? "");
+        prompts.push(JSON.stringify(body));
+        const messages = body.messages ?? [];
+        const lastUser = [...messages].reverse().find((message) => message.role === "user");
+        const userText = typeof lastUser?.content === "string" ? lastUser.content : "";
+        // Einfache Textaufträge (Begrüßung, Commit-Message) ohne Tool-Loop beantworten.
+        const plain = /hallo|commit|conventional/i.test(userText);
         // Planer-Modell: schlichte Textantwort – kein Tool-Loop nötig.
-        if (body.model === "mock-planner:3b") {
+        if (plain || body.model === "mock-planner:3b") {
+          const answer = /commit|conventional/i.test(userText)
+            ? "feat(e2e): Commit aus dem Smart-Git-Assistenten"
+            : "Plan: erst lesen, dann ändern.";
           response.writeHead(200, { "content-type": "application/x-ndjson" });
-          response.write(`${JSON.stringify({ message: { role: "assistant", content: "Plan: erst lesen, dann ändern." }, done: false })}\n`);
+          response.write(`${JSON.stringify({ message: { role: "assistant", content: answer }, done: false })}\n`);
           response.end(`${JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 })}\n`);
           return;
         }
-        const messages = body.messages ?? [];
         const hasToolResult = messages.some((message) => message.role === "tool");
         const hasAssistant = messages.some((message) => message.role === "assistant");
         const content = hasToolResult
@@ -270,6 +287,7 @@ function startMockOllama(): Promise<MockOllama> {
         url: `http://127.0.0.1:${port}`,
         chatCalls: () => chatCalls,
         chatModels: () => chatModels,
+        prompts: () => prompts,
         generateCalls: () => generateCalls,
         setRunning: (models) => {
           running = models;
@@ -579,6 +597,79 @@ try {
 } finally {
   dual.cleanup();
   await dualMock.close();
+}
+
+// j) Projektregeln & Smart-Git: /init legt OK.md an, OK.md landet im
+//    System-Prompt und /commit committet die vorgeschlagene Nachricht.
+const gitBinary = resolveOnPath("git");
+const rulesMock = await startMockOllama();
+const rules = launch(100, 30, {
+  ollamaMock: rulesMock.url,
+  extraPath: gitBinary ? [dirname(gitBinary)] : [],
+  prepare: (work) => {
+    writeFileSync(join(work, "app.ts"), "const a = 1;\n");
+    if (!gitBinary) return;
+    const git = (args: string[]): void => {
+      spawnSync(gitBinary, args, { cwd: work, stdio: "ignore" });
+    };
+    git(["init", "-q"]);
+    git(["config", "user.name", "E2E Test"]);
+    git(["config", "user.email", "e2e@example.test"]);
+  },
+});
+try {
+  await rules.waitFor(() => rules.screen.text.includes("Frage, Aufgabe"), "Projektregeln-Chat startet", 15_000);
+
+  // /init: erste Option legt eine maßgeschneiderte OK.md an.
+  rules.send("/init\r");
+  await rules.waitFor(() => rules.screen.text.includes("PROJEKT INITIALISIEREN"), "/init öffnet das Projekt-Menü", 8000);
+  rules.send("\r");
+  await rules.waitFor(() => existsSync(join(rules.work, "OK.md")), "/init legt OK.md an", 8000);
+  await rules.waitFor(() => rules.screen.text.includes("OK.md angelegt"), "/init meldet die angelegte OK.md", 8000);
+  rules.send("\x1b");
+  await rules.waitFor(() => !rules.screen.text.includes("PROJEKT INITIALISIEREN"), "/init-Menü schließt", 8000);
+
+  // OK.md-Auto-Loader: der Marker steht im nächsten Modell-Request.
+  writeFileSync(join(rules.work, "OK.md"), "# OK.md\n\n- MARKER-E2E: Antworte immer auf Deutsch.\n", "utf8");
+  const promptCount = rulesMock.prompts().length;
+  rules.send("Hallo\r");
+  await rules.waitFor(
+    () => rulesMock.prompts().slice(promptCount).some((prompt) => prompt.includes("MARKER-E2E")),
+    "OK.md-Regeln landen im System-Prompt",
+    15_000,
+  );
+
+  // /commit: Diff analysieren, Message vorschlagen, nach Bestätigung committen.
+  if (gitBinary) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 600));
+    rules.send("/commit\r");
+    await rules.waitFor(
+      () => rules.screen.text.includes("COMMIT") && rules.screen.text.includes("feat(e2e)"),
+      "/commit zeigt die Bestätigungskarte mit der Message",
+      15_000,
+    );
+    rules.send("\r");
+    await rules.waitFor(
+      () => {
+        try {
+          return readFileSync(join(rules.work, ".git", "COMMIT_EDITMSG"), "utf8").includes("feat(e2e)");
+        } catch {
+          return false;
+        }
+      },
+      "/commit führt den Commit aus",
+      15_000,
+    );
+  }
+
+  check(!/\p{Emoji_Presentation}/u.test(rules.screen.text), "Keine Emojis im Projektregeln-Durchlauf");
+  rules.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  rules.send("\x03");
+  check((await rules.waitExit(5000)) === 0, "Projektregeln-Durchlauf endet sauber");
+} finally {
+  rules.cleanup();
+  await rulesMock.close();
 }
 
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);

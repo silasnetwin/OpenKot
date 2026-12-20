@@ -210,6 +210,7 @@ import {
 } from "../src/agent/localToolRepair.js";
 import { ProjectIndex, indexProject } from "../src/context/projectIndex.js";
 import { createProjectOkFile, detectProjectProfile, renderOkFile } from "../src/agent/projectProfile.js";
+import { extractCommitMessage } from "../src/commands/commit.js";
 import { mentionPopupItems } from "../src/tui/mentionPopup.js";
 import { renderCompactDiff } from "../src/tui/diffRenderer.js";
 import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "../src/agent/autoVerify.js";
@@ -3653,6 +3654,31 @@ try {
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }
+  }
+
+  // ── Commit-Message-Extraktion (Smart-Git-Assistent) ─────────────────
+  {
+    check(
+      extractCommitMessage("feat(tui): neuer Commit-Dialog") === "feat(tui): neuer Commit-Dialog",
+      "Commit-Message bleibt unverändert",
+    );
+    check(
+      extractCommitMessage("Hier ist meine Message:\n\n- `fix: Eingabe mit Umlauten`\n") === "fix: Eingabe mit Umlauten",
+      "Commit-Message wird aus Fließtext und Backticks gezogen",
+    );
+    check(
+      extractCommitMessage("Vorschlag:\nchore: aufräumen\nZusatz ohne Typ") === "chore: aufräumen",
+      "Conventional-Commit-Zeile gewinnt gegen beliebigen Text",
+    );
+    check(
+      extractCommitMessage("refactor: doppelt\n\nrefactor: letzte gewinnt") === "refactor: letzte gewinnt",
+      "die letzte Conventional-Zeile gewinnt",
+    );
+    check(extractCommitMessage("   \n```\n```") === null, "leere Antwort ergibt keine Commit-Message");
+    check(
+      extractCommitMessage("\u001b[32mdocs: readme\u001b[0m") === "docs: readme",
+      "ANSI-Codes werden aus der Commit-Message entfernt",
+    );
   }
 
   // ── Sessions: crash-sicheres Speichern (Temp-Datei + atomares Umbenennen) ──

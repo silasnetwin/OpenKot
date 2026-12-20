@@ -7437,6 +7437,11 @@ Bei Konflikten gilt diese Datei.
         handleDiffKey(key);
         continue;
       }
+      // Commit-Karte: Enter committet, P committet + pusht, E bearbeitet, Esc bricht ab.
+      if (commitView) {
+        await handleCommitKey(key);
+        continue;
+      }
       if (harnessView) {
         handleHarnessKey(key);
         continue;
