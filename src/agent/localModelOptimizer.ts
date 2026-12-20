@@ -38,17 +38,69 @@ export function detectParameterSize(model: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+/** "7.6B" / "120b" / "500m" (z. B. aus Ollama /api/show) -> Milliarden Parameter. */
+export function parseParameterSizeLabel(label: string | null | undefined): number | null {
+  if (!label) return null;
+  const match = /(\d+(?:[.,]\d+)?)\s*([bm])\b/i.exec(label);
+  if (!match) return null;
+  const value = Number(match[1].replace(",", "."));
+  if (!Number.isFinite(value) || value <= 0) return null;
+  return match[2].toLowerCase() === "m" ? value / 1000 : value;
+}
+
+/** Vom Ollama-Server gelernte Modell-Details (Familie/Größe aus /api/show). */
+interface KnownModelDetails {
+  family?: ModelFamily;
+  parametersB?: number;
+}
+const knownDetails = new Map<string, KnownModelDetails>();
+/** Erkannter Grafikspeicher (Bytes), sobald ein Hardware-Scan ihn geliefert hat. */
+let knownVramBytes: number | null = null;
+
+function modelKey(model: string): string {
+  return model.trim().toLowerCase();
+}
+
+/**
+ * Merkt sich Details, die der Ollama-Server über /api/show verrät – nötig für
+ * Modelle, deren Name keine Familie oder Größe enthält (z. B. hf.co-Repos).
+ */
+export function rememberModelDetails(
+  model: string,
+  details: { family?: string | null; parametersB?: number | null },
+): void {
+  const family = details.family ? detectModelFamily(details.family) : "unknown";
+  const entry: KnownModelDetails = {};
+  if (family !== "unknown") entry.family = family;
+  if (typeof details.parametersB === "number" && details.parametersB > 0) {
+    entry.parametersB = details.parametersB;
+  }
+  if (Object.keys(entry).length > 0) knownDetails.set(modelKey(model), entry);
+}
+
+/** Merkt sich den VRAM eines Hardware-Scans – die Optimierung nutzt ihn danach. */
+export function rememberVramBytes(bytes: number | null | undefined): void {
+  if (typeof bytes === "number" && bytes > 0) knownVramBytes = bytes;
+}
+
+/** Nur für Tests: gelernte Details und VRAM zurücksetzen. */
+export function clearModelOptimizerCache(): void {
+  knownDetails.clear();
+  knownVramBytes = null;
+}
+
 /**
  * Sicheres Kontextfenster: groß genug für echte Codebasen, klein genug gegen
- * OOM. VRAM (Bytes) hat Vorrang, sonst entscheidet die Modellgröße.
+ * OOM. VRAM (Bytes) hat Vorrang, sonst entscheidet die Modellgröße. Große
+ * Modelle bekommen auch bei viel VRAM weniger Kontext – der KV-Cache wächst
+ * mit den Parametern.
  */
 export function recommendedNumCtx(input: { vramBytes?: number | null; parametersB?: number | null }): number {
+  const params = input.parametersB ?? 7;
   const vramGb = (input.vramBytes ?? 0) / 1024 ** 3;
-  if (vramGb >= 16) return 32_768;
+  if (vramGb >= 16) return params <= 14 ? 32_768 : 16_384;
   if (vramGb >= 8) return 16_384;
   if (vramGb > 0) return 8_192;
-  // Ohne VRAM-Angabe konservativ nach Modellgröße.
-  const params = input.parametersB ?? 7;
   return params <= 9 ? 16_384 : 8_192;
 }
 
@@ -77,13 +129,15 @@ export function optimizeLocalModel(
   model: string,
   options: { vramBytes?: number | null; mode?: "build" | "plan" } = {},
 ): LocalModelProfile {
-  const family = detectModelFamily(model);
-  const parametersB = detectParameterSize(model);
+  const learned = knownDetails.get(modelKey(model));
+  const fromName = detectModelFamily(model);
+  const family = fromName !== "unknown" ? fromName : (learned?.family ?? "unknown");
+  const parametersB = detectParameterSize(model) ?? learned?.parametersB ?? null;
   const sampling = codingSampling(options.mode);
   return {
     family,
     parametersB,
-    numCtx: recommendedNumCtx({ vramBytes: options.vramBytes, parametersB }),
+    numCtx: recommendedNumCtx({ vramBytes: options.vramBytes ?? knownVramBytes, parametersB }),
     ...sampling,
   };
 }

@@ -181,11 +181,14 @@ import {
   getRunningOllamaModels,
   listOllamaTags,
   ollamaCommand,
+  parseOllamaShow,
+  showOllamaModel,
   smallestOllamaModels,
   stopOllamaModels,
   warmOllamaModel,
 } from "../src/agent/ollamaManager.js";
 import {
+  clearModelOptimizerCache,
   codingSampling,
   compactSchema,
   compactToolDescription,
@@ -193,6 +196,8 @@ import {
   detectParameterSize,
   optimizeLocalModel,
   recommendedNumCtx,
+  rememberModelDetails,
+  rememberVramBytes,
 } from "../src/agent/localModelOptimizer.js";
 import {
   editFileContextHelp,
@@ -1802,8 +1807,8 @@ try {
     check(
       resolved instanceof OllamaChatModel &&
         resolved.settings.think === false &&
-        resolved.settings.numCtx === 32_768,
-      "Ollama nutzt den nativen Provider (Think AUS, 32k Haupt-Kontext)",
+        resolved.settings.numCtx === undefined,
+      "Ollama nutzt den nativen Provider (Think AUS, Kontext wählt der Optimizer)",
     );
     const customCtx = resolveModel({
       provider: "ollama",
@@ -2884,6 +2889,68 @@ try {
     }
   }
 
+  // ── Ollama: eingebettete Text-Tool-Calls werden echte tool_calls ──
+  {
+    const originalFetch = globalThis.fetch;
+    const chatBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+      const target = String(url);
+      if (!target.endsWith("/api/chat")) throw new Error(`Unerwarteter Request: ${target}`);
+      chatBodies.push(JSON.parse(String(init?.body)));
+      return new Response(
+        JSON.stringify({
+          message: { content: '```json\n{"name":"writeFile","arguments":{"path":"a.txt","content":"hi"}}\n```' },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+    try {
+      clearModelOptimizerCache();
+      const model = createOllamaChatModel("qwen2.5-coder:7b", { baseURL: "http://127.0.0.1:11434" });
+      const result = await model.doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: "schreib a.txt" }] }],
+        tools: [
+          {
+            type: "function",
+            name: "writeFile",
+            description: "Schreibt eine Datei. ".repeat(20),
+            inputSchema: { type: "object", properties: { path: { type: "string", description: "x".repeat(120) } } },
+          },
+        ],
+      } as never);
+      let toolName = "";
+      let toolInput = "";
+      for (const part of result.content) {
+        if (part.type === "tool-call") {
+          toolName = part.toolName;
+          toolInput = part.input;
+        }
+      }
+      check(
+        toolName === "writeFile" && JSON.parse(toolInput).path === "a.txt",
+        "Eingebetteter JSON-Tool-Call wird ein echter tool_call",
+      );
+      check(!JSON.stringify(result.content).includes("```json"), "Tool-Block verschwindet aus dem sichtbaren Text");
+      check(
+        (chatBodies[0]?.options as Record<string, unknown>).num_ctx === 16_384,
+        "Ohne Nutzer-Einstellung wählt der Optimizer num_ctx (7B -> 16k)",
+      );
+      const sentTool = (
+        chatBodies[0]?.tools as Array<{
+          function: { description: string; parameters: { properties: { path: { description: string } } } };
+        }>
+      )[0];
+      check(
+        sentTool.function.description.length <= 90 &&
+          sentTool.function.parameters.properties.path.description.length === 60,
+        "Tool-Beschreibung und Schema werden für lokale Modelle komprimiert",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+      clearModelOptimizerCache();
+    }
+  }
+
   // ── Ollama-Verwaltung: ps, list, stop, warm über HTTP (ohne Subprozess) ──
   {
     const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
@@ -2923,6 +2990,29 @@ try {
     check(calls.at(-1)?.body?.keep_alive === "10m", "warm lädt mit keep_alive 10m vor");
     const stoppedLines = await ollamaCommand("stop", undefined, fakeFetch);
     check(stoppedLines[0].includes("✓ Ollama-Speicher freigegeben"), "/ollama stop meldet freigegebenen Speicher");
+
+    // /api/show: Familie und Parameter für den Optimizer.
+    const shown = parseOllamaShow({
+      details: { family: "qwen2", parameter_size: "7.6B" },
+      model_info: { "general.parameter_count": 7_615_000_000 },
+    });
+    check(
+      shown.family === "qwen2" && Math.round(shown.parametersB ?? 0) === 8,
+      "/api/show liefert Familie und Parameterzahl",
+    );
+    check(
+      parseOllamaShow({ details: { family: "llama", parameter_size: "8B" } }).parametersB === 8,
+      "parameter_size ist der Fallback ohne parameter_count",
+    );
+    const showFetch = (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ details: { family: "gemma3", parameter_size: "12B" } }),
+    })) as never;
+    check(
+      (await showOllamaModel("gemma3:12b", undefined, showFetch)).parametersB === 12,
+      "showOllamaModel fragt den Server ab",
+    );
   }
 
   // ── Local-Model-Optimizer: Familie, Größe, Kontext, Sampling ──────
@@ -2940,6 +3030,21 @@ try {
     check(recommendedNumCtx({ vramBytes: 8 * 1024 ** 3 }) === 16_384, "8 GB VRAM -> 16k Kontext");
     check(recommendedNumCtx({ vramBytes: 4 * 1024 ** 3 }) === 8_192, "Kleine GPU -> 8k Kontext");
     check(recommendedNumCtx({ parametersB: 7 }) === 16_384, "Ohne VRAM entscheidet die Modellgröße");
+    check(
+      recommendedNumCtx({ vramBytes: 16 * 1024 ** 3, parametersB: 70 }) === 16_384,
+      "Riesiges Modell bekommt trotz 16 GB VRAM nur 16k (KV-Cache)",
+    );
+    check(recommendedNumCtx({ parametersB: 70 }) === 8_192, "Ohne VRAM: großes Modell -> 8k");
+    // /api/show-Details und VRAM werden gelernt, wenn der Name nichts verrät.
+    rememberModelDetails("geheim:latest", { family: "qwen2", parametersB: 32 });
+    rememberVramBytes(16 * 1024 ** 3);
+    const learned = optimizeLocalModel("geheim:latest");
+    check(
+      learned.family === "qwen" && learned.parametersB === 32 && learned.numCtx === 16_384,
+      "Gelernte Server-Details und VRAM fließen ins Profil",
+    );
+    clearModelOptimizerCache();
+    check(optimizeLocalModel("geheim:latest").family === "unknown", "Cache leeren vergisst Server-Details");
     const profile = optimizeLocalModel("qwen2.5-coder:14b", { vramBytes: 10 * 1024 ** 3 });
     check(
       profile.family === "qwen" && profile.parametersB === 14 && profile.numCtx === 16_384,

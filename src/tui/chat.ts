@@ -124,7 +124,8 @@ import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
 import { listOllamaModels, pullOllamaModel } from "../agent/ollama.js";
-import { ollamaCommand } from "../agent/ollamaManager.js";
+import { ollamaCommand, showOllamaModel } from "../agent/ollamaManager.js";
+import { rememberModelDetails, rememberVramBytes } from "../agent/localModelOptimizer.js";
 import {
   collectAutoContext,
   currentMention,
@@ -2621,6 +2622,8 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     screen.renderNow();
     void scanHardware(ollamaBaseURL(config))
       .then((hardware) => {
+        // VRAM für den Local-Model-Optimizer merken (num_ctx-Wahl).
+        rememberVramBytes(hardware.gpu.vramBytes);
         if (!setupWizard) return;
         applyHardwareScan(setupWizard, hardware, recommendModel(hardware));
         screen.scheduleRender();
@@ -4278,6 +4281,12 @@ Bei Konflikten gilt diese Datei.
     try {
       if (provider === "ollama") await prepareOllama(nextConfig, false);
       await testConnection(nextConfig);
+      if (provider === "ollama") {
+        // Familie/Parameter vom Server lernen – der Optimizer nutzt sie,
+        // wenn der Modellname sie nicht verrät. Fehler sind hier egal.
+        const details = await showOllamaModel(model, ollamaBaseURL(nextConfig)).catch(() => null);
+        if (details) rememberModelDetails(model, details);
+      }
       const nextModel = resolveModel(nextConfig);
       saveConfig(nextConfig);
       config = nextConfig;

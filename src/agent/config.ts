@@ -699,7 +699,9 @@ function resolveModelBase(config: CkConfig, overrideModel?: string): LanguageMod
       return createOllamaChatModel(modelId, {
         baseURL: ollamaBaseURL(config),
         think: thinkEnabled(config),
-        numCtx: config.ollamaNumCtx ?? 32_768,
+        // Nur ein ausdrücklich gesetzter Wert gewinnt – sonst wählt der
+        // Local-Model-Optimizer das Kontextfenster nach VRAM und Modellgröße.
+        numCtx: config.ollamaNumCtx,
       });
   }
 }

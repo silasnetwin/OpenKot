@@ -1,8 +1,11 @@
 /**
  * Selbstständige Ollama-Verwaltung über die lokale HTTP-API – ganz ohne
  * Subprozesse (also ohne aufblitzende Konsolenfenster): Modelle anzeigen,
- * aus dem VRAM entladen (keep_alive: 0) und gezielt vorladen.
+ * aus dem VRAM entladen (keep_alive: 0), gezielt vorladen und per /api/show
+ * vermessen.
  */
+
+import { parseParameterSizeLabel } from "./localModelOptimizer.js";
 
 export type FetchLike = (
   input: string,
@@ -20,6 +23,14 @@ export interface OllamaRunningModel {
 export interface OllamaInstalledModel {
   name: string;
   size: number;
+}
+
+/** Was /api/show über ein Modell verrät (für den Local-Model-Optimizer). */
+export interface OllamaModelDetails {
+  /** Familie laut Server, z. B. "qwen2" oder "llama". */
+  family: string | null;
+  /** Parameter in Milliarden (aus general.parameter_count oder "7.6B"). */
+  parametersB: number | null;
 }
 
 const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
@@ -67,6 +78,39 @@ export async function listOllamaTags(baseURL?: string, fetchImpl?: FetchLike): P
     name: entry.name ?? entry.model ?? "?",
     size: entry.size ?? 0,
   }));
+}
+
+/**
+ * Antwort von POST /api/show auswerten: Familie und Parameterzahl. Der
+ * Parameter-Count aus model_info ist exakt, details.parameter_size ("7.6B")
+ * dient als Fallback.
+ */
+export function parseOllamaShow(payload: unknown): OllamaModelDetails {
+  const record = (payload && typeof payload === "object" ? payload : {}) as {
+    details?: { family?: string; parameter_size?: string };
+    model_info?: Record<string, unknown>;
+  };
+  const count = record.model_info?.["general.parameter_count"];
+  const fromCount = typeof count === "number" && count > 0 ? count / 1e9 : null;
+  return {
+    family: record.details?.family ?? null,
+    parametersB: fromCount ?? parseParameterSizeLabel(record.details?.parameter_size),
+  };
+}
+
+/** Familie/Parameter eines installierten Modells vom Server holen (POST /api/show). */
+export async function showOllamaModel(
+  model: string,
+  baseURL?: string,
+  fetchImpl?: FetchLike,
+): Promise<OllamaModelDetails> {
+  const response = await fetchOf(fetchImpl)(`${apiBase(baseURL)}/api/show`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ model }),
+  });
+  if (!response.ok) throw new Error(`Ollama /api/show fehlgeschlagen (HTTP ${response.status})`);
+  return parseOllamaShow(await response.json());
 }
 
 /** Ein Modell (oder alle geladenen) sofort aus dem Speicher entladen. */
