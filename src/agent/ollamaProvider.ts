@@ -12,6 +12,12 @@ import type {
   SharedV4FileData,
 } from "@ai-sdk/provider";
 
+/** Text eines VRAM-/OOM-Fehlers von llama-server. */
+const OUT_OF_MEMORY =
+  /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory/i;
+/** Reduzierter Kontext für den einen OOM-Retry. */
+const REDUCED_NUM_CTX = 8192;
+
 /**
  * Nativer Ollama-Chat-Provider über POST /api/chat.
  *
@@ -239,11 +245,11 @@ export class OllamaChatModel implements LanguageModelV4 {
   /** sendet den Request; bei einem alten Ollama ohne `think` wird einmal ohne retryt. */
   private async request(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
     const url = this.chatUrl();
-    const send = (withThink: boolean): Promise<Response> =>
+    const send = (withThink: boolean, payload: Record<string, unknown> = body): Promise<Response> =>
       fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(withThink ? { ...body, think: this.settings.think } : body),
+        body: JSON.stringify(withThink ? { ...payload, think: this.settings.think } : payload),
         signal,
       });
 
@@ -261,6 +267,21 @@ export class OllamaChatModel implements LanguageModelV4 {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
+      // VRAM-Fehler: genau EIN Versuch mit reduziertem Kontext (8192), danach
+      // sofort abbrechen – jeder weitere Retry startet llama-server neu.
+      const currentCtx = Number((body.options as Record<string, unknown> | undefined)?.num_ctx ?? 0);
+      if (response.status === 500 && OUT_OF_MEMORY.test(text) && currentCtx !== REDUCED_NUM_CTX) {
+        const slim: Record<string, unknown> = {
+          ...body,
+          options: { ...((body.options as Record<string, unknown> | undefined) ?? {}), num_ctx: REDUCED_NUM_CTX },
+        };
+        response = await send(useThink, slim);
+        if (response.ok) return response;
+        const retryText = await response.text().catch(() => "");
+        throw new Error(
+          `Ollama HTTP ${response.status}${retryText ? `: ${retryText.slice(0, 500)}` : ""}`,
+        );
+      }
       throw new Error(`Ollama HTTP ${response.status}${text ? `: ${text.slice(0, 500)}` : ""}`);
     }
     return response;

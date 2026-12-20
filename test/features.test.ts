@@ -2764,6 +2764,59 @@ try {
     check(isOllamaOutOfMemoryError(wrapped), "VRAM-Fehler wird auch in cause erkannt");
   }
 
+  // ── Ollama OOM: genau ein Retry mit num_ctx 8192, danach Abbruch ──
+  {
+    const originalFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    let calls = 0;
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+      calls++;
+      bodies.push(JSON.parse(String(init?.body)));
+      if (calls === 1) {
+        return new Response('{"error":"llama-server reported out-of-memory: cudaMalloc failed"}', {
+          status: 500,
+        });
+      }
+      return new Response(JSON.stringify({ message: { content: "ok" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      const model = createOllamaChatModel("qwen3.5:9b", { baseURL: "http://127.0.0.1:11434", numCtx: 32768 });
+      const result = await model.doGenerate({
+        prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      } as never);
+      check(JSON.stringify(result.content).includes("ok"), "OOM-Retry liefert die Antwort");
+      check(calls === 2, "Genau ein Retry bei VRAM-Fehler");
+      check((bodies[1].options as Record<string, unknown>).num_ctx === 8192, "Retry nutzt num_ctx 8192");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Auch der reduzierte Kontext reicht nicht: sofort abbrechen, keine dritte Anfrage.
+    let failingCalls = 0;
+    globalThis.fetch = (async () => {
+      failingCalls++;
+      return new Response('{"error":"llama-server reported out-of-memory: cudaMalloc failed"}', {
+        status: 500,
+      });
+    }) as typeof fetch;
+    try {
+      const model = createOllamaChatModel("qwen3.5:9b", { baseURL: "http://127.0.0.1:11434", numCtx: 32768 });
+      let failure: unknown;
+      try {
+        await model.doGenerate({ prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }] } as never);
+      } catch (error) {
+        failure = error;
+      }
+      check(failingCalls === 2, "Nach dem reduzierten Kontext gibt es keinen weiteren Versuch");
+      check(describeAgentError(failure) === OLLAMA_VRAM_HINT, "Endgültiger VRAM-Fehler wird verständlich gemeldet");
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
   // ── Theme-System & Settings-Modal ─────────────────────────────────
   {
     check(THEME_NAMES.length === 4, "Vier Theme-Presets");
