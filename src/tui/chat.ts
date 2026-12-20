@@ -500,6 +500,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   /** Offenes Kontext-Menü an einer User-Nachricht. */
   let userMenu: { turnId: number; index: number } | null = null;
   let flashTimer: NodeJS.Timeout | null = null;
+  /** Entprellt die Resize-Flut beim Maximieren unter Windows Terminal. */
+  let resizeTimer: NodeJS.Timeout | null = null;
 
   /** Turns des aktiven Tabs (für Edit/Löschen/Neu) + stabile IDs. */
   let turns: TurnRecord[] = [];
@@ -6654,12 +6656,16 @@ Bei Konflikten gilt diese Datei.
   // Fremde SDK-Ausgaben (console.warn/stderr, z. B. „AI SDK Warning“) landen
   // im Debug-Log statt mitten im TUI-Grid – nur während der Alt-Screen aktiv ist.
   const disposeConsoleGuard = installConsoleGuard();
-  // Bei jeder Größenänderung sofort neu layouten und komplett neu zeichnen.
+  // Bei jeder Größenänderung neu layouten – kurz entprellt, weil Windows
+  // Terminal beim Maximieren mehrere Events in Folge feuert.
   const offResize = term.onResizeEvent(() => {
-    // Nach einem Resize kann das Maus-Tracking verloren gehen – erneut setzen.
-    term.ensureMouseTracking();
-    screen.invalidate();
-    screen.renderNow();
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      resizeTimer = null;
+      // Nach einem Resize kann das Maus-Tracking verloren gehen – erneut setzen.
+      term.ensureMouseTracking();
+      screen.resetView();
+    }, 25);
   });
   // Änderungen regelmäßig auffrischen – nur wenn gerade nichts läuft.
   changesInterval = setInterval(() => {
@@ -6928,6 +6934,9 @@ Bei Konflikten gilt diese Datei.
       const key = await term.nextKey();
       if (!key) break;
 
+      // Falls Windows Terminal die Größe ohne resize-Event ändert: voller Reset.
+      if (term.takeResized()) screen.resetView();
+
       if (confirmResolver) {
         if (key.name === "char" && (key.text === "j" || key.text === "y")) resolveConfirm("yes");
         else if (key.name === "char" && key.text === "n") resolveConfirm("no");
@@ -7085,6 +7094,7 @@ Bei Konflikten gilt diese Datei.
     if (changesTimer) clearTimeout(changesTimer);
     if (subAgentTimer) clearInterval(subAgentTimer);
     if (flashTimer) clearTimeout(flashTimer);
+    if (resizeTimer) clearTimeout(resizeTimer);
     cancelEdgeArrow();
     process.removeListener("exit", onExit);
 

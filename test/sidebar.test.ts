@@ -1871,4 +1871,51 @@ function check(condition: boolean, label: string): void {
   check(snippet.length > 0 && !snippet.includes("pasteFromClipboard"), "Bracketed Paste liest die Zwischenablage nicht extra");
 }
 
+// 22) Resize: voller Diff-Reset und Neuzeichnen auf der neuen Breite.
+{
+  let columns = 60;
+  let resized = false;
+  const term = {
+    size: () => ({ columns, rows: 20 }),
+    takeResized: () => {
+      const value = resized;
+      resized = false;
+      return value;
+    },
+  } as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const screen = new Screen(term, stats, { title: "Resize" });
+  screen.writeLine("Hallo");
+  const written: string[] = [];
+  const originalWrite = process.stdout.write.bind(process.stdout);
+  (process.stdout as unknown as { write: unknown }).write = (chunk: unknown) => {
+    written.push(String(chunk));
+    return true;
+  };
+  try {
+    screen.renderNow();
+    written.length = 0;
+    columns = 120;
+    screen.resetView();
+    const output = written.join("");
+    check(output.includes("\x1b[2J\x1b[3J\x1b[H"), "Resize leert den Bildschirm inklusive Scrollback");
+    check(
+      screen.compose().every((line) => visibleWidth(line) === 120),
+      "Layout nutzt nach dem Resize die volle neue Breite",
+    );
+
+    // Poll-Pfad: Größenänderung ohne resize-Event wird beim Render erkannt.
+    written.length = 0;
+    columns = 90;
+    resized = true;
+    screen.renderNow();
+    check(
+      written.join("").includes("\x1b[2J\x1b[3J\x1b[H"),
+      "Größenänderung ohne Event erzwingt ebenfalls einen Voll-Reset",
+    );
+  } finally {
+    (process.stdout as unknown as { write: typeof originalWrite }).write = originalWrite;
+  }
+}
+
 console.log(`\n✓ ${checks} Checks bestanden`);

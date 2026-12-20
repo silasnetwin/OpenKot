@@ -22,11 +22,22 @@ const GENERIC_OPTION =
 const MAX_OPTIONS = 4;
 const MAX_QUESTIONS = 4;
 
-/** Entfernt Anführungszeichen, Spiegelstriche und Leerraum um ein Label. */
-function cleanLabel(raw: string): string {
+/** Entfernt Markdown-Betonung (**fett**, *kursiv*, `code`) aus Text. */
+export function cleanMarkdownText(raw: string): string {
   return raw
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/(^|[\s(])\*(?!\s)(.+?)\*(?=$|[\s).,;:!?])/g, "$1$2")
+    .replace(/(^|[\s(])_(?!\s)(.+?)_(?=$|[\s).,;:!?])/g, "$1$2")
+    .replace(/`([^`]+)`/g, "$1")
+    .trim();
+}
+
+/** Entfernt Anführungszeichen, Markdown-Betonung, Spiegelstriche und Leerraum um ein Label. */
+function cleanLabel(raw: string): string {
+  return cleanMarkdownText(raw)
     .replace(/^["'„‚«»]+/, "")
-    .replace(/["'“’«».,;]+$/, "")
+    .replace(/["'“’«».,;:]+$/, "")
     .replace(/\s+\(.*\)$/, "")
     .trim();
 }
@@ -55,7 +66,7 @@ export function extractQuestionsFromAssistantText(
       (askedForQuestions || introAsks || questionMatch[2].includes("?") || /:$/.test(questionMatch[2]))
     ) {
       if (current) questions.push(current);
-      current = { question: questionMatch[2].trim(), options: [] };
+      current = { question: cleanMarkdownText(questionMatch[2]).replace(/:\s*$/, ""), options: [] };
       continue;
     }
     if (!current) continue;

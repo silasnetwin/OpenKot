@@ -718,6 +718,15 @@ try {
       extractQuestionsFromAssistantText("Verwende Code mit Vorsicht.\n1. Schritt eins\n* Detail a\n* Detail b") === null,
       "Ohne Frage-Kontext bleibt eine nummerierte Liste Prosa",
     );
+
+    // Markdown-Betonung aus Frage und Optionen entfernen.
+    const styledQuestions = extractQuestionsFromAssistantText(
+      "Hier sind meine Fragen:\n1. **Design-Stil:**\n* *Minimalistisch & clean*:\n* **Warm & gemütlich**\n* `Modern`",
+    );
+    check(styledQuestions?.[0].question === "Design-Stil", "Sternchen in der Frage werden entfernt");
+    check(styledQuestions?.[0].options[0].label === "Minimalistisch & clean", "Kursiv-Sternchen in Optionen werden entfernt");
+    check(styledQuestions?.[0].options[1].label === "Warm & gemütlich", "Fett-Markierung wird entfernt");
+    check(styledQuestions?.[0].options[2].label === "Modern", "Backticks werden entfernt");
     check(
       detectPlanInText("1. Design/Look & Feel\n• Minimalistisch?\n• Warm?\n2. Zielgruppe\n• Dev\n• User") === null,
       "Rückfrage-Listen landen nicht als TASKS in der Sidebar",

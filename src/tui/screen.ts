@@ -1809,7 +1809,8 @@ export class Screen {
     }
 
     if (this.frame === null) {
-      out += "\x1b[2J\x1b[H";
+      // Voll-Reset inkl. Scrollback (3J): keine alten Shell-Zeilen unter der TUI.
+      out += "\x1b[2J\x1b[3J\x1b[H";
       // Nach dem Cursor-Home muss die Cursorposition neu gesetzt werden.
       this.lastCursor = null;
     }
@@ -1835,6 +1836,19 @@ export class Screen {
     if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
     this.frame = frame;
     this.lastFlushAt = Date.now();
+  }
+
+  /**
+   * Nach einem Terminal-Resize: kompletten Diff-Puffer verwerfen und alle
+   * Bereiche (Tabs, Chat, Sidebar, Karte, Eingabe, Fußzeile) auf voller neuer
+   * Breite/Höhe neu zeichnen. Die 3J-Leerung räumt auch alte Shell-Zeilen ab.
+   */
+  resetView(): void {
+    this.frame = null;
+    this.lastCursor = null;
+    this.lastCursorShown = false;
+    this.lastTitle = "";
+    this.renderNow();
   }
 
   renderNow(): void {
