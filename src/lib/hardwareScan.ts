@@ -1,4 +1,4 @@
-import { spawnSync } from "./proc.js";
+import { resolveOnPath, spawnSync } from "./proc.js";
 import { statfsSync } from "node:fs";
 import os from "node:os";
 import { homedir } from "node:os";
@@ -148,7 +148,8 @@ function run(command: string, args: string[], timeout = 2500): string {
     const result = spawnSync(command, args, {
       encoding: "utf8",
       timeout,
-      windowsHide: true,
+      // Hintergrund-Scan: nie eine Shell, nie ein Konsolenfenster.
+      background: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
     return result.status === 0 && typeof result.stdout === "string" ? result.stdout : "";
@@ -175,20 +176,11 @@ function nvidiaSmi(): GpuInfo | null {
 }
 
 function windowsGpu(): GpuInfo | null {
-  const output = run(
-    "powershell.exe",
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-WindowStyle",
-      "Hidden",
-      "-Command",
-      "Get-CimInstance Win32_VideoController | Select-Object Name,AdapterRAM | ConvertTo-Json -Compress",
-    ],
-    4000,
-  );
-  const gpus = parseWmiGpus(output);
-  return gpus.length > 0 ? pickPrimaryGpu(gpus) : null;
+  // Nie PowerShell: nvidia-smi direkt abfragen, falls es im PATH liegt.
+  const smi = resolveOnPath("nvidia-smi");
+  if (!smi) return null;
+  const output = run(smi, ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"]);
+  return parseNvidiaSmi(output);
 }
 
 function macGpu(totalRam: number, appleSilicon: boolean): GpuInfo {

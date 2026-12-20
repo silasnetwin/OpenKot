@@ -97,6 +97,7 @@ import {
   parseAddCommand,
   parseMcpConfig,
   resetSpawnCommandCache,
+  resolveSpawn,
   resolveSpawnCommand,
   setServerEnabled,
   stripJsonComments,
@@ -1655,6 +1656,37 @@ try {
     check(
       resolveSpawnCommand("C:\\tools\\uvx.exe", { platform: "win32", onPath: () => [] }) === "C:\\tools\\uvx.exe",
       "Explizite Pfade bleiben unangetastet",
+    );
+    resetSpawnCommandCache();
+  }
+
+  // ── MCP: .cmd-Shim wird auf sein Node-Skript aufgelöst (kein cmd.exe) ──
+  {
+    resetSpawnCommandCache();
+    const shim = "C:\\node\\npx.cmd";
+    const shimSource = '@ECHO off\r\n"%dp0%\\node_modules\\npm\\bin\\npx-cli.js" %*\r\n';
+    const onPath = (): string[] => [shim];
+    const resolved = resolveSpawn("npx", ["-y", "pkg"], {
+      platform: "win32",
+      onPath,
+      exists: (path) => path === "C:\\node\\node_modules\\npm\\bin\\npx-cli.js",
+      read: () => shimSource,
+    });
+    check(resolved.command === process.execPath, "cmd-Shim wird auf node aufgelöst statt cmd.exe zu starten");
+    check(
+      resolved.args[0] === "C:\\node\\node_modules\\npm\\bin\\npx-cli.js" && resolved.args[1] === "-y",
+      "Skript steht vor den ursprünglichen Argumenten",
+    );
+    const plain = resolveSpawn("npx", ["x"], {
+      platform: "win32",
+      onPath,
+      exists: () => false,
+      read: () => "@echo off\n",
+    });
+    check(plain.command === shim, "Ohne Node-Skript bleibt das Shim als Fallback");
+    check(
+      resolveSpawn("git", ["status"], { platform: "linux" }).args.join(" ") === "status",
+      "POSIX: Command und Argumente bleiben unverändert",
     );
     resetSpawnCommandCache();
   }

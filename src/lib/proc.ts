@@ -21,16 +21,53 @@ import type {
 const hidden = <T extends object>(options: T | undefined): T & { windowsHide: true } =>
   ({ windowsHide: true, ...(options ?? {}) }) as T & { windowsHide: true };
 
-export function spawn(command: string, args: readonly string[] = [], options: SpawnOptions = {}): ChildProcess {
-  return crossSpawn(command, [...args], hidden(options)) as ChildProcess;
+/** Shell-Binaries, die im Hintergrund nie gestartet werden dürfen. */
+const SHELL_BINARY = /^(?:powershell|pwsh|cmd)(?:\.exe)?$/i;
+
+/** Startet das Kommando eine Shell? (nur für bewusste User-Commands erlaubt) */
+export function isShellCommand(command: string): boolean {
+  const base = command.split(/[\\/]/).pop() ?? command;
+  return SHELL_BINARY.test(base);
+}
+
+/**
+ * Fehlertext, wenn ein Hintergrund-Scan eine Shell starten will – sonst null.
+ * Hintergrundarbeit (GPU-Scan, Dienste-Checks, MCP) darf unter Windows nie
+ * powershell/pwsh/cmd öffnen; nur explizite User-Commands dürfen das.
+ */
+export function backgroundShellError(
+  command: string,
+  options: { background?: boolean } = {},
+): string | null {
+  if (!options.background || !isShellCommand(command)) return null;
+  return `Hintergrundprozess darf keine Shell starten: ${command}`;
+}
+
+/** Optionen der Helfer: background markiert Nicht-User-Aktionen (wird nicht durchgereicht). */
+export interface ProcOptions {
+  background?: boolean;
+}
+
+export function spawn(
+  command: string,
+  args: readonly string[] = [],
+  options: SpawnOptions & ProcOptions = {},
+): ChildProcess {
+  const { background, ...rest } = options;
+  const blocked = backgroundShellError(command, { background });
+  if (blocked) throw new Error(blocked);
+  return crossSpawn(command, [...args], hidden(rest)) as ChildProcess;
 }
 
 export function spawnSync(
   command: string,
   args: readonly string[] = [],
-  options: SpawnSyncOptions = {},
+  options: SpawnSyncOptions & ProcOptions = {},
 ): SpawnSyncReturns<Buffer | string> {
-  return crossSpawnSync(command, [...args], hidden(options)) as SpawnSyncReturns<Buffer | string>;
+  const { background, ...rest } = options;
+  const blocked = backgroundShellError(command, { background });
+  if (blocked) throw new Error(blocked);
+  return crossSpawnSync(command, [...args], hidden(rest)) as SpawnSyncReturns<Buffer | string>;
 }
 
 export function execFileSync(

@@ -8,7 +8,7 @@ import {
   normalizeServer,
   parseAddCommand,
   removeServerFromConfig,
-  resolveSpawnCommand,
+  resolveSpawn,
   setServerEnabled,
   upsertServerInConfig,
   type McpConfigLoadResult,
@@ -239,12 +239,12 @@ export class MCPManager {
     onStderr?: (chunk: string) => void,
   ): MCPTransport | Parameters<typeof createMCPClient>[0]["transport"] {
     if (config.transport === "stdio") {
-      // Windows: npx/uvx sind .cmd-Shims – vorher auf die echte Datei auflösen.
-      const command = resolveSpawnCommand(config.command ?? "node");
+      // Windows: npx/uvx sind .cmd-Shims – bevorzugt auf das Node-Skript auflösen.
+      const resolved = resolveSpawn(config.command ?? "node", config.args);
       // StdioMCPTransport nutzt cross-spawn: PATH und Env werden korrekt vererbt.
       return new StdioMCPTransport({
-        command,
-        args: config.args,
+        command: resolved.command,
+        args: resolved.args,
         env: Object.keys(config.env).length > 0 ? config.env : undefined,
         cwd: config.cwd ?? this.options.cwd,
         shell: config.shell,

@@ -382,7 +382,7 @@ npm run preview        # TUI-Frame ohne Terminal rendern (Layout anschauen)
 npm run assets         # Banner, Icon und ICO neu generieren
 ```
 
-Kindprozesse (Git, Ripgrep, Clipboard, `runCommand`, MCP …) starten ausschließlich über `src/lib/proc.ts` – dort ist unter Windows `windowsHide: true` gesetzt, damit keine leeren Konsolenfenster aufblitzen. CLI-Erkennung läuft ohne Subprozess über `PATH`/`PATHEXT` (`resolveOnPath`), Shell-Befehle starten explizit `cmd.exe` bzw. `/bin/sh` (ohne `shell`-Option), und PowerShell-Aufrufe sind immer `-NoProfile -NonInteractive -WindowStyle Hidden`. Tests im Sidebar-Suite stellen sicher, dass kein Modul `node:child_process`/`cross-spawn` direkt importiert und keine dieser Regeln verletzt wird.
+Kindprozesse (Git, Ripgrep, Clipboard, `runCommand`, MCP …) starten ausschließlich über `src/lib/proc.ts` – dort ist unter Windows `windowsHide: true` gesetzt, damit keine leeren Konsolenfenster aufblitzen. CLI-Erkennung läuft ohne Subprozess über `PATH`/`PATHEXT` (`resolveOnPath`), Shell-Befehle starten explizit `cmd.exe` bzw. `/bin/sh` (ohne `shell`-Option), PowerShell-Aufrufe sind immer `-NoProfile -NonInteractive -WindowStyle Hidden`, und Hintergrundarbeit (`background: true`) darf gar keine Shell starten – GPU-Scans nutzen direkt `nvidia-smi`, MCP-`.cmd`-Shims werden auf ihr Node-Skript (`node <cli.js>`) aufgelöst. Tests im Sidebar-Suite stellen sicher, dass kein Modul `node:child_process`/`cross-spawn` direkt importiert und keine dieser Regeln verletzt wird.
 
 ## Lizenz
 

@@ -109,7 +109,7 @@ import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui
 import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 import { applyTheme } from "../src/ui/themes.js";
-import { resolveOnPath } from "../src/lib/proc.js";
+import { backgroundShellError, isShellCommand, resolveOnPath } from "../src/lib/proc.js";
 import { clearClipboardCache, readClipboardCached } from "../src/media/clipboard.js";
 import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
 
@@ -1846,6 +1846,22 @@ function check(condition: boolean, label: string): void {
     ({ text }) => !/-NoProfile/.test(text) || !/-NonInteractive/.test(text) || !/-WindowStyle/.test(text),
   );
   check(exposed.length === 0, `PowerShell-Aufrufe laufen versteckt: ${exposed.map((entry) => entry.file).join(", ")}`);
+  const hardware = sources.find(({ file }) => file.endsWith(join("lib", "hardwareScan.ts")))?.text ?? "";
+  check(!/["']powershell(\.exe)?["']/i.test(hardware), "Hardware-Scan startet kein PowerShell mehr");
+}
+
+// 23) Shell-Guard: Hintergrundarbeit startet nie powershell/cmd.
+{
+  check(isShellCommand("powershell.exe") && isShellCommand("cmd") && !isShellCommand("git"), "Shell-Kommandos werden erkannt");
+  check(
+    backgroundShellError("powershell.exe", { background: true }) !== null,
+    "Hintergrund-Scan darf keine Shell starten",
+  );
+  check(
+    backgroundShellError("powershell.exe", {}) === null,
+    "Explizite User-Commands dürfen weiter PowerShell nutzen",
+  );
+  check(backgroundShellError("git", { background: true }) === null, "Normale Programme sind im Hintergrund erlaubt");
 }
 
 // 21) Zwischenablage-Cache: wiederholtes Paste spawnt keinen neuen Prozess.

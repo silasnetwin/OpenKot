@@ -1,5 +1,5 @@
 import { resolveOnPath } from "../lib/proc.js";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { configDir } from "../agent/config.js";
@@ -319,6 +319,41 @@ export function resolveSpawnCommand(
 /** Nur für Tests: gecachte Command-Resolution zurücksetzen. */
 export function resetSpawnCommandCache(): void {
   spawnCommandCache.clear();
+}
+
+/**
+ * Wie resolveSpawnCommand, liefert aber Command + Args: .cmd/.bat-Shims werden
+ * auf ihr Node-Skript aufgelöst (`node <cli.js> …`), damit unter Windows kein
+ * cmd.exe-Fenster nötig ist. Bleibt es ein Shim, übernimmt das SDK das Wrapping.
+ */
+export function resolveSpawn(
+  command: string,
+  args: readonly string[] = [],
+  options: {
+    platform?: NodeJS.Platform;
+    onPath?: (name: string) => string[];
+    exists?: (path: string) => boolean;
+    read?: (path: string) => string;
+  } = {},
+): { command: string; args: string[] } {
+  const platform = options.platform ?? process.platform;
+  const resolved = resolveSpawnCommand(command, options);
+  if (platform !== "win32" || !/\.(cmd|bat)$/i.test(resolved)) return { command: resolved, args: [...args] };
+  const exists = options.exists ?? existsSync;
+  const read = options.read ?? ((path: string) => readFileSync(path, "utf8"));
+  try {
+    const content = read(resolved);
+    const dir = dirname(resolved);
+    // npx.cmd & Co. rufen "%dp0%\…\cli.js" bzw. "%~dp0%\…\cli.js" auf.
+    const match = /"?%(?:~)?dp0%?[\\/]([^"\r\n]+?\.(?:c|m)?js)"?/i.exec(content);
+    if (match) {
+      const script = join(dir, match[1]);
+      if (exists(script)) return { command: process.execPath, args: [script, ...args] };
+    }
+  } catch {
+    // Shim nicht lesbar – dann bleibt es beim .cmd (SDK nutzt cmd.exe).
+  }
+  return { command: resolved, args: [...args] };
 }
 
 /**
