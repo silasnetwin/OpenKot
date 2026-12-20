@@ -110,6 +110,7 @@ import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/
 import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
 import { applyTheme } from "../src/ui/themes.js";
 import { resolveOnPath } from "../src/lib/proc.js";
+import { clearClipboardCache, readClipboardCached } from "../src/media/clipboard.js";
 import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
 
 let checks = 0;
@@ -1845,6 +1846,29 @@ function check(condition: boolean, label: string): void {
     ({ text }) => !/-NoProfile/.test(text) || !/-NonInteractive/.test(text) || !/-WindowStyle/.test(text),
   );
   check(exposed.length === 0, `PowerShell-Aufrufe laufen versteckt: ${exposed.map((entry) => entry.file).join(", ")}`);
+}
+
+// 21) Zwischenablage-Cache: wiederholtes Paste spawnt keinen neuen Prozess.
+{
+  const calls: string[] = [];
+  const run = (command: string, args: string[]): { status: number | null; stdout: string } => {
+    calls.push(`${command} ${args.join(" ")}`);
+    const isText = args.some((arg) => arg.includes("Get-Clipboard"));
+    return { status: isText ? 0 : 1, stdout: isText ? "Hallo" : "" };
+  };
+  clearClipboardCache();
+  const first = readClipboardCached("C:\\tmp", { now: () => 1000, deps: { platform: "win32", run } });
+  const second = readClipboardCached("C:\\tmp", { now: () => 1100, deps: { platform: "win32", run } });
+  check(first.text === "Hallo" && second.text === "Hallo", "Clipboard-Text kommt aus dem Cache");
+  check(calls.length === 2, "Zweiter Paste innerhalb der TTL startet keinen PowerShell-Prozess");
+  readClipboardCached("C:\\tmp", { now: () => 2000, deps: { platform: "win32", run } });
+  check(calls.length === 4, "Nach Ablauf der TTL wird neu gelesen");
+
+  // Bracketed Paste liefert den Text im Stream – kein zusätzlicher Clipboard-Aufruf.
+  const chatSource = readFileSync(join(process.cwd(), "src", "tui", "chat.ts"), "utf8");
+  const marker = chatSource.indexOf("Mehrzeiliges Einfügen bleibt mehrzeilig");
+  const snippet = marker >= 0 ? chatSource.slice(marker, marker + 500) : "";
+  check(snippet.length > 0 && !snippet.includes("pasteFromClipboard"), "Bracketed Paste liest die Zwischenablage nicht extra");
 }
 
 console.log(`\n✓ ${checks} Checks bestanden`);

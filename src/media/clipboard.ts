@@ -36,6 +36,34 @@ function defaultRun(
   }
 }
 
+/** Kurzlebiger Zwischenablage-Cache (ms): wiederholtes Paste spawnt nicht erneut PowerShell. */
+export const CLIPBOARD_CACHE_MS = 500;
+let clipboardCache: { at: number; image: string | null; text: string | null } | null = null;
+
+/** Cache leeren (Tests oder nach bewusstem Kopieren). */
+export function clearClipboardCache(): void {
+  clipboardCache = null;
+}
+
+/**
+ * Liest Bild oder Text aus der Zwischenablage mit kurzem Cache: Innerhalb der
+ * TTL wird kein neuer PowerShell-Prozess gestartet – auch nicht bei schnellen
+ * Ctrl+V-Wiederholungen.
+ */
+export function readClipboardCached(
+  targetDir: string,
+  options: { ttlMs?: number; now?: () => number; deps?: ClipboardDeps } = {},
+): { image: string | null; text: string | null } {
+  const ttl = options.ttlMs ?? CLIPBOARD_CACHE_MS;
+  const now = options.now ?? Date.now;
+  const at = now();
+  if (clipboardCache && at - clipboardCache.at < ttl) return clipboardCache;
+  const image = readClipboardImage(targetDir, options.deps);
+  const text = image ? null : readClipboardText(options.deps);
+  clipboardCache = { at, image, text };
+  return clipboardCache;
+}
+
 function clipboardFileName(timestamp: number): string {
   const date = new Date(timestamp);
   const pad = (value: number): string => String(value).padStart(2, "0");

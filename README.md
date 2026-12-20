@@ -269,7 +269,7 @@ Medien werden **nie als Binärdaten im Zustand** gehalten: Anhänge und Generier
 | Audio | `mp3`, `wav`, `m4a`, `ogg`, `flac`, `webm` |
 | Video | `mp4`, `mov`, `webm`, `mkv`, `avi` |
 
-Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` oder Clipboard-Bild (`Alt+V`, auf Windows als temporäres PNG in `~/.openkot/tmp/`). Jede Datei erscheint als Pill `[× IMG: screenshot.png]` über der Eingabe und als Chat-Karte mit ANSI-Halfblock-Vorschau (`▀` mit TrueColor), Metadaten und `[Öffnen]`.
+Einfügen per Drag & Drop/Copy-Paste eines Pfads, `@datei`, `/attach <pfad>` oder Clipboard-Bild (`Alt+V`, auf Windows als temporäres PNG in `~/.openkot/tmp/`) – die Zwischenablage wird dabei kurz gecacht, damit schnelle `Ctrl+V`-Wiederholungen nicht jedes Mal PowerShell starten; Bracketed Paste nutzt den Text direkt aus dem Terminal-Stream. Jede Datei erscheint als Pill `[× IMG: screenshot.png]` über der Eingabe und als Chat-Karte mit ANSI-Halfblock-Vorschau (`▀` mit TrueColor), Metadaten und `[Öffnen]`.
 
 **Routing**: Kann das aktive Modell das Medium nativ lesen (Gemini, GPT-4o/4.1/5, Claude, Ollama-Vision wie `llava`/`qwen2.5vl`/`gemma3`), geht es als `image`-/`file`-Part direkt mit. Sonst wird automatisch ein konfigurierter Media-Provider beschrieben (`media.imageProvider` etc.) oder – bei Video – per ffmpeg in Keyframes + Audiospur zerlegt und einzeln analysiert. Ohne Backend bleibt ein klarer Hinweis statt eines stillen Fehlers.
 

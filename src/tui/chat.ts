@@ -141,7 +141,7 @@ import { copyToClipboard } from "../lib/clipboard.js";
 import { formatGB, recommendModel, scanHardware } from "../lib/hardwareScan.js";
 import { findUvxBinary, globalMcpConfigPath } from "../mcp/config.js";
 import { analyzeMediaAttachment, type MediaPart } from "../media/analyze.js";
-import { playAudioFile, readClipboardImage, readClipboardText } from "../media/clipboard.js";
+import { playAudioFile, readClipboardCached } from "../media/clipboard.js";
 import {
   extractMediaPaths,
   mediaKindForPath,
@@ -2894,12 +2894,12 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 
   /** Clipboard: Bild als PNG anhängen, sonst Text/Medien-Pfade einfügen. */
   const pasteFromClipboard = (): void => {
-    const imagePath = readClipboardImage(join(configDir(), "tmp"));
-    if (imagePath) {
-      attachMedia(imagePath, "clipboard");
+    // Kurz gecacht: schnelle Ctrl+V-Wiederholungen starten nicht jedes Mal PowerShell.
+    const { image, text } = readClipboardCached(join(configDir(), "tmp"));
+    if (image) {
+      attachMedia(image, "clipboard");
       return;
     }
-    const text = readClipboardText();
     if (!text) return;
     const extracted = extractMediaPaths(text, { cwd });
     for (const path of extracted.paths) attachMedia(path, "file");
