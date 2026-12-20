@@ -4810,7 +4810,7 @@ Bei Konflikten gilt diese Datei.
       "  /remember <fakt> – Fakt merken (/remember projekt <fakt> fürs Repo)",
       "  /btw <frage> – kurze Nebenfrage parallel beantworten (auch während eines Turns)",
       "  /queue    – eingereihte Nachrichten ansehen, sortieren, bearbeiten (clear/pause/resume)",
-      "  /steer <text> – High-Priority-Hinweis in den laufenden Turn einschieben (auch Alt+Enter)",
+      "  /steer <text> – vorrangigen Hinweis in den laufenden Turn einschieben (auch Alt+Enter)",
       "  /subagent <rolle> <aufgabe> – manuellen Sub-Agent starten (research, coder, reviewer, blender, mcp, general)",
       "  /commands – Command-Palette (auch Ctrl+K)",
       "  /settings – Einstellungen: Theme, Tonfall, Kontext, Rechte, Memory (auch Ctrl+P)",
@@ -5915,30 +5915,30 @@ Bei Konflikten gilt diese Datei.
     const steerRecorder = recorder;
     const steering = tab.steering;
     if (steering) {
-      steerRecorder.line(hint("  ▸ Steer: wird am nächsten Step-Ende eingeschoben …"));
+      steerRecorder.line(hint("  ▸ Zwischenanweisung: wird am nächsten Step-Ende eingeschoben …"));
       screen.renderNow();
       void steering.steer(clean).then((outcome) => {
         if (outcome.type === "delivered") {
-          steerRecorder.line(hint(`  ▸ Steer eingeschoben (Step ${outcome.stepNumber}).`));
+          steerRecorder.line(hint(`  ▸ Zwischenanweisung eingeschoben (Step ${outcome.stepNumber}).`));
         } else {
           tab.queue.unshift({ id: ++queueCounter, text: clean, createdAt: Date.now() });
           tab.queueIndex = 0;
           tab.queueHold = false;
           syncQueueUi();
-          steerRecorder.line(hint(`  ▸ Steer nicht zugestellt (${outcome.reason}) – liegt jetzt in der Queue.`));
+          steerRecorder.line(hint(`  ▸ Zwischenanweisung nicht zugestellt (${outcome.reason}) – liegt jetzt in der Warteschlange.`));
           if (tab === activeTab && !tab.busy) processQueue();
         }
         screen.renderNow();
       });
       return;
     }
-    // Harness-Turns o. Ä. können nicht steeren: einschieben und Lauf abbrechen.
+    // Harness-Turns o. Ä. können nicht einschieben: in die Warteschlange und Lauf abbrechen.
     tab.queue.unshift({ id: ++queueCounter, text: clean, createdAt: Date.now() });
     tab.queueIndex = 0;
     tab.queueHold = false;
     tab.queueSteer = true;
     syncQueueUi();
-    steerRecorder.line(hint("  ▸ Steer: Lauf wird unterbrochen, der Hinweis läuft als Nächstes."));
+    steerRecorder.line(hint("  ▸ Zwischenanweisung: Lauf wird unterbrochen, der Hinweis läuft als Nächstes."));
     screen.renderNow();
     turnState.controller?.abort();
   };
@@ -6114,7 +6114,7 @@ Bei Konflikten gilt diese Datei.
     }
     if (busy) {
       if (line) handleBusyInput(line);
-      else flash("Antwort läuft – tippen reiht ein · Alt+Enter steer · /btw parallel");
+      else flash("Antwort läuft – tippen reiht ein · Alt+Enter sofort · /btw parallel");
       screen.renderNow();
       return;
     }

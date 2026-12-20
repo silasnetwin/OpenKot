@@ -1148,7 +1148,7 @@ export class Screen {
         const text = this.ghostText
           ? ghostHint(this.ghostText)
           : chalk.gray(
-              this.busy ? "Antwort läuft – tippen reiht ein · Alt+Enter steer · Esc bricht ab …" : PLACEHOLDER,
+              this.busy ? "Antwort läuft – tippen reiht ein · Alt+Enter sofort · Esc bricht ab …" : PLACEHOLDER,
             );
         return this.cardLine(` ${text}`, leftWidth);
       }
@@ -1165,7 +1165,7 @@ export class Screen {
     });
 
     const busyHint = this.busy
-      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter steer  ·  Esc/Ctrl+C bricht ab")}`
+      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter sofort  ·  Esc/Ctrl+C bricht ab")}`
       : null;
     const hintText = this.inputHint ?? busyHint;
     // Zugriff und Arbeitsmodus als klickbare Pills direkt unter der Eingabebox.
