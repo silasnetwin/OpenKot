@@ -159,10 +159,14 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 
+const startupStarted = Date.now();
 const harness = launch(80, 24, { mcp: true });
 try {
   // a) Start: alle Bereiche gerendert, nichts breiter als columns.
   await harness.waitFor(() => harness.screen.text.includes("Frage, Aufgabe"), "Startscreen gerendert", 15_000);
+  const startupMs = Date.now() - startupStarted;
+  console.log(`  Startzeit bis zum ersten Frame: ${startupMs} ms`);
+  check(startupMs < 10_000, `CLI startet zügig (${startupMs} ms)`);
   check(harness.screen.text.includes("Build Mode"), "Mode-Pill ist gerendert");
   check(harness.screen.lines.every((line) => line.length === 80), "Jede Zeile ist exakt 80 Zeichen breit");
   check(harness.screen.overflow === 0, "Nichts wird über die Terminalbreite hinaus geschrieben");
@@ -308,9 +312,15 @@ try {
     "Slash-Menü zeigt Befehle mit Erklärung",
     6000,
   );
-  fresh.send("\x03");
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
-  fresh.send("\x03");
+  fresh.send("\x7f\x7f\x7f"); // "/pl" löschen
+  fresh.send("@");
+  await fresh.waitFor(() => fresh.screen.text.includes("@diff"), "@-Menü zeigt Kontext-Vorschläge", 6000);
+  fresh.send("\x1b");
+  // Mehrfach Ctrl+C: erst Eingabe leeren, dann beenden (robust gegen Restzustand).
+  for (let i = 0; i < 5 && fresh.child.exitCode === null; i++) {
+    fresh.send("\x03");
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
+  }
   check((await fresh.waitExit(5000)) === 0, "Erststart-Flow endet sauber");
 } finally {
   fresh.cleanup();

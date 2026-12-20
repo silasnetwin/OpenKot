@@ -24,7 +24,6 @@ import { ensureDefaultMcpConfig } from "../mcp/config.js";
 import { confirmTool } from "../lib/prompt.js";
 import { bold, brand, hint } from "../lib/ui.js";
 import { ensureOpenCodeAutoSetup } from "./opencodeImport.js";
-import { runChatTui } from "./chat.js";
 import { revertFileWrites, WriteJournal } from "./journal.js";
 import { createStreamRenderer } from "./render.js";
 import { needsFirstRunSetup, pickModel, prepareOllama, runClassicSetup } from "./setup.js";
@@ -54,6 +53,8 @@ export async function startTui(options: StartTuiOptions = {}): Promise<void> {
   // Zero-Setup: vorhandene OpenCode-Credentials übernehmen, Free-Modell aktivieren.
   ensureOpenCodeAutoSetup();
   if (process.stdin.isTTY && process.stdout.isTTY) {
+    // Erst hier laden: andere CLI-Befehle zahlen den TUI-Import nicht mit.
+    const { runChatTui } = await import("./chat.js");
     await runChatTui({ openSetup: options.openSetup });
     return;
   }

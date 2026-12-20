@@ -24,6 +24,34 @@
 
 > **openKot** – absichtlich klein geschrieben: das `o`. Das Kommando ist kurz: **`ok`**.
 
+## Schnellstart
+
+```sh
+npm install -g openkot   # oder: git clone … && npm install && npm run build && npm link
+ok                        # TUI starten
+```
+
+Beim ersten Start führt dich die Willkommens-Karte in wenigen Sekunden durch drei Wege:
+
+- **Lokal starten** – Ollama auf diesem PC nutzen, inklusive Ein-Klick-Download eines empfohlenen Coding-Modells.
+- **Cloud verbinden** – Groq, OpenRouter, OpenCode, OpenAI, Anthropic oder Google mit einem Key.
+- **Später entscheiden** – alles bleibt über `/setup` nachholbar.
+
+Die wichtigsten Tasten:
+
+| Taste | Wirkung |
+|---|---|
+| `Enter` / `Ctrl+J` | absenden / neue Zeile |
+| `@datei` | Datei oder Ordner in den Prompt hängen |
+| `/` | Befehlsmenü mit Erklärung (↑↓, Tab/Enter) |
+| `Ctrl+P` | Einstellungen |
+| `Ctrl+T` / `Ctrl+W` | neuer Tab / Tab schließen |
+| `Alt+M` oder `Tab` (leer) | Build/Plan Mode umschalten |
+| `PageUp`/`PageDown`, Mausrad | im Chat scrollen |
+| `Esc` / `Ctrl+C` | abbrechen / beenden |
+
+Die wichtigsten Befehle: `/plan`, `/build`, `/models`, `/connect`, `/undo`, `/sessions`, `/commit`, `/ollama`, `/diff`, `/help`, `/exit`.
+
 ## Features
 
 - **Pro-Workspace-TUI** – `ok` ohne Argumente startet mit einem zentrierten Startscreen im OpenCode-Stil: kompaktes openKot-Logo im Gold-Verlauf, Eingabe-Card (max. 76 Spalten) und Schnellstart-Hints. Sobald die erste Nachricht fällt, wechselt die Ansicht nahtlos in den Chat mit Top-Bar, User-Karten über die volle Panelbreite und unten fixierter Eingabe-Card. Flackerfrei per ANSI-Zeilendiff, mit Resize-Handling.
