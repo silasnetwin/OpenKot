@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Lokale Modelle robuster: editFile-Endlosschleifen-Bremse und verständliche Meldung bei abgestürztem Ollama-Runner – v0.66.4
+- MCP-Einrichtung robuster: Zahlen/Booleans in args und klarer Blender-Hinweis (uvx blender-mcp) – v0.66.5
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -211,6 +211,7 @@
 - Footer ohne Überlappung: renderFooterBar misst linken Pfad und rechte Pills exakt, wählt die Pills mit mindestens 12 Spalten Pfad-Reserve und kürzt den Pfad mit … (fitAnsi), notfalls auch die Pills – die Zeile ist bei jeder Breite exakt so breit wie das Panel. renderTopBar begrenzt Status und Titel genauso. Tests: Unit bei 80/120 Spalten mit sehr langem Pfad/Branch/Status plus Extrembreiten 16/24/40, E2E mit langem Branch-Namen (40 Checks); v0.66.2
 - Statuszeile auf Deutsch: „Alt+Enter steer" heißt jetzt „Alt+Enter sofort" (Busy-Hinweis, Platzhalter und Flash), die Steer-Meldungen sprechen von „Zwischenanweisung" und „Warteschlange", die /steer-Hilfe ohne „High-Priority". README entsprechend umformuliert; v0.66.3
 - Lokale Modelle robuster: editFile hat eine Pro-Turn-Bremse je Datei (editGuard.ts) – der zweite Fehlversuch liefert den Stopp-Hinweis Richtung writeFile, der dritte wird vor der Ausführung blockiert; Erfolg oder Turn-Start setzen sie zurück (TUI-Runtime, Sub-Agents mit eigener Instanz). Ollama erkennt jetzt auch „model runner has unexpectedly stopped" und „resource limitations" als Speicherproblem: Modelle entladen, genau ein Retry mit num_ctx 8192, danach die klare deutsche Meldung „Der lokale Ollama-Dienst hat die Berechnung wegen Speichermangel gestoppt. Tipp: Mit /ollama stop Speicher freigeben oder ein kleineres Modell in /models wählen." statt rohem JSON. Tests: Guard (2. Fehlversuch mit Hinweis, 3. blockiert, Erfolg/Reset) inkl. echtem editFile-Tool sowie Runner-Absturz (Fehler-Erkennung und Provider-Retry); v0.66.4
+- MCP-Einrichtung robuster: configureMcpServer akzeptiert in args auch Zahlen und Booleans (Zod-Union mit transform String) – ein lokales Modell scheitert nie mehr an „expected string, received number". Tool-Beschreibung und System-Prompt verlangen für Blender MCP ausdrücklich `command: "uvx"` + `args: ["blender-mcp"]` (nie python -m blender_mcp.server). Test: echter generateText-Tool-Aufruf mit numerischen/boolean args prüft die Umwandlung bis in die Runtime; v0.66.5
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen

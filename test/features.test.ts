@@ -3423,6 +3423,56 @@ try {
     }
   }
 
+  // ── configureMcpServer: Zahlen/Booleans in args werden zu Text ──────
+  {
+    const captured: Array<{ name: string; command: string; args: string[] }> = [];
+    const runtime = {
+      cwd: process.cwd(),
+      confirm: async () => "yes" as const,
+      notify: () => undefined,
+      configureMcpServer: async (input: { name: string; command: string; args: string[] }) => {
+        captured.push(input);
+        return "verbunden";
+      },
+    } as unknown as ToolRuntime;
+    const mcpTools = createAgentTools("full", runtime);
+    let modelCalls = 0;
+    const model = new MockLanguageModelV4({
+      doGenerate: async () => {
+        modelCalls++;
+        if (modelCalls === 1) {
+          return {
+            content: [
+              {
+                type: "tool-call" as const,
+                toolCallId: "call-1",
+                toolName: "configureMcpServer",
+                input: JSON.stringify({ name: "blender", command: "uvx", args: ["--port", 8888, true] }),
+              },
+            ],
+            finishReason: { unified: "tool-calls" as const, raw: undefined },
+            usage,
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: "fertig" }],
+          finishReason: { unified: "stop" as const, raw: undefined },
+          usage,
+          warnings: [],
+        };
+      },
+    });
+    await generateText({
+      model,
+      tools: { configureMcpServer: mcpTools.configureMcpServer },
+      messages: [{ role: "user", content: "verbinde blender" }],
+    });
+    check(captured.length === 1, "configureMcpServer wird ausgeführt");
+    check(captured[0]?.args.join(",") === "--port,8888,true", "Zahlen und Booleans in args werden zu Text");
+    check(captured[0]?.command === "uvx", "Startbefehl bleibt erhalten");
+  }
+
   // ── Theme-System & Settings-Modal ─────────────────────────────────
   {
     check(THEME_NAMES.length === 4, "Vier Theme-Presets");

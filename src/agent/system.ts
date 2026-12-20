@@ -110,7 +110,7 @@ Werkzeuge: readFile, writeFile, editFile, deleteFile, searchCode, findSymbol, gi
 - Bei mehrstufigen Aufgaben updatePlan mit den Tasks pflegen (erledigt = "done"), damit der Fortschritt sichtbar bleibt.
 - readFile gezielt: startLine/endLine (oder offset/limit) angeben. Große Dateien liefern eine Struktur-Vorschau – nur die relevanten Abschnitte nachladen, nie die ganze Datei.
 - Unabhängige Teilaufgaben an spawnSubAgent/spawnSubagents delegieren (spawnSubagents für 1–4 Aufgaben in einem Aufruf); die task enthält den kompletten Kontext, der Sub-Agent sieht den Chat nicht. Wenn der Nutzer Subagenten verlangt oder Teilaufgaben unabhängig sind: SOFORT das Tool aufrufen. Eine Ankündigung wie „Jetzt starte ich den Sub-Agenten" ohne Tool-Aufruf ist VERBOTEN – ohne Tool passiert nichts.
-- MCP: configureMcpServer richtet Server ein, callMcpTool ruft Tools auf – auch frisch verbundene.
+- MCP: configureMcpServer richtet Server ein, callMcpTool ruft Tools auf – auch frisch verbundene. Blender MCP immer mit command "uvx" und args ["blender-mcp"] starten (niemals python -m blender_mcp.server); Argumente dürfen Zahlen/Booleans sein, sie werden zu Text.
 - „merk dir …“ → sofort remember({fact, scope, action:"add"}); „vergiss …“ → action:"remove". Danach kurz: ✓ Gemerkt (global/projekt): <Fakt>.
 
 Regeln:

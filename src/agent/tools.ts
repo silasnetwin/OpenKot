@@ -613,11 +613,17 @@ function makeSpawnSubAgentsTool(runtime: ToolRuntime) {
 
 function makeConfigureMcpServerTool(runtime: ToolRuntime) {
   return tool({
-    description: "Trägt einen MCP-Server in mcp.json ein und verbindet ihn sofort.",
+    description:
+      'Trägt einen MCP-Server in mcp.json ein und verbindet ihn sofort. Für Blender MCP immer command: "uvx" und args: ["blender-mcp"] verwenden (niemals python -m blender_mcp.server).',
     inputSchema: z.object({
       name: z.string().min(1).describe("Server-Name"),
       command: z.string().min(1).describe("Startbefehl, z. B. uvx"),
-      args: z.array(z.string()).default([]).describe("Argumente"),
+      // Lokale Modelle liefern hier gern Zahlen/Booleans (z. B. ["--port", 8888]) –
+      // alles wird zu String, statt mit "expected string" zu scheitern.
+      args: z
+        .array(z.union([z.string(), z.number(), z.boolean()]).transform(String))
+        .default([])
+        .describe("Argumente (Zahlen/Booleans werden zu Text)"),
       env: z.record(z.string(), z.string()).optional().describe("Umgebungsvariablen"),
       autoApprove: z.boolean().default(false).describe("Bestätigungen überspringen"),
     }),
