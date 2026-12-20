@@ -24,6 +24,14 @@
 
 > **openKot** – absichtlich klein geschrieben: das `o`. Das Kommando ist kurz: **`ok`**.
 
+## Warum openKot?
+
+- **Ein Befehl, kein Baukasten** – `ok` startet die TUI; `ok check`, `ok commit` oder `ok clean` nutzen dieselbe Engine als Einmal-Befehl. Kein Runtime-Zoo, keine versteckten Dienste.
+- **Lokal kostenlos, Cloud wenn du willst** – läuft mit Ollama auf deinem Rechner oder mit acht Cloud-Anbietern; Free-Tier-Modelle oft ganz ohne Key.
+- **Für echte Codebasen gebaut** – eigener Projekt-Index, gezieltes Datei-Lesen in Chunks, rollierende Kontext-Diät und automatische Komprimierung halten lange Sessions schnell und günstig.
+- **Lokale Modelle werden automatisch optimiert** – Kontextfenster nach VRAM und Modellgröße, präzises Coding-Sampling, entschlackte Tool-Schemas und JSON-Tool-Repair machen auch kleine Modelle zu brauchbaren Codern.
+- **Nachvollziehbar und sicher** – Plan Mode ohne Schreibzugriff, drei Zugriffsstufen, Checkpoints für `/undo` und `/rewind`, und alle Subprozesse laufen ohne aufblitzende Konsolenfenster.
+
 ## Schnellstart
 
 ```sh

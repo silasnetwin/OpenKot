@@ -242,39 +242,54 @@ function startMockOllama(): Promise<MockOllama> {
         chatModels.push(body.model ?? "");
         prompts.push(JSON.stringify(body));
         const messages = body.messages ?? [];
-        const lastUser = [...messages].reverse().find((message) => message.role === "user");
+        const lastUserIndex = messages.findLastIndex((message) => message.role === "user");
+        const lastUser = messages[lastUserIndex];
         const userText = typeof lastUser?.content === "string" ? lastUser.content : "";
-        // Einfache Textaufträge (Begrüßung, Commit-Message) ohne Tool-Loop beantworten.
-        const plain = /hallo|commit|conventional/i.test(userText);
-        // Planer-Modell: schlichte Textantwort – kein Tool-Loop nötig.
-        if (plain || body.model === "mock-planner:3b") {
-          const answer = /commit|conventional/i.test(userText)
-            ? "feat(e2e): Commit aus dem Smart-Git-Assistenten"
-            : "Plan: erst lesen, dann ändern.";
+        const sinceLastUser = JSON.stringify(messages.slice(Math.max(0, lastUserIndex)));
+        const answer = (content: string): void => {
           response.writeHead(200, { "content-type": "application/x-ndjson" });
-          response.write(`${JSON.stringify({ message: { role: "assistant", content: answer }, done: false })}\n`);
+          response.write(`${JSON.stringify({ message: { role: "assistant", content }, done: false })}\n`);
           response.end(`${JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 })}\n`);
-          return;
+        };
+        // Einfache Textaufträge (Begrüßung, Commit-Message) ohne Tool-Loop beantworten.
+        // Wichtig: nicht auf "commit" allein matchen – der Git-Status im
+        // Auto-Kontext enthält "No commits yet".
+        const commitPrompt = /conventional[- ]commit[- ]message/i.test(userText);
+        if (/hallo/i.test(userText) || commitPrompt) {
+          return answer(commitPrompt ? "feat(e2e): Commit aus dem Smart-Git-Assistenten" : "Hallo! Kurz und knapp.");
         }
-        const hasToolResult = messages.some((message) => message.role === "tool");
-        const hasAssistant = messages.some((message) => message.role === "assistant");
-        const content = hasToolResult
-          ? "Fertig: app.ts ist bearbeitet."
-          : hasAssistant
-            ? "Kurz."
-            : [
-                "Ich plane kurz und bearbeite dann die Datei.",
-                "```json",
-                JSON.stringify([
-                  { name: "updatePlan", arguments: { tasks: [{ title: "app.ts bearbeiten", status: "active" }] } },
-                  { name: "editFile", arguments: { path: "app.ts", oldText: "const a = 1;", newText: "const a = 2;" } },
-                ]),
-                "```",
-              ].join("\n");
-        response.writeHead(200, { "content-type": "application/x-ndjson" });
-        response.write(`${JSON.stringify({ message: { role: "assistant", content }, done: false })}\n`);
-        response.end(`${JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 })}\n`);
-        return;
+        // Planer-Modell: schlichte Textantwort – kein Tool-Loop nötig.
+        if (body.model === "mock-planner:3b") return answer("Plan: erst lesen, dann ändern.");
+        // Projekt-Symbol finden: einmal findSymbol, danach die Antwort.
+        if (/finde|symbol/i.test(userText)) {
+          return answer(
+            sinceLastUser.includes("findSymbol")
+              ? "Gefunden: add in app.ts."
+              : [
+                  "Ich suche das Symbol.",
+                  "```json",
+                  JSON.stringify([{ name: "findSymbol", arguments: { query: "add" } }]),
+                  "```",
+                ].join("\n"),
+          );
+        }
+        // Datei bearbeiten: Text-JSON-Tool-Call (wird vom Repair zu echten Calls).
+        if (/bearbeite|edit/i.test(userText)) {
+          return answer(
+            sinceLastUser.includes("editFile")
+              ? "Fertig: app.ts ist bearbeitet."
+              : [
+                  "Ich plane kurz und bearbeite dann die Datei.",
+                  "```json",
+                  JSON.stringify([
+                    { name: "updatePlan", arguments: { tasks: [{ title: "app.ts bearbeiten", status: "active" }] } },
+                    { name: "editFile", arguments: { path: "app.ts", oldText: "const a = 1;", newText: "const a = 2;" } },
+                  ]),
+                  "```",
+                ].join("\n"),
+          );
+        }
+        return answer("Kurz.");
       }
       json({});
     });
@@ -457,6 +472,10 @@ try {
     6000,
   );
   fresh.send("\x7f\x7f\x7f"); // "/pl" löschen
+  fresh.send("/plan\r");
+  await fresh.waitFor(() => fresh.screen.text.includes("Plan Mode"), "/plan schaltet in den Plan Mode", 6000);
+  fresh.send("/build\r");
+  await fresh.waitFor(() => fresh.screen.text.includes("Build Mode"), "/build schaltet zurück", 6000);
   fresh.send("@");
   await fresh.waitFor(() => fresh.screen.text.includes("@diff"), "@-Menü zeigt Kontext-Vorschläge", 6000);
   fresh.send("\x1b");
@@ -470,22 +489,35 @@ try {
   fresh.cleanup();
 }
 
-// h) Kompletter Coding-Durchlauf mit lokalem Mock-Modell: Text-JSON-Tool-Call
-//    wird repariert, updatePlan + editFile laufen, Auto-Verify prüft das
-//    Projekt und /undo stellt die Datei wieder her.
+// h) Kompletter Nutzer-Durchlauf mit lokalem Mock-Modell: Text-JSON-Tool-Call
+//    wird repariert, das Projekt-Symbol gefunden, die Datei geändert (Live-Diff),
+//    Auto-Verify geprüft, /undo zurückgesetzt, erneut editiert, /commit
+//    ausgeführt und die Sitzung per /resume wiederhergestellt.
 const mock = await startMockOllama();
+const codingGit = resolveOnPath("git");
 const coding = launch(100, 30, {
   ollamaMock: mock.url,
+  extraPath: codingGit ? [dirname(codingGit)] : [],
   prepare: (work) => {
-    writeFileSync(join(work, "app.ts"), "const a = 1;\n");
+    writeFileSync(join(work, "app.ts"), "const a = 1;\n\nexport function add(x: number, y: number) {\n  return x + y;\n}\n");
     writeFileSync(
       join(work, "package.json"),
       JSON.stringify({ name: "e2e-projekt", scripts: { test: 'node -e "process.exit(0)"' } }),
     );
+    if (!codingGit) return;
+    const git = (args: string[]): void => {
+      spawnSync(codingGit, args, { cwd: work, stdio: "ignore" });
+    };
+    git(["init", "-q"]);
+    git(["config", "user.name", "E2E Test"]);
+    git(["config", "user.email", "e2e@example.test"]);
   },
 });
 try {
   await coding.waitFor(() => coding.screen.text.includes("Frage, Aufgabe"), "Coding-Chat startet", 15_000);
+  // Projekt-Symbol über den nativen Index finden (findSymbol-Tool).
+  coding.send("Bitte finde das Symbol add\r");
+  await coding.waitFor(() => coding.screen.text.includes("findSymbol"), "Mock-Modell ruft findSymbol auf", 15_000);
   coding.send("Bitte bearbeite app.ts\r");
   await coding.waitFor(
     () => readFileSync(join(coding.work, "app.ts"), "utf8").includes("const a = 2;"),
@@ -493,6 +525,12 @@ try {
     15_000,
   );
   await coding.waitFor(() => coding.screen.text.includes("app.ts bearbeiten"), "updatePlan füllt die Task-Liste", 8000);
+  // Live-Diff unter der Tool-Karte: alte Zeile rot, neue Zeile grün.
+  await coding.waitFor(
+    () => coding.screen.text.includes("- const a = 1;") && coding.screen.text.includes("+ const a = 2;"),
+    "Live-Diff zeigt die Änderung",
+    8000,
+  );
   const codingSpawnLog = join(coding.home, ".openkot", "spawn-debug.log");
   await coding.waitFor(
     () => existsSync(codingSpawnLog) && readFileSync(codingSpawnLog, "utf8").includes("npm test"),
@@ -509,7 +547,45 @@ try {
     "/undo stellt app.ts wieder her",
     8000,
   );
-  check(mock.chatCalls() >= 2, "Mock-Modell wurde für den Tool-Loop mehrfach befragt");
+  // Erneut editieren – der Verlauf ist zurückgesetzt, der Tool-Call läuft wieder.
+  coding.send("Bitte bearbeite app.ts\r");
+  await coding.waitFor(
+    () => readFileSync(join(coding.work, "app.ts"), "utf8").includes("const a = 2;"),
+    "Erneutes Editieren nach /undo",
+    15_000,
+  );
+
+  // /commit: Message erzeugen, Karte bestätigen, echten Git-Commit prüfen.
+  if (codingGit) {
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 800));
+    coding.send("/commit\r");
+    await coding.waitFor(
+      () => coding.screen.text.includes("COMMIT") && coding.screen.text.includes("feat(e2e)"),
+      "/commit zeigt die Bestätigungskarte",
+      15_000,
+    );
+    coding.send("\r");
+    await coding.waitFor(
+      () => {
+        try {
+          return readFileSync(join(coding.work, ".git", "COMMIT_EDITMSG"), "utf8").includes("feat(e2e)");
+        } catch {
+          return false;
+        }
+      },
+      "/commit führt den Commit aus",
+      15_000,
+    );
+  }
+
+  // Sitzung wiederherstellen: /resume listet sie, Enter lädt sie zurück.
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 800));
+  coding.send("/resume\r");
+  await coding.waitFor(() => coding.screen.text.includes("SESSIONS"), "/resume öffnet die Session-Auswahl", 8000);
+  coding.send("\r");
+  await coding.waitFor(() => coding.screen.text.includes("geladen"), "/resume stellt die Sitzung wieder her", 8000);
+
+  check(mock.chatCalls() >= 4, "Mock-Modell wurde für den Tool-Loop mehrfach befragt");
   check(!/\p{Emoji_Presentation}/u.test(coding.screen.text), "Keine Emojis im Coding-Durchlauf");
   const codingLog = readFileSync(codingSpawnLog, "utf8");
   check(!codingLog.includes("hide=aus"), "Coding-Durchlauf ohne ungeschützten Subprozess");

@@ -1,7 +1,4 @@
 import chalk from "chalk";
-import { highlight } from "cli-highlight";
-import { Marked } from "marked";
-import { markedTerminal } from "marked-terminal";
 import type { AgentEvent } from "../agent/events.js";
 import { bold, brand, fail, startSpinner } from "../lib/ui.js";
 
@@ -12,29 +9,33 @@ export interface Renderer {
 
 const FENCE = /^\s*```(\S*)\s*$/;
 
-// marked-terminal rendert fertige Zeilen als echten Markdown-Style
-// (Überschriften, Listen, Zitate, inline-Code …).
-const marked = new Marked().use(markedTerminal({ reflowText: false }));
+type MarkdownModule = typeof import("./markdown.js");
+
+/**
+ * Markdown und Syntax-Highlighting werden im Hintergrund nachgeladen: der
+ * erste Frame und reine Textausgaben brauchen sie nicht, und bis zur ersten
+ * Antwort ist das Modul längst da. Bis dahin bleibt die Ausgabe schlichter Text.
+ */
+let markdown: MarkdownModule | null = null;
+let markdownLoad: Promise<void> | null = null;
+
+export function warmRenderer(): Promise<void> {
+  markdownLoad ??= import("./markdown.js")
+    .then((module) => {
+      markdown = module;
+    })
+    .catch(() => {
+      // Ohne das Modul bleibt die Ausgabe einfacher Text – nie ein Absturz.
+    });
+  return markdownLoad;
+}
 
 function styleLine(line: string): string {
-  if (!line.trim()) return "";
-  try {
-    return String(marked.parse(line)).replace(/\n+$/, "");
-  } catch {
-    return line;
-  }
+  return markdown ? markdown.renderMarkdownLine(line) : line;
 }
 
 export function highlightCode(code: string, language: string): string {
-  try {
-    return language ? highlight(code, { language, ignoreIllegals: true }) : highlight(code, { ignoreIllegals: true });
-  } catch {
-    try {
-      return highlight(code, { ignoreIllegals: true });
-    } catch {
-      return code;
-    }
-  }
+  return markdown ? markdown.highlightCodeBlock(code, language) : code;
 }
 
 // Minimale Geometrie statt Emojis: ruhig, nativ, ohne KI-Look.
@@ -108,6 +109,9 @@ interface PendingTool {
  * inklusive Laufzeit, damit die Zeile eine echte Information trägt.
  */
 export function createStreamRenderer(options: StreamRendererOptions = {}): Renderer {
+  // Markdown/Highlighting parallel im Hintergrund laden – bis zur ersten
+  // gestylten Zeile oder zum Codeblock ist das Modul längst geladen.
+  void warmRenderer();
   const sink = options.sink ?? ((chunk: string) => process.stdout.write(chunk));
   const spinner = (options.spinner ?? !options.sink) && process.stdout.isTTY ? startSpinner("openKot denkt nach…") : null;
   const indent = " ".repeat(options.indent ?? 0);

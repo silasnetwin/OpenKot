@@ -242,7 +242,7 @@ import { fetchOpenCodeModels, listOpenCodeModels, readOpenCodeSources } from "./
 import { filterPaletteActions, renderPaletteBox, type PaletteAction } from "./palette.js";
 import { moveQueueIndex, removeQueueIndex } from "./queueBar.js";
 import { renderQueueBox, type QueueViewState } from "./queueView.js";
-import { createStreamRenderer, highlightCode } from "./render.js";
+import { createStreamRenderer, highlightCode, warmRenderer } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
 import { checkOllama, detectServices, type ServiceStatus } from "./services.js";
 import { needsFirstRunSetup, prepareOllama } from "./setup.js";
@@ -7080,6 +7080,9 @@ Bei Konflikten gilt diese Datei.
   }, 10_000);
   updateCompletions();
   screen.renderNow();
+  // Erster Frame steht – jetzt Markdown/Highlighting im Hintergrund nachladen,
+  // damit der Start nicht auf die schweren Renderer-Importe wartet.
+  void warmRenderer();
   // Update-Check im Hintergrund – der Startscreen zeigt den Hinweis, wenn es etwas Neues gibt.
   refreshUpdateInfo();
 
