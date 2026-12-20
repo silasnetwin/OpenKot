@@ -65,6 +65,8 @@ export interface SubAgentOptions {
   maxSteps?: number;
   /** Kontextfenster des Modells für die Step-Diät (0 = kein Limit). */
   contextWindow?: number;
+  /** Provider-Retries (0 = nie, z. B. Ollama bei VRAM-Fehlern). */
+  maxRetries?: number;
   onEvent?: (event: SubAgentEvent) => void;
 }
 
@@ -234,6 +236,7 @@ export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentRes
       maxSteps,
       abortSignal: controller.signal,
       contextWindow,
+      maxRetries: options.maxRetries,
       onEvent: (event) => {
         if (event.type === "tool-start") {
           run.tool = event.name;

@@ -176,6 +176,7 @@ import {
   type HardwareInfo,
 } from "../src/lib/hardwareScan.js";
 import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
+import { describeAgentError, isOllamaOutOfMemoryError, OLLAMA_VRAM_HINT } from "../src/agent/errors.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -2747,6 +2748,20 @@ try {
       "Footer zeigt den Markieren-Umschalter und die Keybinds",
     );
     check(!footer.includes("Auswahl:"), "Footer hat keinen sperrenden Auswahl-Modus mehr");
+  }
+
+  // ── Ollama VRAM-Fehler: klare Meldung statt JSON, kein blinder Retry ──
+  {
+    const oom = new Error('Ollama HTTP 500: {"error":"llama-server reported out-of-memory: cudaMalloc failed"}');
+    check(isOllamaOutOfMemoryError(oom), "VRAM-Fehler wird erkannt");
+    check(describeAgentError(oom) === OLLAMA_VRAM_HINT, "VRAM-Fehler wird verständlich erklärt");
+    check(
+      !isOllamaOutOfMemoryError(new Error("Ollama HTTP 500: internal error")),
+      "Normale 500er sind kein VRAM-Fehler",
+    );
+    const wrapped = new Error("Anfrage fehlgeschlagen");
+    (wrapped as { cause?: unknown }).cause = oom;
+    check(isOllamaOutOfMemoryError(wrapped), "VRAM-Fehler wird auch in cause erkannt");
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────

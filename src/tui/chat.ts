@@ -996,6 +996,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
             mcpTools: mcpManager.getTools(),
             signal: tab.controller?.signal,
             contextWindow: config.provider === "ollama" ? 8192 : contextLimit(config.provider, model ?? config.model),
+            maxRetries: config.provider === "ollama" ? 0 : undefined,
             onEvent: (event) => handleSubAgentEvent(tab, event),
           }),
         );
@@ -1769,6 +1770,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         contextWindow: turnStats.contextMax,
         compressThreshold: compressThreshold(config),
         mode: turnTab.mode,
+        // Ollama: kein blinder Retry – bei VRAM-Fehlern startet sonst llama-server neu.
+        maxRetries: config.provider === "ollama" ? 0 : undefined,
         onEvent: (event) => {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
@@ -2810,6 +2813,7 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         mcpTools: mcpManager.getTools(),
         signal: tab.controller?.signal,
         contextWindow: config.provider === "ollama" ? 8192 : contextLimit(config.provider, config.model),
+        maxRetries: config.provider === "ollama" ? 0 : undefined,
         onEvent: (event) => handleSubAgentEvent(tab, event),
       }),
     );

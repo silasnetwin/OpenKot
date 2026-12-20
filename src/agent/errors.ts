@@ -11,6 +11,41 @@ export function isAbortError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.message.toLowerCase().includes("aborted"));
 }
 
+/** Text aus der ganzen Fehler-Kette (message, cause, responseBody). */
+function chainText(error: unknown, depth = 0): string {
+  if (error === null || error === undefined || depth > 5) return "";
+  if (typeof error === "string") return error;
+  if (error instanceof Error) {
+    const record = error as { cause?: unknown; responseBody?: unknown };
+    return [
+      error.message,
+      typeof record.responseBody === "string" ? record.responseBody : "",
+      chainText(record.cause, depth + 1),
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/** Verständliche Meldung bei fehlendem Grafikspeicher – Retries helfen hier nie. */
+export const OLLAMA_VRAM_HINT =
+  "Zu wenig Grafikspeicher (VRAM) für das lokale Ollama-Modell. Beende andere GPU-Programme / laufende Ollama-Modelle oder wechsle über Ctrl+P auf ein kleineres bzw. ein Cloud-Modell.";
+
+/**
+ * Ollama meldet fehlenden VRAM als HTTP 500 mit llama-server-/cudaMalloc-Text.
+ * Ein Retry startet nur llama-server erneut – deshalb wird das gesondert erkannt.
+ */
+export function isOllamaOutOfMemoryError(error: unknown): boolean {
+  return /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory/i.test(
+    chainText(error),
+  );
+}
+
 /** Sucht in der cause-Kette nach einem Error-Code wie ECONNREFUSED. */
 function errorCode(error: unknown): string | undefined {
   let current: unknown = error;
@@ -56,6 +91,8 @@ function serverMessage(error: APICallError): string {
  */
 export function describeAgentError(error: unknown): string {
   if (isAbortError(error)) return "Abgebrochen.";
+  // VRAM-Fehler vor allen Retry-/Status-Meldungen: kein Retry, klare Ansage.
+  if (isOllamaOutOfMemoryError(error)) return OLLAMA_VRAM_HINT;
 
   const text = messageOf(error);
   // Schon eine freundliche Meldung (z. B. ConfigError oder AgentRequestError)? Dann nichts nochmal wrappen.

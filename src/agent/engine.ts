@@ -42,6 +42,8 @@ export interface TurnOptions {
   contextWindow?: number;
   /** Ab welcher Auslastung (0–1) während des Turns komprimiert wird (Default 0.5). */
   compressThreshold?: number;
+  /** Wie oft der Provider-Request wiederholt wird (Default des SDK; 0 = nie). */
+  maxRetries?: number;
   /**
    * Wird vor einer verlustbehafteten Verdichtung gerufen – z. B. um offene
    * Fakten und Dateipfade vorher in CONTEXT.md zu sichern.
@@ -157,6 +159,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     contextWindow,
     compressThreshold = 0.5,
     onBeforeCompress,
+    maxRetries,
   } = options;
 
   let text = "";
@@ -169,6 +172,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     tools,
     stopWhen: isStepCount(maxSteps),
     abortSignal,
+    maxRetries,
     experimental_steering: steering,
     // Ab Step 2 läuft die rollierende Kontext-Diät: alte Tool-Ausgaben werden
     // zusammengefasst, notfalls alte Turns verdichtet – letzte Turns, System-
@@ -301,6 +305,8 @@ export interface RunTurnOptions {
   contextWindow?: number;
   /** Kompressions-Schwelle während des Turns (0–1). */
   compressThreshold?: number;
+  /** Provider-Retries (0 = nie, z. B. Ollama bei VRAM-Fehlern). */
+  maxRetries?: number;
   /** Vor verlustbehafteter Verdichtung (Sicherung von Fakten/Dateipfaden). */
   onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
   /**
@@ -393,6 +399,7 @@ export class AgentSession {
         steering: turnOptions.steering,
         contextWindow: turnOptions.contextWindow,
         compressThreshold: turnOptions.compressThreshold,
+        maxRetries: turnOptions.maxRetries,
         onBeforeCompress: turnOptions.onBeforeCompress,
         messages: this.messages,
       });
