@@ -503,6 +503,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let flashTimer: NodeJS.Timeout | null = null;
   /** Entprellt die Resize-Flut beim Maximieren unter Windows Terminal. */
   let resizeTimer: NodeJS.Timeout | null = null;
+  /** Zweiter Nachlauf: Windows Terminal meldet die neue Größe oft erst spät. */
+  let resizeLateTimer: NodeJS.Timeout | null = null;
 
   /** Turns des aktiven Tabs (für Edit/Löschen/Neu) + stabile IDs. */
   let turns: TurnRecord[] = [];
@@ -6674,16 +6676,22 @@ Bei Konflikten gilt diese Datei.
   // Fremde SDK-Ausgaben (console.warn/stderr, z. B. „AI SDK Warning“) landen
   // im Debug-Log statt mitten im TUI-Grid – nur während der Alt-Screen aktiv ist.
   const disposeConsoleGuard = installConsoleGuard();
-  // Bei jeder Größenänderung neu layouten – kurz entprellt, weil Windows
-  // Terminal beim Maximieren mehrere Events in Folge feuert.
+  // Bei jeder Größenänderung neu layouten – doppelt entprellt, weil Windows
+  // Terminal beim Maximieren mehrere Events feuert und die neuen Werte oft
+  // erst nach dem ersten Event bereitstehen.
   const offResize = term.onResizeEvent(() => {
     if (resizeTimer) clearTimeout(resizeTimer);
+    if (resizeLateTimer) clearTimeout(resizeLateTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
       // Nach einem Resize kann das Maus-Tracking verloren gehen – erneut setzen.
       term.ensureMouseTracking();
       screen.resetView();
-    }, 25);
+    }, 30);
+    resizeLateTimer = setTimeout(() => {
+      resizeLateTimer = null;
+      screen.resetView();
+    }, 120);
   });
   // Änderungen regelmäßig auffrischen – nur wenn gerade nichts läuft.
   changesInterval = setInterval(() => {
@@ -7113,6 +7121,7 @@ Bei Konflikten gilt diese Datei.
     if (subAgentTimer) clearInterval(subAgentTimer);
     if (flashTimer) clearTimeout(flashTimer);
     if (resizeTimer) clearTimeout(resizeTimer);
+    if (resizeLateTimer) clearTimeout(resizeLateTimer);
     cancelEdgeArrow();
     process.removeListener("exit", onExit);
 

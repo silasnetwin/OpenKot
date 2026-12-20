@@ -1892,14 +1892,9 @@ function check(condition: boolean, label: string): void {
 // 22) Resize: voller Diff-Reset und Neuzeichnen auf der neuen Breite.
 {
   let columns = 60;
-  let resized = false;
   const term = {
     size: () => ({ columns, rows: 20 }),
-    takeResized: () => {
-      const value = resized;
-      resized = false;
-      return value;
-    },
+    takeResized: () => false,
   } as unknown as Terminal;
   const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
   const screen = new Screen(term, stats, { title: "Resize" });
@@ -1922,14 +1917,18 @@ function check(condition: boolean, label: string): void {
       "Layout nutzt nach dem Resize die volle neue Breite",
     );
 
-    // Poll-Pfad: Größenänderung ohne resize-Event wird beim Render erkannt.
+    // Live-Poll: columns/rows werden bei JEDEM Frame frisch gelesen –
+    // ohne resize-Event und ohne takeResized().
     written.length = 0;
     columns = 90;
-    resized = true;
     screen.renderNow();
     check(
       written.join("").includes("\x1b[2J\x1b[3J\x1b[H"),
       "Größenänderung ohne Event erzwingt ebenfalls einen Voll-Reset",
+    );
+    check(
+      screen.compose().every((line) => visibleWidth(line) === 90),
+      "Auch danach füllt jede Zeile exakt die neue Breite",
     );
   } finally {
     (process.stdout as unknown as { write: typeof originalWrite }).write = originalWrite;
@@ -1948,6 +1947,9 @@ function check(condition: boolean, label: string): void {
     check(log.includes("hide=an") && log.includes("shell=aus"), "Direkter spawn bekommt windowsHide und shell:false");
     check(log.includes("stdio=ignore,pipe,pipe"), "Geerbtes stdio wird für Hintergrundprozesse ersetzt");
     check(log.includes(process.execPath), "Diagnose-Log nennt das gestartete Binary");
+    const child = childProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {});
+    await new Promise<void>((resolve) => child.on("exit", () => resolve()));
+    check(readFileSync(logPath, "utf8").includes("hide=an"), "Auch der asynchrone spawn() wird gepatcht");
     for (let i = 0; i < 6; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
     check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 5, "Diagnose-Log rotiert auf max. 5 Zeilen");
   } finally {

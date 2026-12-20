@@ -216,6 +216,9 @@ export class Screen {
   /** Zuletzt gezeichnetes Chat-Viewport – Basis für exaktes Scrollen. */
   private lastChatHeight = 20;
   private lastLeftWidth = 80;
+  /** Live-Terminalgröße des letzten Frames – Basis für den Resize-Vollreset. */
+  private lastCols = 0;
+  private lastRows = 0;
   /** Zuletzt genutzte Innenbreite der Eingabebox (Textbereich). */
   private lastInputTextWidth = 80;
   private overlayPlacement: { x: number; y: number } | null = null;
@@ -1863,11 +1866,9 @@ export class Screen {
     }
     // Während clack-Prompts gehört der Bildschirm dem Prompt – nicht reinmalen.
     if (this.suspended) return;
-    if (this.term.takeResized()) {
-      this.frame = null;
-      this.lastCursor = null;
-      this.lastCursorShown = false;
-    }
+    // Live-Größe pro Frame prüfen (kein gecachter Startwert): bei Änderung
+    // wird der Diff-Puffer verworfen und der Bildschirm in flush() geleert.
+    this.syncSize();
     this.rendering = true;
     try {
       this.flush(this.compose());
@@ -1878,6 +1879,23 @@ export class Screen {
       this.renderAgain = false;
       this.renderNow();
     }
+  }
+
+  /**
+   * Liest columns/rows bei jedem Frame frisch und verwirft bei Änderung den
+   * kompletten Puffer – so bleibt nie ein altes Layout stehen, auch wenn
+   * Windows Terminal die neuen Werte erst spät meldet.
+   */
+  private syncSize(): boolean {
+    const { columns, rows } = this.term.size();
+    if (columns === this.lastCols && rows === this.lastRows) return false;
+    this.lastCols = columns;
+    this.lastRows = rows;
+    this.frame = null;
+    this.lastCursor = null;
+    this.lastCursorShown = false;
+    this.lastTitle = "";
+    return true;
   }
 
   /**
