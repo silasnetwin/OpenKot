@@ -136,7 +136,16 @@ import {
 } from "../src/lib/git.js";
 import { invalidateFileCache, readTextCached } from "../src/lib/fileCache.js";
 import { openKotBanner } from "../src/lib/banner.js";
-import { checkForUpdate, compareVersions, updateAvailable, updateSteps } from "../src/lib/updater.js";
+import {
+  checkForUpdate,
+  compareVersions,
+  detectInstallKind,
+  updateAvailable,
+  updateCheckEnabled,
+  updateRegistryUrl,
+  updateSteps,
+  updateStepsFor,
+} from "../src/lib/updater.js";
 import {
   bestOpenCodeFreeModel,
   dualModeEnabled,
@@ -1168,7 +1177,7 @@ try {
       capabilities.includes("configureMcpServer") && capabilities.includes("callMcpTool"),
       "Prompt erklärt MCP-Selbstkonfiguration",
     );
-    check(capabilities.includes("mcp.json") && capabilities.includes("~/.config/openkot"), "Prompt nennt die Config-Pfade");
+    check(capabilities.includes("mcp.json") && capabilities.includes("~/.openkot"), "Prompt nennt die Config-Pfade");
     check(capabilities.includes("blender (stdio)"), "Prompt listet verbundene Server");
     check(mcpCapabilitiesPrompt([]).includes("keine verbundenen MCP-Server"), "Prompt bleibt auch ohne Server präsent");
 
@@ -1747,7 +1756,7 @@ try {
 
     const online = (async () => new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 })) as typeof fetch;
     const info = await checkForUpdate({ current: "0.12.0", fetchImpl: online, useCache: false, cachePath: null });
-    check(info.source === "remote" && info.latest === "9.9.9" && info.available, "Manifest-Check erkennt neuere Version");
+    check(info.source === "remote" && info.latest === "9.9.9" && info.available, "Registry-Check erkennt neuere Version");
     const same = await checkForUpdate({ current: "9.9.9", fetchImpl: online, useCache: false, cachePath: null });
     check(!same.available, "Gleiche Version meldet kein Update");
     const offline = (async () => {
@@ -1756,17 +1765,96 @@ try {
     const failed = await checkForUpdate({ current: "0.12.0", fetchImpl: offline, useCache: false, cachePath: null });
     check(failed.source === "error" && !failed.available, "Offline-Check bleibt still (kein Throw)");
 
+    // Registry-Adresse (npm) samt Überschreib-Möglichkeit.
+    check(
+      updateRegistryUrl({} as NodeJS.ProcessEnv) === "https://registry.npmjs.org/openkot/latest",
+      "Standard ist die npm-Registry",
+    );
+    check(
+      updateRegistryUrl({ OPENKOT_UPDATE_URL: "http://127.0.0.1:1/spiegel" } as NodeJS.ProcessEnv) ===
+        "http://127.0.0.1:1/spiegel",
+      "Registry-Adresse lässt sich überschreiben",
+    );
+
+    // Abschalt-Schalter: Umgebung schlägt Config.
+    check(updateCheckEnabled({}, {} as NodeJS.ProcessEnv), "Update-Check ist standardmäßig an");
+    check(
+      !updateCheckEnabled({}, { OPENKOT_NO_UPDATE_CHECK: "1" } as NodeJS.ProcessEnv),
+      "OPENKOT_NO_UPDATE_CHECK=1 schaltet den Check ab",
+    );
+    check(
+      !updateCheckEnabled({ updateCheck: false }, {} as NodeJS.ProcessEnv),
+      "config.updateCheck = false schaltet den Check ab",
+    );
+    check(
+      !updateCheckEnabled({ updateCheck: true }, { OPENKOT_NO_UPDATE_CHECK: "1" } as NodeJS.ProcessEnv),
+      "Umgebungsvariable gewinnt gegen die Config",
+    );
+
+    // Cache-Drosselung: innerhalb von 6 Stunden keine Registry-Abfrage.
+    const updateCacheDir = mkdtempSync(join(tmpdir(), "ok-update-cache-"));
+    try {
+      let registryCalls = 0;
+      const counting = (async () => {
+        registryCalls++;
+        return new Response(JSON.stringify({ version: "9.9.9" }), { status: 200 });
+      }) as typeof fetch;
+      const earlyPath = join(updateCacheDir, "frueh.json");
+      writeFileSync(earlyPath, JSON.stringify({ at: Date.now() - 60 * 60 * 1000, latest: "1.2.3" }));
+      const cached = await checkForUpdate({ current: "1.0.0", fetchImpl: counting, cachePath: earlyPath });
+      check(
+        cached.source === "cache" && cached.latest === "1.2.3" && registryCalls === 0,
+        "Cache innerhalb von 6 Stunden spart die Registry-Abfrage",
+      );
+      const oldPath = join(updateCacheDir, "alt.json");
+      writeFileSync(oldPath, JSON.stringify({ at: Date.now() - 7 * 60 * 60 * 1000, latest: "1.2.3" }));
+      const fresh = await checkForUpdate({ current: "1.0.0", fetchImpl: counting, cachePath: oldPath });
+      check(
+        fresh.source === "remote" && fresh.latest === "9.9.9" && registryCalls === 1,
+        "Nach 6 Stunden wird die Registry wieder gefragt",
+      );
+    } finally {
+      rmSync(updateCacheDir, { recursive: true, force: true });
+    }
+
+    // Installationsart: Git-Checkout oder globale npm-Installation.
+    const gitInstallDir = mkdtempSync(join(tmpdir(), "ok-git-install-"));
+    const npmInstallDir = mkdtempSync(join(tmpdir(), "ok-npm-install-"));
+    try {
+      mkdirSync(join(gitInstallDir, ".git"));
+      const gitInfo = detectInstallKind({ installedDir: gitInstallDir, runningDir: npmInstallDir });
+      check(gitInfo.kind === "git" && gitInfo.dir === gitInstallDir, "Git-Installation wird erkannt");
+      const npmInfo = detectInstallKind({ installedDir: npmInstallDir, runningDir: npmInstallDir });
+      check(npmInfo.kind === "npm" && npmInfo.dir === null, "Ohne .git gilt die npm-Installation");
+      check(
+        updateStepsFor(npmInfo).map((step) => step.label).join(",") === "npm install -g openkot@latest",
+        "npm-Update installiert das Paket global neu",
+      );
+      check(updateStepsFor(gitInfo)[0].label === "git pull --ff-only", "Git-Update zieht zuerst den Checkout");
+    } finally {
+      rmSync(gitInstallDir, { recursive: true, force: true });
+      rmSync(npmInstallDir, { recursive: true, force: true });
+    }
+
     const updateScreen = new Screen(fakeTerm(120, 40), new SessionStats({ provider: "ollama", model: "x" }), {
       title: "Update",
     });
-    updateScreen.setUpdateNotice("Update verfügbar: v9.9.9 – /update installiert es");
+    updateScreen.setUpdateNotice("▸ Neue Version verfügbar (v9.9.9) · /update zum Aktualisieren");
     const updateText = updateScreen.compose().map(stripAnsi).join("\n");
     check(
-      updateText.includes("Update verfügbar: v9.9.9") && updateText.includes("/update"),
+      updateText.includes("Neue Version verfügbar (v9.9.9)") && updateText.includes("/update zum Aktualisieren"),
       "Startscreen zeigt den Update-Hinweis",
     );
+    updateScreen.setUpdateVersion("9.9.9");
+    check(
+      updateScreen.compose().map(stripAnsi).join("\n").includes("v9.9.9"),
+      "Footer zeigt die neue Version dezent an",
+    );
     updateScreen.setUpdateNotice(null);
-    check(!updateScreen.compose().map(stripAnsi).join("\n").includes("Update verfügbar"), "Hinweis lässt sich ausblenden");
+    check(
+      !updateScreen.compose().map(stripAnsi).join("\n").includes("Neue Version verfügbar"),
+      "Hinweis lässt sich ausblenden",
+    );
   }
 
   // ── Ollama nativ: Message-Mapping, Settings, Sub-Agent-Kompaktierung ──
@@ -3228,6 +3316,7 @@ try {
       model: "qwen3.5:9b",
       plannerModel: "",
       coderModel: "",
+      updateCheck: true,
       localModels: ["qwen3.5:9b", "llama3.2:3b"],
       cloudModels: [{ provider: "openai", model: "gpt-4o-mini" }],
     };
@@ -3238,6 +3327,10 @@ try {
     );
     check(settingsRows("theme", values).length === 4, "Aussehen listet alle Presets");
     check(settingsRows("automation", values).some((row) => row.value === "An"), "Automatik zeigt die Schalter");
+    check(
+      settingsRows("automation", values).some((row) => row.id === "update-check" && row.value === "An"),
+      "Automatik bietet den Update-Hinweis-Schalter",
+    );
     check(
       settingsRows("automation", values).find((row) => row.id === "memory-hybrid")?.current === true,
       "Gedächtnis-Speicherort ist hybrid (Default)",
@@ -3368,12 +3461,19 @@ try {
         (compressToggle.actions[0] as { patch: SettingsPatch }).patch.autoCompress === false,
       "Chat automatisch kürzen lässt sich umschalten",
     );
-    automationState.row = 4;
+    automationState.row = settingsRows("automation", values).findIndex((row) => row.id === "memory-hybrid");
     const memoryPick = handleSettingsKey(automationState, { name: "enter" }, values);
     check(
       memoryPick.actions[0]?.type === "apply" &&
         (memoryPick.actions[0] as { patch: SettingsPatch }).patch.memoryScope === "hybrid",
       "Gedächtnis-Speicherort ist wählbar",
+    );
+    automationState.row = settingsRows("automation", values).findIndex((row) => row.id === "update-check");
+    const updateToggle = handleSettingsKey(automationState, { name: "enter" }, values);
+    check(
+      updateToggle.actions[0]?.type === "apply" &&
+        (updateToggle.actions[0] as { patch: SettingsPatch }).patch.updateCheck === false,
+      "Update-Hinweis lässt sich abschalten",
     );
 
     // Integrationstest: Modal wirklich rendern und auf die gerenderten

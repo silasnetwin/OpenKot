@@ -57,7 +57,7 @@ export interface MediaSettings {
   ttsVoice?: string;
   videoProvider?: ProviderName;
   videoModel?: string;
-  /** Zielordner für generierte Medien (Default: ./generated bzw. ~/.config/openkot/media). */
+  /** Zielordner für generierte Medien (Default: ./generated bzw. ~/.openkot/media). */
   outputDir?: string;
 }
 
@@ -94,6 +94,8 @@ export interface CkConfig {
   planner?: ModeModelSettings;
   /** Smart-Dual: eigenes Coder-Modell für den Build Mode. */
   coder?: ModeModelSettings;
+  /** Beim Start nach neuen Versionen schauen (Default an; OPENKOT_NO_UPDATE_CHECK=1 schaltet hart aus). */
+  updateCheck?: boolean;
 }
 
 export const TONE_MODES = ["pro", "balanced", "wurst"] as const;
@@ -505,6 +507,9 @@ function readStoredConfig(): CkConfig | null {
       memoryScope: normalizeMemoryScope((parsed as { memoryScope?: unknown }).memoryScope),
       planner: normalizeModeModel((parsed as { planner?: unknown }).planner),
       coder: normalizeModeModel((parsed as { coder?: unknown }).coder),
+      updateCheck: typeof (parsed as { updateCheck?: unknown }).updateCheck === "boolean"
+        ? (parsed as { updateCheck: boolean }).updateCheck
+        : undefined,
     };
   } catch {
     return null;
@@ -582,6 +587,7 @@ export function loadConfig(): CkConfig {
     memoryScope: stored?.memoryScope,
     planner: stored?.planner,
     coder: stored?.coder,
+    updateCheck: stored?.updateCheck,
   };
 }
 

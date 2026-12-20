@@ -99,6 +99,7 @@ Die wichtigsten Befehle: `/plan`, `/build`, `/dual`, `/models`, `/connect`, `/un
 - **Drei Tonfälle** – standardmäßig sachlich-professionell (`pro`); `/tone balanced` wird freundlich, `/tone wurst` bringt den lockeren Kollegen mit Humor zurück.
 - **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet. Bei zu wenig Grafikspeicher (Ollama `HTTP 500`, `cudaMalloc failed`) entlädt openKot zuerst geladene Modelle (`keep_alive: 0`), versucht es genau einmal mit reduziertem Kontext (`num_ctx: 8192`) und bricht sonst sofort mit einer klaren deutschen Meldung samt kleinerer lokaler Alternativen ab – `llama-server` startet so nicht mehrfach neu.
 - **Ollama-Verwaltung** – `/ollama` zeigt geladene und installierte Modelle, `/ollama stop` entlädt alles sofort aus dem Grafikspeicher, `/ollama warm <modell>` lädt gezielt vor (bleibt 10 Minuten). Derselbe Weg steht dem Agenten als Tool `manageOllama` zur Verfügung (auch im Plan Mode, da es keine Projektdateien ändert) – alles über die lokale HTTP-API, ohne Konsolenfenster. Im Smart-Dual-Modus gibt ein Modus-Wechsel das vorherige lokale Modell automatisch frei.
+- **Immer aktuell** – beim Start fragt openKot höchstens alle 6 Stunden die npm-Registry (Cache in `~/.openkot/update-check.json`, abschaltbar per `OPENKOT_NO_UPDATE_CHECK=1` oder in den Einstellungen) und meldet neue Versionen auf dem Startscreen und dezent im Footer. `/update` oder `ok update` erkennt die Installationsart selbst: Git-Checkout (`git pull --ff-only`, `npm install`, `npm run build`, `npm link`) oder globale npm-Installation (`npm install -g openkot@latest`) – alle Befehle laufen ohne aufblitzende Konsolenfenster.
 - **Projektkontext** – `OK.md`, `AGENTS.md` oder `CLAUDE.md` (Legacy: `.kotrules`/`.kumpelrules`) werden automatisch in den System-Prompt geladen, für lokale Modelle kompakt gekappt. `/init` legt auf Wunsch eine maßgeschneiderte `OK.md` an: Sprache, Framework sowie Build-/Test-/Start-Befehle werden automatisch erkannt und als Regeln plus Befehlsliste geschrieben (bestehende `OK.md` bleibt unangetastet).
 - **Schnell-Modus** – `ok check`, `ok commit`, `ok clean`, `ok was-macht` nutzen dieselbe Engine als Einmal-Befehle.
 - **Brand-Identity** – Braun→Gold/Amber (`#A47148 → #F4A261 → #FFD166`) auf `#0D0D0D`, dazu `ok install-icon` für Windows Terminal.
@@ -154,6 +155,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `ok clean <ziel> "<anweisung>"` | Räumt Dateien/Ordner auf, führt danach Tests aus (`-y` erlaubt Bestätigungen automatisch). |
 | `ok was-macht [datei]` | Erklärt eine Datei – ohne Argument per Repo-Auswahl (`git ls-files`). |
 | `ok install-icon` | Kopiert `icon.png` + `icon.ico` nach `~/.openkot` und verknüpft sie optional mit Windows Terminal. |
+| `ok update` | Aktualisiert openKot auf die neueste Version – Git-Checkout oder globale npm-Installation (`-y` ohne Rückfrage). |
 
 ### Slash-Commands im Chat
 
@@ -207,7 +209,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/copy` | Letzten Codeblock in die Zwischenablage kopieren |
 | `/undo` | Letzten Austausch zurücknehmen – inkl. Dateiänderungen des Turns (nach Rückfrage) |
 | `/rewind` | Nachrichten-Auswahl: Datei-Änderungen ab einer Nachricht rückgängig machen, bearbeiten, löschen, neu generieren oder kopieren (auch `Ctrl+E` oder `Esc Esc`) |
-| `/update` | Auf eine neue openKot-Version aktualisieren (git pull, build, link) |
+| `/update` | Auf eine neue openKot-Version aktualisieren – erkennt selbst Git-Checkout (pull, install, build, link) oder globale npm-Installation (`npm install -g openkot@latest`) |
 | `/help` | Hilfe anzeigen |
 | `/exit` | Beenden |
 

@@ -269,8 +269,10 @@ export class Screen {
   private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
   /** Dezente Handoff-Zeile unter der Eingabe-Card ("Kontext geladen: …"). */
   private contextNotice: string | null = null;
-  /** Update-Hinweis auf dem Startscreen ("Update verfügbar: v… – /update"). */
+  /** Update-Hinweis auf dem Startscreen ("Neue Version verfügbar: v… – /update"). */
   private updateNotice: string | null = null;
+  /** Neueste gefundene Version für die kurze Footer-Zeile (null = keine). */
+  private updateVersion: string | null = null;
   /** Warteschlange über der Eingabe (null = keine). */
   private queueState: QueueBarState | null = null;
   /** Laufende Sub-Agents für die Sidebar. */
@@ -558,6 +560,11 @@ export class Screen {
   /** Update-Hinweis unter Logo/Slogan (null blendet ihn aus). */
   setUpdateNotice(text: string | null): void {
     this.updateNotice = text;
+  }
+
+  /** Kurzer Footer-Hinweis "▸ v0.66.0" (null blendet ihn aus). */
+  setUpdateVersion(version: string | null): void {
+    this.updateVersion = version;
   }
 
   /** Warteschlange über der Eingabe anzeigen (null blendet die Leiste aus). */
@@ -1700,7 +1707,13 @@ export class Screen {
       ? { row: tabHeight + inputTop + input.mode.row, start: input.mode.start, end: input.mode.end }
       : null;
     const footer = renderFooterBar(
-      { folder: this.folder, branch: this.branch, stats: this.stats, chatSelect: this.chatSelectMode },
+      {
+        folder: this.folder,
+        branch: this.branch,
+        stats: this.stats,
+        chatSelect: this.chatSelectMode,
+        updateVersion: this.updateVersion,
+      },
       leftWidth,
     );
     left.push(footer.line);

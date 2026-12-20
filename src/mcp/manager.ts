@@ -150,7 +150,7 @@ export function mcpCapabilitiesPrompt(
         })
       : ["- Aktuell keine verbundenen MCP-Server."];
   return `\n\n<mcp-tools>
-MCP-Subsystem (Config: ~/.config/openkot/mcp.json, projektlokal: ./.openkot/mcp.json oder ./mcp.json):
+MCP-Subsystem (Config: ~/.openkot/mcp.json, projektlokal: ./.openkot/mcp.json oder ./mcp.json):
 - Server einrichten: configureMcpServer({name, command, args}); Tools aufrufen: callMcpTool({name, input}) – auch frisch verbundene.
 - Rate keine Befehle: wenn unklar, frag kurz nach. Destruktive Aktionen nie ohne Rückfrage.
 Verbundene Server:

@@ -8,13 +8,31 @@ import { openKotVersionNumber } from "./banner.js";
 import { invalidateFileCache, readTextCached } from "./fileCache.js";
 
 /**
- * Auto-Updater: prüft das Manifest des Repos auf eine neuere Version, zeigt
- * den Hinweis auf dem Startscreen und installiert per /update dieselben
- * Schritte wie install.ps1/install.sh (git pull, npm install, build, link).
+ * Auto-Updater: prüft die npm-Registry auf eine neuere Version, zeigt den
+ * Hinweis auf dem Startscreen und installiert per /update bzw. ok update –
+ * je nach Installationsart per Git (pull, install, build, link) oder per
+ * `npm install -g openkot@latest`.
  */
 
-export const UPDATE_REPO = "silasnetwin/OpenKot";
-export const UPDATE_MANIFEST_URL = `https://raw.githubusercontent.com/${UPDATE_REPO}/main/package.json`;
+export const UPDATE_REGISTRY_URL = "https://registry.npmjs.org/openkot/latest";
+
+/** Registry-Adresse, per Umgebungsvariable überschreibbar (Spiegel, Tests). */
+export function updateRegistryUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.OPENKOT_UPDATE_URL?.trim();
+  return override ? override : UPDATE_REGISTRY_URL;
+}
+
+/**
+ * Darf beim Start automatisch nach Updates geschaut werden?
+ * OPENKOT_NO_UPDATE_CHECK=1 schaltet hart aus, config.updateCheck=false leise.
+ */
+export function updateCheckEnabled(
+  config?: { updateCheck?: boolean } | null,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.OPENKOT_NO_UPDATE_CHECK === "1") return false;
+  return config?.updateCheck !== false;
+}
 
 export interface UpdateInfo {
   current: string;
@@ -70,8 +88,8 @@ interface UpdateCache {
   latest: string;
 }
 
-/** 30 Minuten reichen – der Check läuft bei jedem Start im Hintergrund. */
-const CACHE_TTL_MS = 30 * 60 * 1000;
+/** Höchstens alle 6 Stunden im Hintergrund nachsehen – die Registry ändert sich selten. */
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
 function defaultCachePath(): string {
   return join(configDir(), "update-check.json");
@@ -140,14 +158,14 @@ export async function checkForUpdate(options: CheckForUpdateOptions = {}): Promi
 
   const fetchImpl = options.fetchImpl ?? fetch;
   try {
-    const response = await fetchImpl(UPDATE_MANIFEST_URL, {
-      headers: { "User-Agent": `openkot/${current}` },
-      signal: AbortSignal.timeout(options.timeoutMs ?? 5_000),
+    const response = await fetchImpl(updateRegistryUrl(), {
+      headers: { "User-Agent": `openkot/${current}`, Accept: "application/json" },
+      signal: AbortSignal.timeout(options.timeoutMs ?? 3_000),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const manifest = (await response.json()) as { version?: unknown };
-    const latest = typeof manifest.version === "string" ? manifest.version.trim() : "";
-    if (!latest) throw new Error("keine Version im Manifest");
+    const payload = (await response.json()) as { version?: unknown };
+    const latest = typeof payload.version === "string" ? payload.version.trim() : "";
+    if (!latest) throw new Error("keine Version in der Registry");
     if (cachePath) writeUpdateCache(cachePath, latest);
     return { current, latest, available: updateAvailable(current, latest), checkedAt: now, source: "remote" };
   } catch (error) {
@@ -195,11 +213,35 @@ export function runningInstallDir(): string {
  * (~/.openkot/app), sonst der laufende Git-Checkout (Entwicklung).
  */
 export function resolveUpdateDir(): string | null {
-  const installed = installDir();
-  if (isGitInstall(installed)) return installed;
-  const running = runningInstallDir();
-  if (isGitInstall(running)) return running;
-  return null;
+  const install = detectInstallKind();
+  return install.kind === "git" ? install.dir : null;
+}
+
+export type InstallKind = "git" | "npm" | "unknown";
+
+export interface InstallInfo {
+  kind: InstallKind;
+  /** Ordner des Git-Checkouts – nur bei kind "git". */
+  dir: string | null;
+  /** Verständlicher Text für die Bestätigung (keine Fachbegriffe). */
+  detail: string;
+}
+
+/**
+ * Erkennt, wie openKot installiert ist: bevorzugt ein Git-Checkout
+ * (~/.openkot/app oder das laufende Repo), sonst eine globale npm-Installation.
+ * Ordner sind für Tests überschreibbar.
+ */
+export function detectInstallKind(options: { installedDir?: string; runningDir?: string } = {}): InstallInfo {
+  const installed = options.installedDir ?? installDir();
+  if (isGitInstall(installed)) {
+    return { kind: "git", dir: installed, detail: `Git-Installation in ${installed}` };
+  }
+  const running = options.runningDir ?? runningInstallDir();
+  if (isGitInstall(running)) {
+    return { kind: "git", dir: running, detail: `Git-Checkout in ${running}` };
+  }
+  return { kind: "npm", dir: null, detail: "npm-Installation (global)" };
 }
 
 export interface UpdateStep {
@@ -223,6 +265,16 @@ export function updateSteps(dir = installDir()): UpdateStep[] {
     { label: "npm run build", command: "npm", args: ["run", "build"] },
     { label: "npm link", command: "npm", args: ["link"] },
   ];
+}
+
+/** Globale npm-Installation aktualisieren – läuft geschützt über proc.ts. */
+export function npmUpdateStep(): UpdateStep {
+  return { label: "npm install -g openkot@latest", command: "npm", args: ["install", "-g", "openkot@latest"] };
+}
+
+/** Passende Update-Schritte für die erkannte Installationsart. */
+export function updateStepsFor(install: InstallInfo): UpdateStep[] {
+  return install.kind === "git" && install.dir ? updateSteps(install.dir) : [npmUpdateStep()];
 }
 
 function runStep(step: UpdateStep, cwd: string): Promise<UpdateStepResult> {
@@ -255,20 +307,33 @@ function runStep(step: UpdateStep, cwd: string): Promise<UpdateStepResult> {
 }
 
 export interface RunUpdateOptions {
-  dir?: string;
+  /** Erkannte Installationsart; ohne Angabe wird sie automatisch bestimmt. */
+  install?: InstallInfo;
   onStep?: (step: UpdateStep, phase: "start" | "done" | "failed") => void;
 }
 
-/** Führt alle Update-Schritte aus; bricht beim ersten Fehler ab. */
-export async function runUpdate(options: RunUpdateOptions = {}): Promise<{ ok: boolean; steps: UpdateStepResult[] }> {
-  const dir = options.dir ?? installDir();
+export interface RunUpdateResult {
+  ok: boolean;
+  install: InstallInfo;
+  steps: UpdateStepResult[];
+}
+
+/**
+ * Führt die zur Installationsart passenden Update-Schritte aus (Git-Checkout
+ * oder globale npm-Installation); bricht beim ersten Fehler ab.
+ */
+export async function runUpdate(options: RunUpdateOptions = {}): Promise<RunUpdateResult> {
+  const install = options.install ?? detectInstallKind();
+  const steps = updateStepsFor(install);
+  // Git-Schritte laufen im Checkout, die globale npm-Installation egal wo.
+  const cwd = install.kind === "git" && install.dir ? install.dir : process.cwd();
   const results: UpdateStepResult[] = [];
-  for (const step of updateSteps(dir)) {
+  for (const step of steps) {
     options.onStep?.(step, "start");
-    const result = await runStep(step, dir);
+    const result = await runStep(step, cwd);
     results.push(result);
     options.onStep?.(step, result.ok ? "done" : "failed");
-    if (!result.ok) return { ok: false, steps: results };
+    if (!result.ok) return { ok: false, install, steps: results };
   }
-  return { ok: true, steps: results };
+  return { ok: true, install, steps: results };
 }

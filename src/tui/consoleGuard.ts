@@ -6,7 +6,7 @@ import { isAltScreenActive } from "./term.js";
 /**
  * Schützt das TUI-Grid vor fremden Ausgaben: Während die Vollbild-TUI läuft
  * (Alternate Screen aktiv), gehen console.warn/error und direkte stderr-Writes
- * – etwa „AI SDK Warning: …“ – in ~/.config/openkot/debug.log statt mitten in
+ * – etwa „AI SDK Warning: …“ – in ~/.openkot/debug.log statt mitten in
  * das Layout. Außerhalb der TUI (Prompts, Crash-Handler) bleibt alles normal.
  */
 

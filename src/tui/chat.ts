@@ -191,7 +191,13 @@ import {
   type FileChange,
 } from "../lib/git.js";
 import { bold, brand, fail, hint, kot, setUiOutput } from "../lib/ui.js";
-import { checkForUpdate, resolveUpdateDir, runUpdate } from "../lib/updater.js";
+import {
+  checkForUpdate,
+  detectInstallKind,
+  runUpdate,
+  updateCheckEnabled,
+  updateStepsFor,
+} from "../lib/updater.js";
 import {
   createSession,
   deleteSession,
@@ -1238,12 +1244,16 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   /** Prüft im Hintergrund auf Updates – der Startscreen zeigt den Hinweis. */
   let updateCheckRunning = false;
   const refreshUpdateInfo = (force = false): void => {
-    if (updateCheckRunning || exiting) return;
+    // Abschaltbar per OPENKOT_NO_UPDATE_CHECK=1 oder Einstellungen (config.updateCheck).
+    if (updateCheckRunning || exiting || !updateCheckEnabled(config)) return;
     updateCheckRunning = true;
     void checkForUpdate({ useCache: !force })
       .then((info) => {
         if (exiting) return;
-        screen.setUpdateNotice(info.available ? `Update verfügbar: v${info.latest} – /update installiert es` : null);
+        screen.setUpdateNotice(
+          info.available ? `▸ Neue Version verfügbar (v${info.latest}) · /update zum Aktualisieren` : null,
+        );
+        screen.setUpdateVersion(info.available ? info.latest : null);
         screen.scheduleRender();
       })
       .catch(() => {
@@ -1484,6 +1494,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     model: config.model,
     plannerModel: config.planner?.model ?? "",
     coderModel: config.coder?.model ?? "",
+    updateCheck: updateCheckEnabled(config),
     localModels: settingsModels.local,
     cloudModels: settingsModels.cloud,
   });
@@ -1505,7 +1516,16 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
+    if (patch.updateCheck !== undefined) config = { ...config, updateCheck: patch.updateCheck };
     saveConfig(config);
+    // Update-Hinweis sofort nachziehen bzw. ausblenden.
+    if (patch.updateCheck !== undefined) {
+      if (patch.updateCheck) refreshUpdateInfo();
+      else {
+        screen.setUpdateNotice(null);
+        screen.setUpdateVersion(null);
+      }
+    }
     // Gedächtnis-Label und Dienste in der Sidebar sofort nachziehen.
     if (patch.memoryScope !== undefined) refreshContextServices();
     if (patch.tone) {
@@ -3316,7 +3336,7 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
         path,
         `# SOUL.md – lokal
 
-Ergänzt die globale Seele aus ~/.config/openkot/SOUL.md.
+Ergänzt die globale Seele aus ~/.openkot/SOUL.md.
 Bei Konflikten gilt diese Datei.
 
 ## Projekt-spezifisch
@@ -4714,28 +4734,19 @@ Bei Konflikten gilt diese Datei.
     const info = await checkForUpdate({ useCache: false });
     if (!info.available) {
       screen.setUpdateNotice(null);
+      screen.setUpdateVersion(null);
       screen.scheduleRender();
       recorder.line(kot(`openKot ist aktuell: v${info.current}.`));
       if (info.error) recorder.line(hint(`  (Versionscheck: ${info.error})`));
       screen.renderNow();
       return;
     }
-    const dir = resolveUpdateDir();
-    if (!dir) {
-      recorder.line(hint(`Update auf v${info.latest}: Keine Git-Installation gefunden (weder ~/.openkot/app noch der laufende Checkout).`));
-      recorder.line(
-        hint(
-          process.platform === "win32"
-            ? "Installieren/Aktualisieren: irm https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.ps1 | iex"
-            : "Installieren/Aktualisieren: curl -fsSL https://raw.githubusercontent.com/silasnetwin/OpenKot/main/install.sh | bash",
-        ),
-      );
-      screen.renderNow();
-      return;
-    }
+    // Installationsweg automatisch erkennen: Git-Checkout oder globale npm-Installation.
+    const install = detectInstallKind();
+    const steps = updateStepsFor(install);
     const choice = await askConfirm(
       activeTab,
-      `Update v${info.current} → v${info.latest} installieren? (git pull, npm install, build, link)`,
+      `Update v${info.current} → v${info.latest} installieren? (${install.detail}: ${steps.map((step) => step.label).join(", ")})`,
     );
     if (choice === "no") {
       recorder.line(hint("Update übersprungen – /update fragt beim nächsten Mal wieder."));
@@ -4745,7 +4756,7 @@ Bei Konflikten gilt diese Datei.
     recorder.line(hint(`  ▸ Update auf v${info.latest} – das kann ein bis zwei Minuten dauern …`));
     screen.renderNow();
     const result = await runUpdate({
-      dir,
+      install,
       onStep: (step, phase) => {
         if (phase === "start") recorder.line(hint(`  ▸ ${step.label} …`));
         else if (phase === "done") recorder.line(`  ${brand.amber("✓")} ${step.label}`);
@@ -4755,8 +4766,9 @@ Bei Konflikten gilt diese Datei.
     });
     if (result.ok) {
       screen.setUpdateNotice(null);
+      screen.setUpdateVersion(null);
       screen.scheduleRender();
-      recorder.line(kot(`Update auf v${info.latest} installiert – bitte ok einmal neu starten.`));
+      recorder.line(`${brand.amber("✓")} openKot wurde auf v${info.latest} aktualisiert – bitte ok kurz neu starten.`);
     } else {
       const failed = result.steps.at(-1);
       recorder.line(fail(`Update fehlgeschlagen: ${failed?.label ?? "unbekannt"} (Exit ${failed?.code ?? "?"})`));

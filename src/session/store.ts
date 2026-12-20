@@ -18,7 +18,7 @@ export interface SessionSummary {
 }
 
 /**
- * Eine Chat-Session, wie sie unter ~/.config/openkot/sessions/<id>.json liegt:
+ * Eine Chat-Session, wie sie unter ~/.openkot/projects/<projekt>/sessions/<id>.json liegt:
  * kompletter Modell-Verlauf, das sichtbare Transkript (mit Farben) und Kennzahlen.
  */
 export interface SessionRecord {

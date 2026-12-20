@@ -24,7 +24,7 @@ export async function runConfigWizard(): Promise<number> {
 export function registerConfigCommand(program: Command): void {
   program
     .command("config")
-    .description("Interaktiver Setup-Assistent für Provider, Modell und API-Key (~/.config/openkot/config.json)")
+    .description("Interaktiver Setup-Assistent für Provider, Modell und API-Key (~/.openkot/config.json)")
     .action(async () => {
       process.exitCode = await runConfigWizard();
     });

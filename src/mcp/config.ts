@@ -8,7 +8,7 @@ import { isInsideGitRepo, repoRoot } from "../lib/git.js";
 
 /**
  * MCP-Konfiguration im Standard-`mcpServers`-Schema – kompatibel zu
- * Claude Desktop / Cursor / Blender-MCP. Global in ~/.config/openkot/mcp.json,
+ * Claude Desktop / Cursor / Blender-MCP. Global in ~/.openkot/mcp.json,
  * projektlokal in ./.openkot/mcp.json oder ./mcp.json.
  */
 

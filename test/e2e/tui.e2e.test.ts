@@ -50,6 +50,8 @@ function launch(
     config?: Record<string, unknown>;
     /** Zusätzliche PATH-Einträge für den gestarteten Prozess (z. B. Git). */
     extraPath?: string[];
+    /** Zusätzliche Umgebungsvariablen (überschreiben die Test-Defaults). */
+    extraEnv?: Record<string, string>;
     /** Dateien vor dem Start in den Arbeitsordner legen. */
     prepare?: (work: string) => void;
   } = {},
@@ -106,6 +108,10 @@ function launch(
   // Ollama deterministisch ins Leere zeigen (kein echter Server im Test) –
   // außer ein Mock-Server wurde gestartet.
   env.OLLAMA_BASE_URL = options.ollamaMock ?? "http://127.0.0.1:9";
+  // Kein echter Registry-Aufruf im Test – Szenarien mit Update-Hinweis
+  // setzen OPENKOT_UPDATE_URL auf einen Mock und OPENKOT_NO_UPDATE_CHECK=0.
+  env.OPENKOT_NO_UPDATE_CHECK = "1";
+  Object.assign(env, options.extraEnv ?? {});
   // Unbehandelte Promise-Fehler sammelt die Preload-Datei hier.
   const rejectionFile = join(home, "rejections.txt");
   writeFileSync(rejectionFile, "");
@@ -328,6 +334,34 @@ function startMockOllama(): Promise<MockOllama> {
         setRunning: (models) => {
           running = models;
         },
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+interface MockRegistry {
+  /** Vollständige URL für OPENKOT_UPDATE_URL. */
+  url: string;
+  requests: () => number;
+  close: () => Promise<void>;
+}
+
+/** Mini-npm-Registry: meldet für jede Anfrage die angegebene Version. */
+function startMockRegistry(version: string): Promise<MockRegistry> {
+  let requests = 0;
+  const server = createServer((_request, response) => {
+    requests++;
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ name: "openkot", version }));
+  });
+  return new Promise((resolvePromise) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolvePromise({
+        url: `http://127.0.0.1:${port}/openkot/latest`,
+        requests: () => requests,
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });
@@ -619,10 +653,12 @@ try {
     "Erneutes Editieren nach /undo",
     15_000,
   );
+  // Turn abwarten: Slash-Befehle während eines Laufs landen sonst in der Queue.
+  await coding.waitFor(() => coding.screen.text.includes("● Bereit"), "Turn ist abgeschlossen", 20_000);
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
 
   // /commit: Message erzeugen, Karte bestätigen, echten Git-Commit prüfen.
   if (codingGit) {
-    await new Promise((resolvePromise) => setTimeout(resolvePromise, 800));
     coding.send("/commit\r");
     await coding.waitFor(
       () => coding.screen.text.includes("COMMIT") && coding.screen.text.includes("feat(e2e)"),
@@ -641,10 +677,12 @@ try {
       "/commit führt den Commit aus",
       15_000,
     );
+    // Karte räumt sich nach dem Erfolg selbst weg (kurz "Commit erledigt.").
+    await coding.waitFor(() => !coding.screen.text.includes("COMMIT"), "Commit-Karte schließt", 8000);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
   }
 
   // Sitzung wiederherstellen: /resume listet sie, Enter lädt sie zurück.
-  await new Promise((resolvePromise) => setTimeout(resolvePromise, 800));
   coding.send("/resume\r");
   await coding.waitFor(() => coding.screen.text.includes("SESSIONS"), "/resume öffnet die Session-Auswahl", 8000);
   coding.send("\r");
@@ -811,6 +849,45 @@ try {
 } finally {
   rules.cleanup();
   await rulesMock.close();
+}
+
+// k) Update-Hinweis & /update: Registry-Mock meldet eine neue Version,
+//    der Startscreen und Footer zeigen sie, /update erkennt die
+//    Installationsart und lässt sich sauber abbrechen.
+const registry = await startMockRegistry("9.9.9");
+const updates = launch(100, 30, {
+  extraEnv: { OPENKOT_NO_UPDATE_CHECK: "0", OPENKOT_UPDATE_URL: registry.url },
+});
+try {
+  await updates.waitFor(() => updates.screen.text.includes("Frage, Aufgabe"), "Update-Chat startet", 15_000);
+  await updates.waitFor(
+    () =>
+      updates.screen.text.includes("Neue Version verfügbar (v9.9.9)") &&
+      updates.screen.text.includes("/update zum Aktualisieren"),
+    "Startscreen meldet die neue Version",
+    10_000,
+  );
+  // Bei 160 Spalten ist Platz für den dezenten Footer-Hinweis.
+  updates.resize(160, 45);
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 400));
+  updates.send("/update\r");
+  await updates.waitFor(
+    () => updates.screen.text.includes("installieren?") && updates.screen.text.includes("v9.9.9"),
+    "/update fragt vor dem Aktualisieren",
+    10_000,
+  );
+  check(updates.screen.text.includes("▸ v9.9.9"), "Footer zeigt die neue Version dezent");
+  updates.send("n");
+  await updates.waitFor(() => updates.screen.text.includes("Update übersprungen"), "Update lässt sich abbrechen", 8000);
+  check(updates.child.exitCode === null, "Update-Abbruch läuft ohne Crash");
+  check(registry.requests() >= 1, "Registry wurde nach der neuesten Version gefragt");
+  updates.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  updates.send("\x03");
+  check((await updates.waitExit(5000)) === 0, "Update-Durchlauf endet sauber");
+} finally {
+  updates.cleanup();
+  await registry.close();
 }
 
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);

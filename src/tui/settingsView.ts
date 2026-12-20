@@ -31,6 +31,8 @@ export interface SettingsValues {
   plannerModel: string;
   /** Smart-Dual: Coder-Modell für den Build Mode ("" = wie aktiv). */
   coderModel: string;
+  /** Beim Start nach neuen Versionen schauen? */
+  updateCheck: boolean;
   localModels: string[];
   cloudModels: SettingsModelOption[];
 }
@@ -183,6 +185,14 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           kind: "option",
         },
         {
+          id: "update-check",
+          label: "Neue Version melden",
+          detail: "prüft höchstens alle 6 Stunden im Hintergrund",
+          value: values.updateCheck ? "An" : "Aus",
+          current: values.updateCheck,
+          kind: "option",
+        },
+        {
           id: "memory-hybrid",
           label: "Gedächtnis: Allgemein + Projekt",
           detail: "gemeinsames Wissen plus Projektdetails",
@@ -209,7 +219,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsValues, "theme" | "tone" | "permissionMode" | "autoCompress" | "memoryScope">
+  Pick<SettingsValues, "theme" | "tone" | "permissionMode" | "autoCompress" | "memoryScope" | "updateCheck">
 >;
 
 export type SettingsAction =
@@ -250,6 +260,7 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
         return [{ type: "apply", patch: { permissionMode: row.id.slice("permission-".length) as PermissionMode } }];
       }
       if (row.id === "auto-compress") return [{ type: "apply", patch: { autoCompress: !values.autoCompress } }];
+      if (row.id === "update-check") return [{ type: "apply", patch: { updateCheck: !values.updateCheck } }];
       return [];
     }
   }

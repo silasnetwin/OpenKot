@@ -38,10 +38,10 @@ export const LOCAL_IMAGE_ENDPOINTS = {
   comfyui: "http://127.0.0.1:8188",
 } as const;
 
-/** Zielordner für generierte Medien (Config > ./generated > ~/.config/openkot/media). */
+/** Zielordner für generierte Medien (Config > ./generated > ~/.openkot/media). */
 export function mediaOutputDir(config: CkConfig, cwd = process.cwd(), home = homedir()): string {
   if (config.media?.outputDir) return resolveMediaPath(config.media.outputDir, cwd);
-  if (cwd.toLowerCase() === home.toLowerCase()) return join(home, ".config", "openkot", "media");
+  if (cwd.toLowerCase() === home.toLowerCase()) return join(home, ".openkot", "media");
   return join(cwd, "generated");
 }
 

@@ -475,7 +475,7 @@ export class AgentSession {
     this.undoStack = [];
   }
 
-  /** Lädt einen gespeicherten Verlauf (aus ~/.config/openkot/sessions/). */
+  /** Lädt einen gespeicherten Verlauf (aus dem Projekt-Store unter ~/.openkot). */
   restore(messages: ModelMessage[]): void {
     this.messages = [...messages];
     this.undoStack = [];

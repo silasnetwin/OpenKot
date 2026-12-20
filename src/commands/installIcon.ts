@@ -228,7 +228,7 @@ export async function runInstallIcon(options: { yes?: boolean } = {}): Promise<n
 export function registerInstallIconCommand(program: Command): void {
   program
     .command("install-icon")
-    .description("Kopiert das ok-Icon nach ~/.config/openkot und verknüpft es optional mit Windows Terminal")
+    .description("Kopiert das ok-Icon nach ~/.openkot und verknüpft es optional mit Windows Terminal")
     .option("-y, --yes", "ohne Rückfragen ins erste Windows-Terminal-Profil eintragen", false)
     .action(async (options: { yes: boolean }) => {
       process.exitCode = await runInstallIcon({ yes: options.yes });

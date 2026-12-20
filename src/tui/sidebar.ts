@@ -358,6 +358,8 @@ export interface FooterInfo {
   stats: SessionStats;
   /** Chat-Markieren per Maus aktiv? */
   chatSelect?: boolean;
+  /** Neue Version verfügbar (kurz im Footer, z. B. "0.66.0"). */
+  updateVersion?: string | null;
 }
 
 export interface FooterRender {
@@ -381,10 +383,21 @@ export function renderFooterBar(info: FooterInfo, width: number): FooterRender {
   const select = info.chatSelect ? brand.amber(selectPlain) : chalk.gray(selectPlain);
   const fullKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("Einstellungen")} ${chalk.gray("·")} ${brand.amber("Ctrl+K")} ${chalk.gray("Befehle")} ${chalk.gray("·")} ${select}`;
   const shortKeys = `${brand.amber("Ctrl+P")} ${chalk.gray("·")} ${select}`;
+  // Update-Hinweis hat Vorrang, wird bei Platzmangel aber als Erstes weggelassen.
+  const update = info.updateVersion ? brand.amber(`▸ v${info.updateVersion}`) : "";
+  const dot = chalk.gray("·");
   // Bei schmalen Terminals zuerst die Keybinds kürzen, der Umschalter bleibt.
+  // Ein anstehendes Update hat Vorrang, der Markieren-Umschalter bleibt aber immer.
   const candidates = [
-    `${tokens}  ${chalk.gray("·")}  ${fullKeys}`,
-    `${tokens}  ${chalk.gray("·")}  ${shortKeys}`,
+    ...(update
+      ? [
+          `${update}  ${dot}  ${tokens}  ${dot}  ${fullKeys}`,
+          `${update}  ${dot}  ${tokens}  ${dot}  ${shortKeys}`,
+          `${update}  ${dot}  ${shortKeys}`,
+        ]
+      : []),
+    `${tokens}  ${dot}  ${fullKeys}`,
+    `${tokens}  ${dot}  ${shortKeys}`,
     select,
   ];
   const right =
