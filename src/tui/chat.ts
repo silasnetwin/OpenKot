@@ -200,7 +200,8 @@ import {
 import { padAnsi, truncateAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { installConsoleGuard } from "./consoleGuard.js";
-import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
+import { mentionCompletion, slashCompletion, suggestFollowUp, SLASH_COMMANDS, type TurnFacts } from "./completion.js";
+import { moveSlashIndex, renderSlashMenu, slashMenuItems, type SlashMenuItem } from "./slashMenu.js";
 import {
   applyAskHit,
   createAskState,
@@ -241,6 +242,16 @@ import { createStreamRenderer, highlightCode } from "./render.js";
 import { Screen, type ScreenPill } from "./screen.js";
 import { checkOllama, detectServices, type ServiceStatus } from "./services.js";
 import { needsFirstRunSetup, prepareOllama } from "./setup.js";
+import {
+  createOnboardingState,
+  handleOnboardingKey,
+  onboardingHitTest,
+  renderOnboarding,
+  selectedTone,
+  type OnboardingAction,
+  type OnboardingState,
+  type OnboardingStatus,
+} from "./onboarding.js";
 import {
   applyHardwareScan,
   createSetupWizardState,
@@ -437,6 +448,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   // Ohne nutzbares Modell (kein Key, kein lokales Modell) startet die TUI
   // trotzdem – das Onboarding übernimmt dann direkt nach dem Startscreen.
   let setupAfterStart = options.openSetup ?? false;
+  /** Offener Erststart-Assistent (Willkommens-Karte). */
+  let onboarding: OnboardingState | null = null;
   let activeModel: LanguageModel;
   try {
     activeModel = resolveModel(config);
@@ -555,6 +568,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let followUp: string | null = null;
   /** @-Context-Dropdown über der Eingabe (null = geschlossen). */
   let mentionMenu: { token: string; index: number; items: ContextItem[] } | null = null;
+  /** Slash-Menü über der Eingabe (null = geschlossen). */
+  let slashMenu: { items: SlashMenuItem[]; index: number } | null = null;
   /** Angehängte Kontext-Pills des aktiven Tabs. */
   let attachments: TabAttachment[] = [];
   let attachmentCounter = 0;
@@ -1589,22 +1604,21 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
    * blockierend, kein Modal, Tab vervollständigt weiterhin.
    */
   const updateSlashMenu = (): void => {
-    if (mentionMenu) return;
+    if (mentionMenu) {
+      slashMenu = null;
+      return;
+    }
     if (!inputValue.startsWith("/") || inputValue.includes(" ")) {
+      slashMenu = null;
       screen.setInputMenu(null);
       return;
     }
-    const slash = slashCompletion(inputValue);
-    screen.setInputMenu(
-      slash
-        ? [
-            ` ${brand.amber("▸")} ${slash.matches
-              .slice(0, 8)
-              .map((command) => `/${command}`)
-              .join("  ")} ${chalk.gray("· Tab vervollständigt")}`,
-          ]
-        : null,
-    );
+    const items = slashMenuItems(SLASH_COMMANDS, inputValue);
+    slashMenu =
+      items.length > 0
+        ? { items, index: Math.min(slashMenu?.index ?? 0, items.length - 1) }
+        : null;
+    screen.setInputMenu(slashMenu ? renderSlashMenu(slashMenu.items, slashMenu.index) : null);
   };
 
   const updateCompletions = (): void => {
@@ -2523,6 +2537,80 @@ BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
     screen.setOverlay(null);
     screen.renderNow();
     showNextConfirm();
+  };
+
+  /**
+   * Erststart-Assistent: Willkommens-Karte mit Live-Status, drei Startwegen
+   * und Schreibstil. Die Aktionen führen in die bestehenden Flows.
+   */
+  const openOnboarding = async (): Promise<void> => {
+    const status: OnboardingStatus = { ollamaRunning: null, ollamaModels: [], cloudProviders: [] };
+    onboarding = createOnboardingState(status, toneMode(config));
+    screen.setOverlay((width) => (onboarding ? renderOnboarding(onboarding, width).lines : []));
+    screen.renderNow();
+
+    const cloudProviders: string[] = [];
+    if (process.env.GROQ_API_KEY) cloudProviders.push("Groq");
+    if (process.env.OPENROUTER_API_KEY) cloudProviders.push("OpenRouter");
+    if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) cloudProviders.push("Google");
+    if (process.env.OPENAI_API_KEY) cloudProviders.push("OpenAI");
+    if (process.env.ANTHROPIC_API_KEY) cloudProviders.push("Anthropic");
+
+    let running = false;
+    let models: string[] = [];
+    try {
+      models = (await listOllamaModels(ollamaBaseURL(config))).map((entry) => entry.name);
+      running = true;
+    } catch {
+      running = false;
+    }
+    if (!onboarding) return;
+    onboarding.status = { ollamaRunning: running, ollamaModels: models, cloudProviders };
+    screen.scheduleRender();
+  };
+
+  const closeOnboarding = (): void => {
+    onboarding = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+  };
+
+  /** Aktion der Willkommens-Karte ausführen. */
+  const applyOnboarding = (action: OnboardingAction): void => {
+    if (!action) {
+      screen.renderNow();
+      return;
+    }
+    if (action.type === "tone") {
+      applySettings({ tone: action.tone });
+      screen.renderNow();
+      return;
+    }
+    const localModels = onboarding?.status.ollamaModels ?? [];
+    closeOnboarding();
+    if (action.type === "local") {
+      // Installierte Modelle: Hub lokal öffnen; sonst der Auto-Installer.
+      if (localModels.length > 0) openHub("local");
+      else openSetupWizard();
+    } else if (action.type === "cloud") {
+      openConnectModal();
+    }
+  };
+
+  /** Maus auf der Willkommens-Karte. */
+  const handleOnboardingMouse = (key: Key): void => {
+    const mouse = key.mouse;
+    if (!onboarding || !mouse || mouse.release || mouse.button !== 0) return;
+    const size = term.size();
+    const hit = onboardingHitTest(onboarding, mouse.x - 1, mouse.y - 1, size.columns, size.rows);
+    if (!hit) return;
+    onboarding.index = hit.target === "option" ? hit.index : 3;
+    if (hit.target === "tone") {
+      onboarding.toneIndex = hit.index;
+      applyOnboarding({ type: "tone", tone: selectedTone(onboarding) });
+      return;
+    }
+    applyOnboarding(handleOnboardingKey(onboarding, { name: "enter" }));
   };
 
   const openSetupWizard = (): void => {
@@ -5121,7 +5209,7 @@ Bei Konflikten gilt diese Datei.
         openConnectModal();
         return;
       case "setup":
-        openSetupWizard();
+        void openOnboarding();
         return;
       case "soul":
         openSoulView();
@@ -6404,6 +6492,27 @@ Bei Konflikten gilt diese Datei.
       }
     }
 
+    // Slash-Menü: Pfeile wählen, Tab setzt ein, Enter führt sofort aus.
+    if (slashMenu && slashMenu.items.length > 0) {
+      if (key.name === "up" || key.name === "down") {
+        slashMenu.index = moveSlashIndex(slashMenu.index, key.name === "down" ? 1 : -1, slashMenu.items.length);
+        screen.setInputMenu(renderSlashMenu(slashMenu.items, slashMenu.index));
+        screen.scheduleRender();
+        return;
+      }
+      if (key.name === "tab" || key.name === "enter") {
+        const command = slashMenu.items[slashMenu.index].command;
+        if (key.name === "tab") {
+          setInput(`/${command} `);
+          screen.scheduleRender();
+        } else {
+          setInput(`/${command}`);
+          submit();
+        }
+        return;
+      }
+    }
+
     switch (key.name) {
       case "f1":
         // Sicherer Alternativ-Trigger zur Befehlspalette (falls Ctrl+K lokal hängt).
@@ -6777,7 +6886,7 @@ Bei Konflikten gilt diese Datei.
   refreshUpdateInfo();
 
   // First-Run: ohne lokales Modell und ohne Cloud-Key direkt ins Onboarding.
-  if (setupAfterStart || (await needsFirstRunSetup(config))) openSetupWizard();
+  if (setupAfterStart || (await needsFirstRunSetup(config))) void openOnboarding();
 
   // MCP: Configs laden und alle Server im Hintergrund verbinden (startTui legt die Datei an).
   void mcpManager.init();
@@ -6866,6 +6975,24 @@ Bei Konflikten gilt diese Datei.
         else screen.scheduleRender();
       }
       return;
+    }
+
+    // Menü über der Eingabe (Slash-Befehle oder @-Dateien): Zeile anklicken.
+    if (!screen.overlayOpen && mouse.button === 0) {
+      const menuRow = screen.inputMenuAt(mouse.x - 1, mouse.y - 1);
+      if (menuRow !== null) {
+        if (mentionMenu) {
+          if (menuRow < mentionMenu.items.length) {
+            mentionMenu.index = menuRow;
+            acceptContextItem();
+            screen.scheduleRender();
+          }
+        } else if (slashMenu && menuRow < slashMenu.items.length) {
+          setInput(`/${slashMenu.items[menuRow].command}`);
+          submit();
+        }
+        return;
+      }
     }
 
     // Offenes Zugriffs-Popup: Klick auf eine Option übernimmt sie.
@@ -7026,6 +7153,13 @@ Bei Konflikten gilt diese Datei.
         else if (key.name === "char" && key.text === "a" && screen.confirm?.allowAlways) resolveConfirm("always");
         else if (key.name === "enter") resolveConfirm("yes");
         else if (key.name === "escape" || key.name === "ctrl-c") resolveConfirm("no");
+        continue;
+      }
+
+      // Willkommens-Karte beim Erststart: modal, Maus und Tastatur.
+      if (onboarding) {
+        if (key.name === "mouse") handleOnboardingMouse(key);
+        else applyOnboarding(handleOnboardingKey(onboarding, key));
         continue;
       }
 

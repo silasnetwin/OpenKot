@@ -35,7 +35,7 @@ interface Harness {
   cleanup(): void;
 }
 
-function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harness {
+function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: boolean } = {}): Harness {
   const home = mkdtempSync(join(tmpdir(), "ok-e2e-home-"));
   const work = mkdtempSync(join(tmpdir(), "ok-e2e-work-"));
   const resizeFile = join(home, "resize.txt");
@@ -43,17 +43,20 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harne
   mkdirSync(join(home, ".openkot"), { recursive: true });
   // Dummy-Provider: kein Netzwerk beim Start, kein Setup-Assistent.
   // Ollama zeigt auf einen toten Port, damit /ollama deterministisch testet.
-  writeFileSync(
-    join(home, ".openkot", "config.json"),
-    JSON.stringify({
-      provider: "openai",
-      model: "gpt-4o-mini",
-      providers: {
-        openai: { apiKey: "sk-e2e", baseURL: "http://127.0.0.1:9" },
-        ollama: { baseURL: "http://127.0.0.1:9" },
-      },
-    }),
-  );
+  // noConfig startet wie eine frische Installation (Erststart-Assistent).
+  if (!options.noConfig) {
+    writeFileSync(
+      join(home, ".openkot", "config.json"),
+      JSON.stringify({
+        provider: "openai",
+        model: "gpt-4o-mini",
+        providers: {
+          openai: { apiKey: "sk-e2e", baseURL: "http://127.0.0.1:9" },
+          ollama: { baseURL: "http://127.0.0.1:9" },
+        },
+      }),
+    );
+  }
   if (options.mcp) {
     // Mini-stdio-Server: bleibt am Leben, damit kein Reconnect-Sturm entsteht.
     writeFileSync(
@@ -80,6 +83,8 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harne
   env.OPENKOT_E2E_COLUMNS = String(columns);
   env.OPENKOT_E2E_ROWS = String(rows);
   env.OPENKOT_E2E_RESIZE_FILE = resizeFile;
+  // Ollama deterministisch ins Leere zeigen (kein echter Server im Test).
+  env.OLLAMA_BASE_URL = "http://127.0.0.1:9";
   // Unbehandelte Promise-Fehler sammelt die Preload-Datei hier.
   const rejectionFile = join(home, "rejections.txt");
   writeFileSync(rejectionFile, "");
@@ -289,6 +294,26 @@ try {
   check(harness.output().includes("\x1b[?25h"), "Cursor wird wieder sichtbar");
 } finally {
   harness.cleanup();
+}
+
+// g) Erststart ohne config.json: Willkommens-Karte und Slash-Menü.
+const fresh = launch(80, 24, { noConfig: true });
+try {
+  await fresh.waitFor(() => fresh.screen.text.includes("WILLKOMMEN"), "Erststart-Assistent erscheint", 15_000);
+  fresh.send("\x1b");
+  await fresh.waitFor(() => !fresh.screen.text.includes("WILLKOMMEN"), "Assistent lässt sich überspringen", 8000);
+  fresh.send("/pl");
+  await fresh.waitFor(
+    () => fresh.screen.text.includes("/plan") && fresh.screen.text.includes("nur analysieren"),
+    "Slash-Menü zeigt Befehle mit Erklärung",
+    6000,
+  );
+  fresh.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
+  fresh.send("\x03");
+  check((await fresh.waitExit(5000)) === 0, "Erststart-Flow endet sauber");
+} finally {
+  fresh.cleanup();
 }
 
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);

@@ -115,6 +115,8 @@ import { backgroundShellError, isShellCommand, resolveOnPath } from "../src/lib/
 import { clearClipboardCache, readClipboardCached } from "../src/media/clipboard.js";
 import { installProcessHook, uninstallProcessHook } from "../src/lib/procHook.js";
 import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
+import { bestLocalModel, createOnboardingState, handleOnboardingKey, onboardingHitAt, renderOnboarding, selectedTone } from "../src/tui/onboarding.js";
+import { moveSlashIndex, renderSlashMenu, slashMenuItems } from "../src/tui/slashMenu.js";
 
 let checks = 0;
 function check(condition: boolean, label: string): void {
@@ -1972,6 +1974,52 @@ function check(condition: boolean, label: string): void {
     uninstallProcessHook();
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// 25) Erststart-Assistent: Render, Tasten und Maus-Hitboxen.
+{
+  const state = createOnboardingState(
+    { ollamaRunning: true, ollamaModels: ["qwen2.5-coder:7b", "llama3.2"], cloudProviders: ["Groq"] },
+    "pro",
+  );
+  const { lines, hits } = renderOnboarding(state, 100);
+  const text = lines.map((line) => stripAnsi(line)).join("\n");
+  check(text.includes("WILLKOMMEN"), "Willkommens-Karte hat einen Titel");
+  check(text.includes("Ollama läuft") && text.includes("2 Modelle"), "Ollama-Status wird gezeigt");
+  check(text.includes("Groq"), "Erkannte Cloud-Anbieter stehen drauf");
+  check(
+    text.includes("Lokal auf diesem PC starten") &&
+      text.includes("Cloud-Anbieter verbinden") &&
+      text.includes("Später entscheiden"),
+    "Alle drei Startwege sind da",
+  );
+  check(text.includes("Sachlich & Direkt") && text.includes("Locker mit Humor"), "Schreibstil ist wählbar");
+
+  check(handleOnboardingKey(state, { name: "down" }) === null && state.index === 1, "Pfeil runter wählt den nächsten Weg");
+  check(handleOnboardingKey(state, { name: "enter" })?.type === "cloud", "Enter startet den Cloud-Weg");
+  state.index = 3;
+  const tone = handleOnboardingKey(state, { name: "right" });
+  check(tone?.type === "tone" && selectedTone(state) === "balanced", "Schreibstil lässt sich wechseln");
+  check(handleOnboardingKey(state, { name: "escape" })?.type === "later", "Esc entscheidet später");
+  check(bestLocalModel(["llama3.2", "qwen2.5-coder:7b"]) === "qwen2.5-coder:7b", "Coder-Modell wird bevorzugt");
+
+  const optionHit = hits.find((hit) => hit.target === "option" && hit.index === 0);
+  check(
+    optionHit !== undefined && onboardingHitAt(hits, 3, optionHit.row)?.index === 0,
+    "Optionen haben Maus-Hitboxen",
+  );
+}
+
+// 26) Slash-Menü: Filter, zyklische Auswahl und Rendering.
+{
+  const all = slashMenuItems(["plan", "build", "models", "exit"], "");
+  check(all.length === 4 && all[0].command === "plan", "Leeres Präfix zeigt alle Befehle");
+  check(all.every((item) => item.description.length > 0), "Befehle haben eine deutsche Erklärung");
+  check(slashMenuItems(["plan", "build"], "/bu")[0]?.command === "build", "Präfix filtert Befehle");
+  check(slashMenuItems(["plan", "build"], "/mo").length === 0, "Unpassendes Präfix filtert");
+  check(moveSlashIndex(0, -1, 3) === 2 && moveSlashIndex(2, 1, 3) === 0, "Auswahl bewegt sich zyklisch");
+  const rendered = renderSlashMenu(slashMenuItems(["plan", "build"], ""), 1).map((line) => stripAnsi(line));
+  check(rendered[1].includes("▸ /build"), "Ausgewählter Befehl ist markiert");
 }
 
 console.log(`\n✓ ${checks} Checks bestanden`);

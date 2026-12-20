@@ -52,6 +52,10 @@ export const SLASH_COMMANDS = [
   "theme",
   "tab",
   "rewind",
+  "plan",
+  "build",
+  "ollama",
+  "select",
 ] as const;
 
 export interface SlashCompletion {

@@ -224,6 +224,8 @@ export class Screen {
   private overlayPlacement: { x: number; y: number } | null = null;
   /** Kompakte Vorschlagsliste direkt über der Eingabe (z. B. @-Dateien). */
   private inputMenu: string[] = [];
+  /** Klick-Regionen der Menü-Zeilen (absolute Frame-Zeilen). */
+  private inputMenuHits: Array<{ row: number; start: number; end: number }> = [];
   /** Angehängte Kontext-Pills über der Eingabe. */
   private contextPills: InputPill[] = [];
   /** Klick-Regionen der Pills im zuletzt gezeichneten Frame. */
@@ -792,6 +794,12 @@ export class Screen {
       if (hit.row === y && x >= hit.start && x < hit.end) return hit;
     }
     return null;
+  }
+
+  /** Maus-Treffer auf einer Menü-Zeile über der Eingabe – Zeilenindex oder null. */
+  inputMenuAt(x: number, y: number): number | null {
+    const index = this.inputMenuHits.findIndex((hit) => hit.row === y && x >= hit.start && x < hit.end);
+    return index >= 0 ? index : null;
   }
 
   /** Markieren-Umschalter im Footer an/aus (Anzeige; der Modus liegt im Chat). */
@@ -1457,6 +1465,7 @@ export class Screen {
     this.latestHit = null;
     this.selectHit = null;
     this.askHits = [];
+    this.inputMenuHits = [];
     this.chatViewport = null;
     this.chatTextRows = [];
     if (this.isEmptyState) return this.composeEmpty(width, height, tabHeight, bodyHeight);
@@ -1511,6 +1520,7 @@ export class Screen {
     // @-Datei-Menü direkt über der Eingabe-Card, bündig mit ihr.
     for (const line of this.inputMenu) {
       if (row < height) frame[row] = `${" ".repeat(cardOffset)}${padAnsi(line, cardWidth)}`;
+      this.inputMenuHits.push({ row, start: cardOffset, end: cardOffset + cardWidth });
       row++;
     }
     // Angehängte Kontext-Pills zwischen Menü und Eingabe – klickbar.
@@ -1656,8 +1666,14 @@ export class Screen {
     this.renderChatChrome(left, leftWidth, chatHeight, tabHeight);
     // Live-Status laufender Subagenten direkt über der Eingabe.
     left.push(...subAgentLines);
-    // Datei-Menü sitzt direkt über der Eingabe-Card.
+    // Datei-/Slash-Menü sitzt direkt über der Eingabe-Card (klickbar).
+    const menuTop = left.length;
     left.push(...this.inputMenu);
+    this.inputMenuHits = this.inputMenu.map((_, index) => ({
+      row: tabHeight + menuTop + index,
+      start: 0,
+      end: leftWidth,
+    }));
     // Kontext-Pills zwischen Menü und Eingabe (klickbar zum Entfernen).
     const pillsTop = tabHeight + headerHeight + spacerHeight + chatHeight + subAgentLines.length + menuHeight;
     pillRows.forEach((pill, index) => {
