@@ -35,7 +35,7 @@ interface Harness {
   cleanup(): void;
 }
 
-function launch(columns = 80, rows = 24): Harness {
+function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harness {
   const home = mkdtempSync(join(tmpdir(), "ok-e2e-home-"));
   const work = mkdtempSync(join(tmpdir(), "ok-e2e-work-"));
   const resizeFile = join(home, "resize.txt");
@@ -54,6 +54,21 @@ function launch(columns = 80, rows = 24): Harness {
       },
     }),
   );
+  if (options.mcp) {
+    // Mini-stdio-Server: bleibt am Leben, damit kein Reconnect-Sturm entsteht.
+    writeFileSync(
+      join(home, ".openkot", "mcp.json"),
+      JSON.stringify({
+        mcpServers: {
+          "e2e-test": {
+            command: process.execPath,
+            args: ["-e", "process.stdin.resume()"],
+            enabled: true,
+          },
+        },
+      }),
+    );
+  }
 
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -129,7 +144,7 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 
-const harness = launch(80, 24);
+const harness = launch(80, 24, { mcp: true });
 try {
   // a) Start: alle Bereiche gerendert, nichts breiter als columns.
   await harness.waitFor(() => harness.screen.text.includes("Frage, Aufgabe"), "Startscreen gerendert", 15_000);
@@ -189,12 +204,17 @@ try {
   const logPath = join(harness.home, ".openkot", "spawn-debug.log");
   const logLines = (): string[] =>
     existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split(/\r?\n/).filter(Boolean) : [];
+  const mcpLines = (): number => logLines().filter((line) => line.includes("stdin.resume")).length;
+  // MCP-Server wird EINMAL beim Start verbunden, nicht bei jedem Turn.
+  await harness.waitFor(() => mcpLines() >= 1, "MCP-Server wird beim Start gestartet", 8000);
+  const mcpBefore = mcpLines();
   const beforeTurn = logLines().length;
   harness.send("Prüfe kurz das Projekt\r");
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 2500));
   check(harness.child.exitCode === null, "Prompt-Turn läuft ohne Crash");
   const lines = logLines();
   const newLines = Math.max(0, lines.length - beforeTurn);
+  check(mcpLines() === mcpBefore, "MCP-Server wird beim Turn-Start nicht neu gestartet");
   check(newLines <= 1, `Turn-Start startet höchstens einen Subprozess (war: ${newLines})`);
   check(lines.every((line) => !line.includes("hide=aus")), "Kein Subprozess startet ohne windowsHide");
   check(lines.every((line) => !line.includes("stdio=inherit")), "Kein Subprozess erbt die Konsole");

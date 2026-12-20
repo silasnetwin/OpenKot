@@ -1,4 +1,4 @@
-import { spawnSync } from "../lib/proc.js";
+import { resolveOnPath, spawnSync } from "../lib/proc.js";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,6 +20,8 @@ function run(command: string, args: string[], timeout = 30_000): { status: numbe
 }
 
 export function hasBinary(name: string): boolean {
+  // PATH-Lookup zuerst: kein Subprozess (und kein Konsolenfenster) nötig.
+  if (resolveOnPath(name)) return true;
   return run(name, ["-version"], 4000).status === 0;
 }
 

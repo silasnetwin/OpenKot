@@ -9,6 +9,7 @@ const MAX_DIFF_FILE_BYTES = 200_000;
 /** Kurzlebiger Cache für teure Git-Abfragen – kein Subprozess pro Turn. */
 const GIT_CACHE_TTL_MS = 10_000;
 const gitCache = new Map<string, { at: number; value: unknown }>();
+const gitAsyncCache = new Map<string, { at: number; value: Promise<unknown> }>();
 
 function cachedGit<T>(key: string, compute: () => T): T {
   const hit = gitCache.get(key);
@@ -19,9 +20,20 @@ function cachedGit<T>(key: string, compute: () => T): T {
   return value;
 }
 
+/** Wie cachedGit, aber für nicht-blockierende Abfragen (Sidebar). */
+function cachedGitAsync<T>(key: string, compute: () => Promise<T>): Promise<T> {
+  const hit = gitAsyncCache.get(key);
+  const now = Date.now();
+  if (hit && now - hit.at < GIT_CACHE_TTL_MS) return hit.value as Promise<T>;
+  const value = compute();
+  gitAsyncCache.set(key, { at: now, value });
+  return value;
+}
+
 /** Nach Datei-Änderungen oder schreibenden Git-Aktionen den Cache verwerfen. */
 export function invalidateGitCache(): void {
   gitCache.clear();
+  gitAsyncCache.clear();
 }
 
 function git(args: string[], cwd = process.cwd()): string {
@@ -246,17 +258,20 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
 export async function changedFilesAsync(cwd = process.cwd()): Promise<FileChange[]> {
   // Außerhalb eines Repos gibt es nichts abzufragen – kein git-Subprozess.
   if (!isInsideGitRepoFast(cwd)) return [];
-  let statusOut: string;
-  try {
-    statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
-  } catch {
-    return [];
-  }
-  const [unstaged, staged] = await Promise.all([
-    gitAsync(["-c", "core.quotepath=false", "diff", "--numstat"], cwd).catch(() => ""),
-    gitAsync(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd).catch(() => ""),
-  ]);
-  return assembleChanges(statusOut, unstaged, staged, cwd);
+  // 10 s gecacht: die Sidebar pollt, aber git läuft nicht im Dauerfeuer.
+  return cachedGitAsync(`changes:${cwd}`, async () => {
+    let statusOut: string;
+    try {
+      statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+    } catch {
+      return [];
+    }
+    const [unstaged, staged] = await Promise.all([
+      gitAsync(["-c", "core.quotepath=false", "diff", "--numstat"], cwd).catch(() => ""),
+      gitAsync(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd).catch(() => ""),
+    ]);
+    return assembleChanges(statusOut, unstaged, staged, cwd);
+  });
 }
 
 function assembleChanges(statusOut: string, unstagedOut: string, stagedOut: string, cwd: string): FileChange[] {

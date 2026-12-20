@@ -6709,10 +6709,11 @@ Bei Konflikten gilt diese Datei.
       screen.resetView();
     }, 120);
   });
-  // Änderungen regelmäßig auffrischen – nur wenn gerade nichts läuft.
+  // Änderungen nur gedrosselt auffrischen (10-s-Cache in git.ts) – jeder
+  // git-Aufruf ist unter Windows ein potenzielles Konsolenfenster.
   changesInterval = setInterval(() => {
     if (!busy && !exiting) refreshChanges();
-  }, 5000);
+  }, 15_000);
   // Dienste gedrosselt im Hintergrund prüfen (Ollama-Liveness) statt pro Frame.
   servicesInterval = setInterval(() => {
     if (busy || exiting) return;

@@ -1,4 +1,4 @@
-import { spawnSync } from "../lib/proc.js";
+import { spawnSync, resolveOnPath } from "../lib/proc.js";
 import { ollamaBaseURL, type CkConfig } from "../agent/config.js";
 import { detectHarnesses } from "../agent/harness.js";
 import { currentBranch, isInsideGitRepo } from "../lib/git.js";
@@ -31,12 +31,15 @@ function binaryAvailable(command: string, args: string[] = ["--version"]): boole
   const key = `${command} ${args.join(" ")}`;
   const cached = binaryCache.get(key);
   if (cached !== undefined) return cached;
-  let available = false;
-  try {
-    const result = spawnSync(command, args, { stdio: "ignore", windowsHide: true, timeout: 2000 });
-    available = result.status === 0;
-  } catch {
-    available = false;
+  // PATH-Lookup zuerst – spart den Subprozess (und ein mögliches Fenster).
+  let available = resolveOnPath(command) !== null;
+  if (!available) {
+    try {
+      const result = spawnSync(command, args, { stdio: "ignore", windowsHide: true, timeout: 2000 });
+      available = result.status === 0;
+    } catch {
+      available = false;
+    }
   }
   binaryCache.set(key, available);
   return available;
