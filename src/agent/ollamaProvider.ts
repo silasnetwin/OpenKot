@@ -12,6 +12,13 @@ import type {
   SharedV4FileData,
 } from "@ai-sdk/provider";
 import { OLLAMA_VRAM_HINT } from "./errors.js";
+import {
+  codingSampling,
+  compactSchema,
+  compactToolDescription,
+  optimizeLocalModel,
+} from "./localModelOptimizer.js";
+import { extractTextToolCalls, stripTextToolCalls } from "./localToolRepair.js";
 import { smallestOllamaModels, stopOllamaModels } from "./ollamaManager.js";
 
 /** Text eines VRAM-/OOM-Fehlers von llama-server. */
@@ -215,11 +222,19 @@ export class OllamaChatModel implements LanguageModelV4 {
       stream,
     };
     if (this.settings.keepAlive) body.keep_alive = this.settings.keepAlive;
+    const optimized = optimizeLocalModel(this.modelId);
     const rawOptions: Record<string, unknown> = {};
-    if (this.settings.numCtx !== undefined) rawOptions.num_ctx = this.settings.numCtx;
+    // Kontext: explizite Einstellung gewinnt, sonst sichere Optimizer-Wahl.
+    rawOptions.num_ctx = this.settings.numCtx ?? optimized.numCtx;
     if (this.settings.temperature !== undefined) rawOptions.temperature = this.settings.temperature;
     if (this.settings.topP !== undefined) rawOptions.top_p = this.settings.topP;
     if (this.settings.topK !== undefined) rawOptions.top_k = this.settings.topK;
+    // Lokale Coding-Defaults nur setzen, wenn nichts vorgegeben ist.
+    if (rawOptions.temperature === undefined && options.temperature === undefined) {
+      rawOptions.temperature = codingSampling().temperature;
+    }
+    rawOptions.top_p ??= codingSampling().topP;
+    rawOptions.repeat_penalty ??= codingSampling().repeatPenalty;
     const maxTokens = options.maxOutputTokens ?? this.settings.maxOutputTokens;
     if (maxTokens !== undefined) rawOptions.num_predict = maxTokens;
     if (Object.keys(rawOptions).length > 0) body.options = rawOptions;
@@ -233,8 +248,9 @@ export class OllamaChatModel implements LanguageModelV4 {
           type: "function",
           function: {
             name: tool.name,
-            description: tool.description,
-            parameters: tool.inputSchema as JSONSchema7,
+            // Token-Spar-Modus: kurze Beschreibung + entschlacktes Schema.
+            description: compactToolDescription(tool.description ?? ""),
+            parameters: compactSchema(tool.inputSchema as JSONSchema7),
           },
         }));
     }
@@ -302,10 +318,13 @@ export class OllamaChatModel implements LanguageModelV4 {
     if (json.error) throw new Error(`Ollama: ${json.error}`);
 
     const content: LanguageModelV4Content[] = [];
-    const text = json.message?.content ?? "";
+    const nativeCalls = json.message?.tool_calls ?? [];
+    const rawText = json.message?.content ?? "";
+    // Manche lokale Modelle schreiben Tool-Aufrufe als JSON/XML in den Text.
+    const embedded = nativeCalls.length === 0 ? extractTextToolCalls(rawText) : [];
+    const text = embedded.length > 0 ? stripTextToolCalls(rawText) : rawText;
     if (text) content.push({ type: "text", text });
-    const calls = json.message?.tool_calls ?? [];
-    calls.forEach((call, index) => {
+    nativeCalls.forEach((call, index) => {
       content.push({
         type: "tool-call",
         toolCallId: `ollama-call-${index}-${Date.now().toString(36)}`,
@@ -313,9 +332,17 @@ export class OllamaChatModel implements LanguageModelV4 {
         input: toolArgsOf(call),
       });
     });
+    embedded.forEach((call, index) => {
+      content.push({
+        type: "tool-call",
+        toolCallId: `ollama-text-${index}-${Date.now().toString(36)}`,
+        toolName: call.name,
+        input: JSON.stringify(call.arguments),
+      });
+    });
     return {
       content,
-      finishReason: finishReason(json.done_reason, calls.length > 0),
+      finishReason: finishReason(json.done_reason, nativeCalls.length + embedded.length > 0),
       usage: usageOf(json),
       warnings: [],
       response: { id: undefined, timestamp: new Date(), modelId: this.modelId },
@@ -339,6 +366,67 @@ export class OllamaChatModel implements LanguageModelV4 {
         let toolCounter = 0;
         let finalChunk: OllamaChatChunk | undefined;
 
+        const emitText = (value: string): void => {
+          if (!value) return;
+          if (!textStarted) {
+            controller.enqueue({ type: "text-start", id: "text-0" });
+            textStarted = true;
+          }
+          controller.enqueue({ type: "text-delta", id: "text-0", delta: value });
+        };
+
+        const emitToolCall = (name: string, args: string): void => {
+          sawToolCalls = true;
+          const id = `ollama-call-${toolCounter++}-${Date.now().toString(36)}`;
+          controller.enqueue({ type: "tool-input-start", id, toolName: name });
+          controller.enqueue({ type: "tool-input-delta", id, delta: args });
+          controller.enqueue({ type: "tool-input-end", id });
+          controller.enqueue({ type: "tool-call", toolCallId: id, toolName: name, input: args });
+        };
+
+        // Hält Text zurück, der noch ein eingebetteter Tool-Call werden könnte
+        // (lokale Modelle schreiben oft ```json {name, arguments} statt tool_calls).
+        let pending = "";
+        const OPEN_FENCE = /```(?:json|tool_call|tool)?\s*\r?\n/i;
+        const drainPending = (final: boolean): void => {
+          for (;;) {
+            const fence = OPEN_FENCE.exec(pending);
+            const tag = /<tool_call>/i.exec(pending);
+            const open =
+              fence && (!tag || fence.index <= tag.index)
+                ? { index: fence.index, close: "```" }
+                : tag
+                  ? { index: tag.index, close: "</tool_call>" }
+                  : null;
+            if (!open) {
+              // Möglichen Marker-Anfang am Ende noch zurückhalten.
+              const keep = final ? 0 : Math.min(pending.length, 24);
+              emitText(pending.slice(0, pending.length - keep));
+              pending = pending.slice(pending.length - keep);
+              return;
+            }
+            emitText(pending.slice(0, open.index));
+            const rest = pending.slice(open.index);
+            const closeIndex = rest.toLowerCase().indexOf(open.close);
+            if (closeIndex < 0) {
+              pending = rest; // auf den Rest des Blocks warten
+              if (final) {
+                emitText(pending);
+                pending = "";
+              }
+              return;
+            }
+            const block = rest.slice(0, closeIndex + open.close.length);
+            const calls = extractTextToolCalls(block);
+            if (calls.length > 0) {
+              for (const call of calls) emitToolCall(call.name, JSON.stringify(call.arguments));
+            } else {
+              emitText(block);
+            }
+            pending = rest.slice(block.length);
+          }
+        };
+
         const handleLine = (line: string): void => {
           const trimmed = line.trim();
           if (!trimmed) return;
@@ -351,20 +439,11 @@ export class OllamaChatModel implements LanguageModelV4 {
           if (chunk.error) throw new Error(`Ollama: ${chunk.error}`);
           const content = chunk.message?.content;
           if (content) {
-            if (!textStarted) {
-              controller.enqueue({ type: "text-start", id: "text-0" });
-              textStarted = true;
-            }
-            controller.enqueue({ type: "text-delta", id: "text-0", delta: content });
+            pending += content;
+            drainPending(false);
           }
           for (const call of chunk.message?.tool_calls ?? []) {
-            sawToolCalls = true;
-            const id = `ollama-call-${toolCounter++}-${Date.now().toString(36)}`;
-            const args = toolArgsOf(call);
-            controller.enqueue({ type: "tool-input-start", id, toolName: toolNameOf(call) });
-            controller.enqueue({ type: "tool-input-delta", id, delta: args });
-            controller.enqueue({ type: "tool-input-end", id });
-            controller.enqueue({ type: "tool-call", toolCallId: id, toolName: toolNameOf(call), input: args });
+            emitToolCall(toolNameOf(call), toolArgsOf(call));
           }
           if (chunk.done) finalChunk = chunk;
         };
@@ -382,6 +461,7 @@ export class OllamaChatModel implements LanguageModelV4 {
             }
           }
           if (buffer.trim()) handleLine(buffer);
+          drainPending(true);
           if (textStarted) controller.enqueue({ type: "text-end", id: "text-0" });
           controller.enqueue({
             type: "finish",

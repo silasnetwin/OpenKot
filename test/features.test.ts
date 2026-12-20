@@ -185,6 +185,20 @@ import {
   stopOllamaModels,
   warmOllamaModel,
 } from "../src/agent/ollamaManager.js";
+import {
+  codingSampling,
+  compactSchema,
+  compactToolDescription,
+  detectModelFamily,
+  detectParameterSize,
+  optimizeLocalModel,
+  recommendedNumCtx,
+} from "../src/agent/localModelOptimizer.js";
+import {
+  editFileContextHelp,
+  extractTextToolCalls,
+  stripTextToolCalls,
+} from "../src/agent/localToolRepair.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -2904,6 +2918,73 @@ try {
     check(calls.at(-1)?.body?.keep_alive === "10m", "warm lädt mit keep_alive 10m vor");
     const stoppedLines = await ollamaCommand("stop", undefined, fakeFetch);
     check(stoppedLines[0].includes("✓ Ollama-Speicher freigegeben"), "/ollama stop meldet freigegebenen Speicher");
+  }
+
+  // ── Local-Model-Optimizer: Familie, Größe, Kontext, Sampling ──────
+  {
+    check(detectModelFamily("qwen2.5-coder:14b") === "qwen", "Qwen wird erkannt");
+    check(detectModelFamily("deepseek-r1:8b") === "deepseek", "DeepSeek wird erkannt");
+    check(detectModelFamily("gemma3:12b") === "gemma", "Gemma wird erkannt");
+    check(detectModelFamily("gpt-oss:120b") === "gpt-oss", "gpt-oss wird erkannt");
+    check(detectModelFamily("codestral:22b") === "codestral", "Codestral wird erkannt");
+    check(
+      detectParameterSize("qwen2.5-coder:14b") === 14 && detectParameterSize("phi-4") === null,
+      "Parameter-Größe kommt aus dem Namen",
+    );
+    check(recommendedNumCtx({ vramBytes: 16 * 1024 ** 3 }) === 32_768, "16 GB VRAM -> 32k Kontext");
+    check(recommendedNumCtx({ vramBytes: 8 * 1024 ** 3 }) === 16_384, "8 GB VRAM -> 16k Kontext");
+    check(recommendedNumCtx({ vramBytes: 4 * 1024 ** 3 }) === 8_192, "Kleine GPU -> 8k Kontext");
+    check(recommendedNumCtx({ parametersB: 7 }) === 16_384, "Ohne VRAM entscheidet die Modellgröße");
+    const profile = optimizeLocalModel("qwen2.5-coder:14b", { vramBytes: 10 * 1024 ** 3 });
+    check(
+      profile.family === "qwen" && profile.parametersB === 14 && profile.numCtx === 16_384,
+      "Profil kombiniert Familie, Größe und Kontext",
+    );
+    check(
+      profile.temperature === 0.15 && profile.topP === 0.9 && profile.repeatPenalty === 1.05,
+      "Coding-Sampling ist präzise",
+    );
+    check(codingSampling("plan").temperature > codingSampling("build").temperature, "Plan Mode ist etwas offener");
+    check(
+      compactToolDescription("Liest eine Datei. Sehr lange Erklärung danach.") === "Liest eine Datei.",
+      "Beschreibung bleibt ein Satz",
+    );
+    check(compactToolDescription("x".repeat(200), 40).length === 40, "Beschreibung wird hart gekappt");
+    const compacted = compactSchema({
+      type: "object",
+      properties: { a: { type: "string", description: "y".repeat(100) } },
+    }) as { properties: { a: { description: string } } };
+    check(compacted.properties.a.description.length === 60, "Schema-Beschreibungen werden gekürzt");
+  }
+
+  // ── Universal-Tool-Call-Parser: eingebettete Aufrufe + JSON-Reparatur ──
+  {
+    const fenced = 'Ich lese das.\n```json\n{"name":"readFile","arguments":{"path":"src/app.ts"}}\n```';
+    const calls = extractTextToolCalls(fenced);
+    check(
+      calls.length === 1 && calls[0].name === "readFile" && calls[0].arguments.path === "src/app.ts",
+      "JSON-Block wird als Tool-Call erkannt",
+    );
+    const tagged = extractTextToolCalls('<tool_call>{"tool":"searchCode","parameters":{"pattern":"foo"}}</tool_call>');
+    check(
+      tagged.length === 1 && tagged[0].name === "searchCode" && tagged[0].arguments.pattern === "foo",
+      "XML-Tag wird erkannt",
+    );
+    const repaired = extractTextToolCalls("```json\n{'name': 'readFile', 'arguments': {'path': 'a.ts',},}\n```");
+    check(repaired.length === 1 && repaired[0].arguments.path === "a.ts", "Defektes JSON wird repariert");
+    check(extractTextToolCalls("nur eine normale Antwort").length === 0, "Prosa erzeugt keine Tool-Calls");
+    check(
+      stripTextToolCalls(fenced).includes("Ich lese das.") && !stripTextToolCalls(fenced).includes("readFile"),
+      "Tool-Block wird aus dem sichtbaren Text entfernt",
+    );
+    const help = editFileContextHelp(
+      "const a = 1;\nconst b = 2;\nfunction foo() {\n  return 3;\n}\n",
+      "function foo() {\n  return 4;\n}",
+    );
+    check(
+      help.includes("Ähnlichste Stelle ab Zeile 3") && help.includes("function foo()"),
+      "editFile-Hilfe zeigt die ähnlichste Stelle mit Zeilennummern",
+    );
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────

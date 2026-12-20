@@ -10,6 +10,7 @@ import { accent, bold, fail, hint, startSpinner } from "../lib/ui.js";
 import { addMemory, removeMemory } from "./context.js";
 import { resolveContextLocation, sectionTitle, updateContextFile } from "./contextFile.js";
 import { renderDiff } from "./diff.js";
+import { editFileContextHelp } from "./localToolRepair.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
 
@@ -915,6 +916,48 @@ function makeManageOllamaTool(runtime: ToolRuntime) {
   });
 }
 
+function makeEditFileTool(runtime: ToolRuntime) {
+  return tool({
+    description: "Ersetzt exakt oldText durch newText in einer Datei.",
+    inputSchema: z.object({
+      path: z.string().describe("Pfad"),
+      oldText: z.string().min(1).describe("Exakt vorhandener Text"),
+      newText: z.string().describe("Neuer Text"),
+    }),
+    execute: async ({ path, oldText, newText }) => {
+      const resolution = resolveExistingPath(runtime.cwd, path);
+      if (!resolution.path) return `Fehler: ${resolution.message}`;
+      const abs = resolution.path;
+      let before: string;
+      try {
+        before = readFileSync(abs, "utf8");
+      } catch (error) {
+        return `Fehler: ${errorText(error)}`;
+      }
+      const index = before.indexOf(oldText);
+      if (index < 0) {
+        // Selbstkorrektur: die passenden Zeilen direkt mitliefern.
+        return `Fehler: oldText wurde nicht exakt gefunden – nichts geändert.\n${editFileContextHelp(before, oldText)}`;
+      }
+      const occurrences = before.split(oldText).length - 1;
+      const after = before.slice(0, index) + newText + before.slice(index + oldText.length);
+      const mode = runtime.permissionMode ?? "auto";
+      const auto = mode === "full" || isInsideProject(runtime.cwd, abs);
+      if (!auto) {
+        const choice = await runtime.confirm(`Änderung an ${displayPath(runtime.cwd, abs)} speichern?`, {
+          allowAlways: true,
+        });
+        if (choice === "no") return "Abgelehnt: Der Nutzer hat das Speichern nicht bestätigt.";
+      }
+      writeFileSync(abs, after, "utf8");
+      runtime.onFileWrite?.(abs, before);
+      const note = occurrences > 1 ? `${occurrences} Treffer, der erste ersetzt` : "1 Treffer ersetzt";
+      runtime.notify(`${accent("✓")} Bearbeitet: ${displayPath(runtime.cwd, abs)} ${hint(`(${note})`)}`);
+      return `Bearbeitet: ${displayPath(runtime.cwd, abs)} (${note}).`;
+    },
+  });
+}
+
 function makeRunCommandTool(runtime: ToolRuntime) {
   let alwaysAllow = false;
   return tool({
@@ -1003,6 +1046,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
   };
   if (profile === "full") {
     tools.writeFile = makeWriteFileTool(runtime);
+    tools.editFile = makeEditFileTool(runtime);
     tools.deleteFile = makeDeleteFileTool(runtime);
     tools.remember = makeRememberTool(runtime);
     tools.updateContext = makeUpdateContextTool(runtime);

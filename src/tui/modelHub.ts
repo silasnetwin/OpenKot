@@ -83,10 +83,10 @@ export interface CuratedOllamaModel {
 
 /** Kuratierte Top-Coding-Modelle für den 1-Klick-Download. */
 export const CURATED_OLLAMA_MODELS: readonly CuratedOllamaModel[] = [
-  { name: "qwen3.5:9b", label: "Qwen 3.5 · 9B", note: "stark im Code" },
-  { name: "qwen2.5-coder:7b", label: "Qwen2.5 Coder · 7B", note: "schnell & tool-stark" },
-  { name: "qwen2.5-coder:14b", label: "Qwen2.5 Coder · 14B", note: "mehr Qualität (RAM)" },
-  { name: "deepseek-r1:8b", label: "DeepSeek R1 · 8B", note: "denkt vorher nach" },
+  { name: "qwen2.5-coder:14b", label: "Qwen2.5 Coder · 14B", note: "stark für großes Coding (ab 16 GB RAM/VRAM)" },
+  { name: "qwen3:8b", label: "Qwen 3 · 8B", note: "guter Allrounder für die meisten Rechner" },
+  { name: "qwen2.5-coder:7b", label: "Qwen2.5 Coder · 7B", note: "schnell, auch auf kleineren Rechnern" },
+  { name: "deepseek-r1:8b", label: "DeepSeek R1 · 8B", note: "denkt vorher nach – gut für knifflige Bugs" },
   { name: "llama3.2", label: "Llama 3.2", note: "leicht & vielseitig" },
 ];
 
