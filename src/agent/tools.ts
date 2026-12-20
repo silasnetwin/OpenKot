@@ -11,6 +11,7 @@ import { addMemory, removeMemory } from "./context.js";
 import { resolveContextLocation, sectionTitle, updateContextFile } from "./contextFile.js";
 import { renderDiff } from "./diff.js";
 import { editFileContextHelp } from "./localToolRepair.js";
+import { renderCompactDiff } from "../tui/diffRenderer.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
 
@@ -371,10 +372,10 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       writeFileSync(abs, content, "utf8");
       runtime.onFileWrite?.(abs, before);
       if (auto) {
-        // Kompaktes Protokoll statt vollem Diff, wenn ohnehin direkt geschrieben wird.
+        // Kompaktes Protokoll plus kurzer Live-Diff direkt im Chat.
         const delta = lineDelta(before, content);
         runtime.notify(
-          `${accent("✓")} ${before === null ? "Erstellt" : "Bearbeitet"}: ${displayPath(runtime.cwd, abs)} ${hint(`(+${delta.added}/-${delta.removed})`)}`,
+          `${accent("✓")} ${before === null ? "Erstellt" : "Bearbeitet"}: ${displayPath(runtime.cwd, abs)} ${hint(`(+${delta.added}/-${delta.removed})`)}\n${renderCompactDiff(displayPath(runtime.cwd, abs), before, content).join("\n")}`,
         );
       } else {
         runtime.notify(`${accent("  ✓")} gespeichert: ${displayPath(runtime.cwd, abs)}`);
@@ -849,10 +850,17 @@ export function isCatastrophicCommand(command: string): boolean {
     /\brm\s+(-[a-z]+\s+)*-[a-z]*f[a-z]*r[a-z]*\s+("?)(\/|~|\$home|\/\*)/i,
     /\b(rd|rmdir)\s+\/s\s+\/q\s+[a-z]:[\\/]?(\s|$)/i, // rd /s /q C:\
     /\bdel\s+\/s\s+\/q\s+[a-z]:[\\/]?/i, // del /s /q C:\
-    /\b(remove-item)\b[^&|]*-recurse[^&|]*-force[^&|]*[a-z]:[\\/]?(\s|$)/i, // PowerShell
+    /\b(remove-item)\b[^&|]*-recurse[^&|]*-force/i, // PowerShell -Recurse -Force
     /\bmkfs(\.\w+)?\b/i, // Dateisystem formatieren
     /\bdd\s+[^&|]*of=\/dev\/[a-z]/i, // dd auf ein Gerät
     /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/, // Fork-Bomb
+    /\bgit\s+reset\s+--hard\b/i, // verwirft alle lokalen Änderungen
+    /\bgit\s+clean\s+-[a-z]*[fdx]/i, // löscht untracked/ignored Dateien
+    /\bgit\s+push\b[^&|]*(\s--force(-with-lease)?\b|\s-f\b)/i, // überschreibt Remote-Historie
+    /\bgit\s+checkout\s+--\s+\./i,
+    /\bdrop\s+(database|table)\b/i, // Datenbank löschen
+    /\btruncate\s+table\b/i,
+    /\bshutdown\b|\breboot\b/i, // Rechner herunterfahren
   ];
   return patterns.some((pattern) => pattern.test(command));
 }
@@ -952,7 +960,9 @@ function makeEditFileTool(runtime: ToolRuntime) {
       writeFileSync(abs, after, "utf8");
       runtime.onFileWrite?.(abs, before);
       const note = occurrences > 1 ? `${occurrences} Treffer, der erste ersetzt` : "1 Treffer ersetzt";
-      runtime.notify(`${accent("✓")} Bearbeitet: ${displayPath(runtime.cwd, abs)} ${hint(`(${note})`)}`);
+      runtime.notify(
+        `${accent("✓")} Bearbeitet: ${displayPath(runtime.cwd, abs)} ${hint(`(${note})`)}\n${renderCompactDiff(displayPath(runtime.cwd, abs), before, after).join("\n")}`,
+      );
       return `Bearbeitet: ${displayPath(runtime.cwd, abs)} (${note}).`;
     },
   });
@@ -978,7 +988,9 @@ function makeRunCommandTool(runtime: ToolRuntime) {
       const mode = runtime.permissionMode ?? "auto";
       if (catastrophic || (mode !== "full" && !alwaysAllow)) {
         const choice = await runtime.confirm(
-          catastrophic ? "Extrem destruktiver Befehl – wirklich ausführen?" : "Diesen Befehl ausführen?",
+          catastrophic
+            ? `Achtung, dieser Befehl kann Daten löschen oder zerstören: ${command}`
+            : "Diesen Befehl ausführen?",
           { allowAlways: !catastrophic },
         );
         if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";

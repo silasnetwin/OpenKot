@@ -1088,7 +1088,14 @@ export class Screen {
         ? "[j]a  [n]ein  [a]lle (voller Zugriff speichern)"
         : "[j]a  [n]ein";
       const question = `${brand.amber("?")} ${this.confirmState.message}  ${chalk.gray(choices)}`;
-      return card([this.cardLine(question, leftWidth)], null, [], null);
+      // Mehrzeilig umbrechen: auch lange Befehle bleiben vollständig lesbar.
+      const wrapped = wrapAnsi(question, Math.max(12, leftWidth - 4));
+      return card(
+        wrapped.map((line) => this.cardLine(` ${line}`, leftWidth)),
+        null,
+        [],
+        null,
+      );
     }
 
     const visual = visualLines(this.inputValue, textWidth);

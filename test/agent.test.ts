@@ -411,7 +411,16 @@ try {
     check(isCatastrophicCommand("rm -rf /"), "rm -rf / gilt als destruktiv");
     check(isCatastrophicCommand("del /s /q C:\\"), "del /s /q C:\\ gilt als destruktiv");
     check(isCatastrophicCommand("format C:"), "format gilt als destruktiv");
+    check(isCatastrophicCommand("git reset --hard HEAD~3"), "git reset --hard gilt als destruktiv");
+    check(isCatastrophicCommand("git push --force origin main"), "git push --force gilt als destruktiv");
+    check(isCatastrophicCommand("git clean -fdx"), "git clean -fdx gilt als destruktiv");
+    check(
+      isCatastrophicCommand('Remove-Item -Recurse -Force C:\\Users\\silas\\alt'),
+      "Remove-Item -Recurse -Force gilt als destruktiv",
+    );
+    check(isCatastrophicCommand("psql -c 'drop database prod'"), "drop database gilt als destruktiv");
     check(!isCatastrophicCommand("npm test"), "Normale Befehle sind nicht destruktiv");
+    check(!isCatastrophicCommand("git push origin main"), "Normales Push ist nicht destruktiv");
 
     let guardConfirms = 0;
     const guardedRuntime: ToolRuntime = {

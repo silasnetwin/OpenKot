@@ -201,6 +201,7 @@ import {
 } from "../src/agent/localToolRepair.js";
 import { ProjectIndex, indexProject } from "../src/context/projectIndex.js";
 import { mentionPopupItems } from "../src/tui/mentionPopup.js";
+import { renderCompactDiff } from "../src/tui/diffRenderer.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -3313,6 +3314,30 @@ try {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  // ── Kompakter Live-Diff unter Tool-Karten ────────────────────────
+  {
+    const rendered = renderCompactDiff("src/app.ts", "eins\nzwei\ndrei\n", "eins\nZWEI\ndrei\nvier\n").map(stripAnsi);
+    check(rendered[0].includes("src/app.ts"), "Diff nennt die Datei");
+    check(rendered.some((line) => /^\s*2\s+-\s*zwei$/.test(line)), "Entfernte Zeile mit Nummer und Minus");
+    check(rendered.some((line) => /^\s*2\s+\+\s*ZWEI$/.test(line)), "Hinzugefügte Zeile mit Nummer und Plus");
+    check(rendered.some((line) => /^\s*4\s+\+\s*vier$/.test(line)), "Neue Zeilen zählen weiter");
+    check(!rendered.some((line) => line.includes("eins")), "Unveränderte Zeilen werden nicht gelistet");
+
+    const big = Array.from({ length: 80 }, (_, index) => `zeile ${index}`).join("\n");
+    const truncated = renderCompactDiff("big.ts", "", big, { maxLines: 10 }).map(stripAnsi);
+    check(truncated.length <= 12, "Große Diffs bleiben kompakt");
+    check(
+      truncated.some((line) => line.includes("weitere Zeilen") && line.includes("/diff")),
+      "Hinweis auf /diff bei Kürzung",
+    );
+
+    const unchanged = renderCompactDiff("same.ts", "abc\n", "abc\n").map(stripAnsi);
+    check(
+      unchanged.some((line) => line.includes("keine inhaltliche Änderung")),
+      "Unveränderte Datei meldet keine Änderung",
+    );
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

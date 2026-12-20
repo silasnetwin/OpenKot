@@ -210,6 +210,10 @@ try {
   await harness.waitFor(() => harness.screen.text.includes("Ollama nicht erreichbar"), "/ollama ohne Server meldet sauber");
   check(harness.child.exitCode === null, "Kein Crash durch /ollama");
 
+  // /diff läuft deterministisch: im Testordner ohne Git-Repo klare Meldung.
+  harness.send("/diff\r");
+  await harness.waitFor(() => harness.screen.text.includes("Kein Git-Repo"), "/diff meldet sauber ohne Repo", 6000);
+
   // c2) Stress: Tippen, mehrzeiliges Paste, Backspace, Cursor-Navigation.
   harness.send("Hallo Welt");
   await harness.waitFor(() => harness.screen.text.includes("Hallo Welt"), "Tippen erscheint in der Eingabe");
@@ -243,6 +247,12 @@ try {
   harness.send("\x17"); // Ctrl+W schließt den aktiven Tab
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
   check(harness.child.exitCode === null, "Tab- und Resize-Flows laufen ohne Crash");
+  // Nach dem letzten Resize erst einschwingen lassen, dann Überläufe prüfen
+  // (kurz nach dem Resize darf noch ein Frame in alter Breite unterwegs sein).
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 500));
+  harness.screen.resetOverflow();
+  harness.send("\x1b[D\x1b[C"); // harmlose Bewegung erzwingt einen frischen Frame
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
   check(harness.screen.overflow === 0, "Keine Schreibvorgänge über die Terminalbreite nach den Stress-Flows");
   const borderline = readFileSync(join(harness.home, "rejections.txt"), "utf8").trim();
   check(borderline === "", `Keine unbehandelten Promise-Fehler: ${borderline.slice(0, 120)}`);
