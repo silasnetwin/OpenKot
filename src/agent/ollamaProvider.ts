@@ -11,6 +11,8 @@ import type {
   LanguageModelV4Usage,
   SharedV4FileData,
 } from "@ai-sdk/provider";
+import { OLLAMA_VRAM_HINT } from "./errors.js";
+import { smallestOllamaModels, stopOllamaModels } from "./ollamaManager.js";
 
 /** Text eines VRAM-/OOM-Fehlers von llama-server. */
 const OUT_OF_MEMORY =
@@ -267,20 +269,27 @@ export class OllamaChatModel implements LanguageModelV4 {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      // VRAM-Fehler: genau EIN Versuch mit reduziertem Kontext (8192), danach
-      // sofort abbrechen – jeder weitere Retry startet llama-server neu.
-      const currentCtx = Number((body.options as Record<string, unknown> | undefined)?.num_ctx ?? 0);
-      if (response.status === 500 && OUT_OF_MEMORY.test(text) && currentCtx !== REDUCED_NUM_CTX) {
-        const slim: Record<string, unknown> = {
-          ...body,
-          options: { ...((body.options as Record<string, unknown> | undefined) ?? {}), num_ctx: REDUCED_NUM_CTX },
-        };
-        response = await send(useThink, slim);
-        if (response.ok) return response;
-        const retryText = await response.text().catch(() => "");
-        throw new Error(
-          `Ollama HTTP ${response.status}${retryText ? `: ${retryText.slice(0, 500)}` : ""}`,
-        );
+      if (response.status === 500 && OUT_OF_MEMORY.test(text)) {
+        const currentCtx = Number((body.options as Record<string, unknown> | undefined)?.num_ctx ?? 0);
+        if (currentCtx !== REDUCED_NUM_CTX) {
+          // 1) Hängende/andere Modelle aus dem VRAM werfen (keep_alive: 0).
+          await stopOllamaModels(this.settings.baseURL).catch(() => []);
+          // 2) Derselbe Request mit kleinerem Kontext (weniger KV-Cache).
+          const slim: Record<string, unknown> = {
+            ...body,
+            options: { ...((body.options as Record<string, unknown> | undefined) ?? {}), num_ctx: REDUCED_NUM_CTX },
+          };
+          response = await send(useThink, slim);
+          if (response.ok) return response;
+          const retryText = await response.text().catch(() => "");
+          if (!OUT_OF_MEMORY.test(retryText)) {
+            throw new Error(`Ollama HTTP ${response.status}${retryText ? `: ${retryText.slice(0, 500)}` : ""}`);
+          }
+        }
+        // 3) Auch 8192 reicht nicht: sofort abbrechen, mit konkreten Alternativen.
+        const smaller = await smallestOllamaModels(this.settings.baseURL).catch(() => []);
+        const extra = smaller.length > 0 ? ` Kleiner lokal verfügbar: ${smaller.join(", ")}.` : "";
+        throw new Error(`${OLLAMA_VRAM_HINT}${extra}`);
       }
       throw new Error(`Ollama HTTP ${response.status}${text ? `: ${text.slice(0, 500)}` : ""}`);
     }

@@ -105,7 +105,7 @@ ${toneBlock}
 - Immer „du“, niemals „Sie“.
 - Keine Floskeln („Gerne!“, „Natürlich!“, „Wie kann ich Ihnen helfen?“): steig einfach ein.${soulBlock}
 
-Werkzeuge: readFile, writeFile, deleteFile, searchCode, gitInfo, runCommand, remember, updateContext, updatePlan, spawnSubAgent, spawnSubagents, configureMcpServer, callMcpTool, askUser, generateImage, generateAudio, generateVideo.
+Werkzeuge: readFile, writeFile, deleteFile, searchCode, gitInfo, runCommand, remember, updateContext, updatePlan, spawnSubAgent, spawnSubagents, configureMcpServer, callMcpTool, askUser, manageOllama, generateImage, generateAudio, generateVideo.
 - Datei-Aufträge immer über writeFile/deleteFile – nie den Inhalt nur als Codeblock ausgeben.
 - Bei mehrstufigen Aufgaben updatePlan mit den Tasks pflegen (erledigt = "done"), damit der Fortschritt sichtbar bleibt.
 - readFile gezielt: startLine/endLine (oder offset/limit) angeben. Große Dateien liefern eine Struktur-Vorschau – nur die relevanten Abschnitte nachladen, nie die ganze Datei.

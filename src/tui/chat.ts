@@ -123,6 +123,7 @@ import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
 import { listOllamaModels, pullOllamaModel } from "../agent/ollama.js";
+import { ollamaCommand } from "../agent/ollamaManager.js";
 import {
   collectAutoContext,
   currentMention,
@@ -868,6 +869,12 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       onCommandDone: () => term.ensureMouseTracking(),
       // Rückfragen des Agenten (askUser) laufen als modale Karte in der TUI.
       askUser: (input) => askInTui(input),
+      // Ollama-Verwaltung: nichts schreibend im Projekt, daher auch im Plan Mode erlaubt.
+      manageOllama: async ({ action, model }) => {
+        const command =
+          action === "warm" ? `warm ${model ?? ""}` : action === "stop" && model ? `stop ${model}` : action;
+        return (await ollamaCommand(command, ollamaBaseURL(config))).join("\n");
+      },
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
       onContextUpdate: () => {
         tab.contextSyncIndex = tab.session.history.length;
@@ -4511,6 +4518,7 @@ Bei Konflikten gilt diese Datei.
       "  /stats    – detaillierte Session-Statistik",
       "  /plan     – Plan Mode: nur analysieren, nichts ändern (optional /plan <aufgabe>, auch Alt+M/Tab)",
       "  /build    – Build Mode: Änderungen umsetzen (Standard)",
+      "  /ollama   – Ollama-Modelle anzeigen/entladen: /ollama [ps|list|stop|warm <modell>]",
       "  /select   – Markieren im Chat per Maus an/aus (auch Alt+S)",
       "  /sidebar  – Sidebar ein-/ausblenden",
       "  /check    – Änderungen prüfen lassen (Diff-Review)",
@@ -5467,6 +5475,12 @@ Bei Konflikten gilt diese Datei.
       case "build":
         setAgentMode("build");
         break;
+      case "ollama": {
+        // /ollama [ps|list|stop|warm <modell>] – Modelle im Speicher verwalten.
+        const lines = await ollamaCommand(rest.trim() || "ps", ollamaBaseURL(config));
+        recorder.lines(lines);
+        break;
+      }
       case "select": {
         const wanted = rest.trim().toLowerCase();
         const on =

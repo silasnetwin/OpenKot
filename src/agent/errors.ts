@@ -92,7 +92,11 @@ function serverMessage(error: APICallError): string {
 export function describeAgentError(error: unknown): string {
   if (isAbortError(error)) return "Abgebrochen.";
   // VRAM-Fehler vor allen Retry-/Status-Meldungen: kein Retry, klare Ansage.
-  if (isOllamaOutOfMemoryError(error)) return OLLAMA_VRAM_HINT;
+  if (isOllamaOutOfMemoryError(error)) {
+    const text = chainText(error);
+    // Vom Provider angereicherte Meldung (inkl. kleinerer Modelle) erhalten.
+    return text.includes("Zu wenig Grafikspeicher") ? short(text, 400) : OLLAMA_VRAM_HINT;
+  }
 
   const text = messageOf(error);
   // Schon eine freundliche Meldung (z. B. ConfigError oder AgentRequestError)? Dann nichts nochmal wrappen.

@@ -177,6 +177,14 @@ import {
 } from "../src/lib/hardwareScan.js";
 import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { describeAgentError, isOllamaOutOfMemoryError, OLLAMA_VRAM_HINT } from "../src/agent/errors.js";
+import {
+  getRunningOllamaModels,
+  listOllamaTags,
+  ollamaCommand,
+  smallestOllamaModels,
+  stopOllamaModels,
+  warmOllamaModel,
+} from "../src/agent/ollamaManager.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -2764,15 +2772,33 @@ try {
     check(isOllamaOutOfMemoryError(wrapped), "VRAM-Fehler wird auch in cause erkannt");
   }
 
-  // ── Ollama OOM: genau ein Retry mit num_ctx 8192, danach Abbruch ──
+  // ── Ollama OOM: Modelle entladen, ein Retry mit num_ctx 8192, dann Abbruch ──
   {
     const originalFetch = globalThis.fetch;
-    const bodies: Array<Record<string, unknown>> = [];
-    let calls = 0;
-    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
-      calls++;
-      bodies.push(JSON.parse(String(init?.body)));
-      if (calls === 1) {
+    const chatBodies: Array<Record<string, unknown>> = [];
+    const unloaded: Array<Record<string, unknown>> = [];
+    let chatCalls = 0;
+    globalThis.fetch = (async (url: unknown, init?: { body?: unknown }) => {
+      const target = String(url);
+      if (target.endsWith("/api/ps")) {
+        return new Response(JSON.stringify({ models: [{ name: "alt:7b", size: 1 }] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (target.endsWith("/api/generate")) {
+        unloaded.push(JSON.parse(String(init?.body)));
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target.endsWith("/api/tags")) {
+        return new Response(
+          JSON.stringify({ models: [{ name: "gross:70b", size: 9 }, { name: "klein:1b", size: 1 }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      chatCalls++;
+      chatBodies.push(JSON.parse(String(init?.body)));
+      if (chatCalls === 1) {
         return new Response('{"error":"llama-server reported out-of-memory: cudaMalloc failed"}', {
           status: 500,
         });
@@ -2788,16 +2814,36 @@ try {
         prompt: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
       } as never);
       check(JSON.stringify(result.content).includes("ok"), "OOM-Retry liefert die Antwort");
-      check(calls === 2, "Genau ein Retry bei VRAM-Fehler");
-      check((bodies[1].options as Record<string, unknown>).num_ctx === 8192, "Retry nutzt num_ctx 8192");
+      check(chatCalls === 2, "Genau ein Retry bei VRAM-Fehler");
+      check(
+        (chatBodies[1].options as Record<string, unknown>).num_ctx === 8192,
+        "Retry nutzt num_ctx 8192",
+      );
+      check(
+        unloaded.some((body) => body.model === "alt:7b" && body.keep_alive === 0),
+        "Vor dem Retry werden geladene Modelle entladen",
+      );
     } finally {
       globalThis.fetch = originalFetch;
     }
 
-    // Auch der reduzierte Kontext reicht nicht: sofort abbrechen, keine dritte Anfrage.
-    let failingCalls = 0;
-    globalThis.fetch = (async () => {
-      failingCalls++;
+    // Auch der reduzierte Kontext reicht nicht: sofort abbrechen, mit Vorschlägen.
+    let failingChats = 0;
+    globalThis.fetch = (async (url: unknown) => {
+      const target = String(url);
+      if (target.endsWith("/api/ps")) {
+        return new Response(JSON.stringify({ models: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target.endsWith("/api/generate")) {
+        return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (target.endsWith("/api/tags")) {
+        return new Response(
+          JSON.stringify({ models: [{ name: "gross:70b", size: 9 }, { name: "klein:1b", size: 1 }] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      failingChats++;
       return new Response('{"error":"llama-server reported out-of-memory: cudaMalloc failed"}', {
         status: 500,
       });
@@ -2810,11 +2856,54 @@ try {
       } catch (error) {
         failure = error;
       }
-      check(failingCalls === 2, "Nach dem reduzierten Kontext gibt es keinen weiteren Versuch");
-      check(describeAgentError(failure) === OLLAMA_VRAM_HINT, "Endgültiger VRAM-Fehler wird verständlich gemeldet");
+      check(failingChats === 2, "Nach dem reduzierten Kontext gibt es keinen weiteren Versuch");
+      const message = describeAgentError(failure);
+      check(message.includes("Zu wenig Grafikspeicher"), "Endgültiger VRAM-Fehler wird verständlich gemeldet");
+      check(message.includes("klein:1b"), "Meldung nennt ein kleineres lokales Modell");
     } finally {
       globalThis.fetch = originalFetch;
     }
+  }
+
+  // ── Ollama-Verwaltung: ps, list, stop, warm über HTTP (ohne Subprozess) ──
+  {
+    const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];
+    const fakeFetch = (async (url: unknown, init?: { body?: unknown }) => {
+      const target = String(url);
+      calls.push({ url: target, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+      if (target.endsWith("/api/ps")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ models: [{ name: "a:1b", size: 100, size_vram: 50 }, { name: "b:2b", size: 200 }] }),
+        };
+      }
+      if (target.endsWith("/api/tags")) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ models: [{ name: "gross:70b", size: 900 }, { name: "klein:1b", size: 100 }] }),
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({}) };
+    }) as never;
+
+    const running = await getRunningOllamaModels("http://127.0.0.1:11434", fakeFetch);
+    check(running.length === 2 && running[0].sizeVram === 50, "ps liest geladene Modelle");
+    const installed = await listOllamaTags(undefined, fakeFetch);
+    check(installed.length === 2, "list liest installierte Modelle");
+    check((await smallestOllamaModels(undefined, 1, fakeFetch))[0] === "klein:1b", "kleinstes Modell wird zuerst vorgeschlagen");
+
+    calls.length = 0;
+    const stopped = await stopOllamaModels(undefined, undefined, fakeFetch);
+    check(stopped.join(",") === "a:1b,b:2b", "stop entlädt alle geladenen Modelle");
+    const unloadBodies = calls.filter((entry) => entry.url.endsWith("/api/generate")).map((entry) => entry.body);
+    check(unloadBodies.length === 2 && unloadBodies.every((body) => body?.keep_alive === 0), "stop nutzt keep_alive: 0");
+
+    await warmOllamaModel(undefined, "a:1b", fakeFetch);
+    check(calls.at(-1)?.body?.keep_alive === "10m", "warm lädt mit keep_alive 10m vor");
+    const stoppedLines = await ollamaCommand("stop", undefined, fakeFetch);
+    check(stoppedLines[0].includes("✓ Ollama-Speicher freigegeben"), "/ollama stop meldet freigegebenen Speicher");
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────

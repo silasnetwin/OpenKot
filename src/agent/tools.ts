@@ -55,6 +55,8 @@ export interface ToolRuntime {
     questions: Array<{ question: string; options: Array<{ label: string; description?: string }> }>;
     allowCustom?: boolean;
   }): Promise<string>;
+  /** Verwaltet lokale Ollama-Modelle (Anzeigen, Entladen, Vorladen). */
+  manageOllama?(input: { action: "ps" | "list" | "stop" | "warm"; model?: string }): Promise<string>;
   /** Erzeugt ein Bild (optional mit Referenzbild) und speichert es lokal. */
   generateImage?(input: { prompt: string; inputImagePath?: string }): Promise<string>;
   /** Erzeugt Sprache/Audio aus Text und speichert sie lokal. */
@@ -898,6 +900,21 @@ function makeAskUserTool(runtime: ToolRuntime) {
   });
 }
 
+function makeManageOllamaTool(runtime: ToolRuntime) {
+  return tool({
+    description: "Verwaltet lokale Ollama-Modelle: ps, list, stop, warm.",
+    inputSchema: z.object({
+      action: z.enum(["ps", "list", "stop", "warm"]).describe("Aktion"),
+      model: z.string().optional().describe("Modell für stop/warm"),
+    }),
+    execute: async ({ action, model }) => {
+      if (!runtime.manageOllama) return "Fehler: Ollama-Verwaltung ist in diesem Modus nicht verfügbar.";
+      if (action === "warm" && !model) return "Fehler: warm braucht einen Modellnamen.";
+      return runtime.manageOllama({ action, model });
+    },
+  });
+}
+
 function makeRunCommandTool(runtime: ToolRuntime) {
   let alwaysAllow = false;
   return tool({
@@ -995,6 +1012,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.configureMcpServer = makeConfigureMcpServerTool(runtime);
     tools.callMcpTool = makeCallMcpToolTool(runtime);
     tools.askUser = makeAskUserTool(runtime);
+    tools.manageOllama = makeManageOllamaTool(runtime);
     tools.generateImage = makeGenerateImageTool(runtime);
     tools.generateAudio = makeGenerateAudioTool(runtime);
     tools.generateVideo = makeGenerateVideoTool(runtime);

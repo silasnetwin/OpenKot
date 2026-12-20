@@ -58,7 +58,8 @@
 - **Rückfragen (askUser)** – bei großen, mehrdeutigen Aufträgen (Tech-Stack, Umfang, Speicherort, Design, unklare Datenfälle) oder wenn du im Prompt ausdrücklich darum bittest („stell mir Rückfragen", „frag nach, wenn etwas unklar ist"): Der Agent ruft zwingend das Tool `askUser` auf (nie nur Text) und stellt 1–3 Fragen direkt über der Eingabebox. Die Karte im Claude-Code-Stil zeigt `1/3` mit `▲`/`▼`/`×`, Optionen mit Titel, Beschreibung und Ziffern-Badge `[1]`–`[4]` (wählbar per Ziffer, `↑/↓` oder Maus), ein `Sonstiges`-Feld („Gib hier deine eigene Antwort ein", `Esc` verlässt es) sowie `[Überspringen]` und `[Weiter]`/`[Absenden]`. Schreibt ein Modell die Fragen trotzdem nur als Text (nummerierte Fragen mit Bullet-Optionen – auch ohne `?` am Zeilenende, wenn der Kontext nach Rückfragen klingt), fängt der Agent-Loop das automatisch ab, öffnet dieselbe Karte und schickt die gesammelten Antworten als `<antworten>` zurück ans Modell. Bei klaren kleinen Aufgaben oder „mach einfach" wird ohne Rückfrage durchgezogen.
 - **Gezieltes Datei-Lesen** – `readFile` lädt große Dateien (> 200 Zeilen / 8 KB) nie mehr komplett: es gibt automatisch eine Struktur-Vorschau (Zeilenzahl, Funktions-/Klassen-Signaturen mit Zeilennummern) plus einen Chunk (Default 150, max. 400 Zeilen). Mit `startLine`/`endLine` (oder `offset`/`limit`) lädt das Modell nur die relevanten Stellen nach.
 - **Zwei Tonfälle** – standardmäßig sachlich-professionell (`pro`); mit `/tone wurst` kommt der lockere Kollege mit Humor zurück.
-- **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet. Bei zu wenig Grafikspeicher (Ollama `HTTP 500`, `cudaMalloc failed`) versucht openKot genau einmal denselben Request mit reduziertem Kontext (`num_ctx: 8192`); reicht auch das nicht, bricht es sofort mit einer klaren deutschen Meldung ab statt rohem JSON – `llama-server` startet so nicht mehrfach neu.
+- **Acht Provider, eine Config** – `ollama`, `opencode`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `custom` (eigener OpenAI-kompatibler Endpoint). Umschalten per `/connect`, `ok config`, Env-Variablen oder `/models` mitten im Chat. Ein lokaler Ollama-Server wird bei Bedarf automatisch im Hintergrund gestartet. Bei zu wenig Grafikspeicher (Ollama `HTTP 500`, `cudaMalloc failed`) entlädt openKot zuerst geladene Modelle (`keep_alive: 0`), versucht es genau einmal mit reduziertem Kontext (`num_ctx: 8192`) und bricht sonst sofort mit einer klaren deutschen Meldung samt kleinerer lokaler Alternativen ab – `llama-server` startet so nicht mehrfach neu.
+- **Ollama-Verwaltung** – `/ollama` zeigt geladene und installierte Modelle, `/ollama stop` entlädt alles sofort aus dem Grafikspeicher, `/ollama warm <modell>` lädt gezielt vor (bleibt 10 Minuten). Derselbe Weg steht dem Agenten als Tool `manageOllama` zur Verfügung (auch im Plan Mode, da es keine Projektdateien ändert) – alles über die lokale HTTP-API, ohne Konsolenfenster.
 - **Projektkontext** – `AGENTS.md` oder `.kotrules` (Legacy: `.kumpelrules`) werden automatisch in den System-Prompt geladen.
 - **Schnell-Modus** – `ok check`, `ok commit`, `ok clean`, `ok was-macht` nutzen dieselbe Engine als Einmal-Befehle.
 - **Brand-Identity** – Braun→Gold/Amber (`#A47148 → #F4A261 → #FFD166`) auf `#0D0D0D`, dazu `ok install-icon` für Windows Terminal.
@@ -124,6 +125,7 @@ ok check        # oder direkt: Änderungen prüfen
 | `/rename <titel>` | Session umbenennen |
 | `/commands` | Command-Palette öffnen (auch `Ctrl+K`) |
 | `/settings` | Einstellungen öffnen: Theme, Tonfall, Kontext, Rechte, Memory (auch `Ctrl+P`) |
+| `/ollama [ps\|list\|stop\|warm <modell>]` | Ollama-Modelle anzeigen, aus dem VRAM entladen oder vorladen |
 | `/plan [prompt]` | Plan Mode: nur analysieren und planen, nichts ändern (auch `Alt+M` / `Tab` bei leerer Eingabe) |
 | `/build [prompt]` | Build Mode: Änderungen umsetzen (Standard) |
 | `/theme` | Theme wechseln (`amber`, `cobalt`, `monochrome`, `emerald`) – ohne Argument öffnet das Modal |
@@ -207,6 +209,7 @@ Rendering läuft über ein ANSI-Zeilendiff: alle geänderten Zeilen eines Frames
 | `generateVideo` | Erzeugt einen kurzen Clip aus Text (optional Startbild) und speichert ihn lokal. |
 | `spawnSubAgent` | Startet isolierte Sub-Agents (`role`, `task`, optional `model`) – parallel bei mehreren Calls, Rückgabe nur Endergebnis + geänderte Dateien. |
 | `spawnSubagents` | Startet 1–4 Teilaufgaben (`tasks: [{title, prompt, role?}]`) in einem Aufruf parallel – je isolierter Worker, Rückgabe strukturierter Ergebnisse. |
+| `manageOllama` | Verwaltet lokale Ollama-Modelle: `ps` (geladen), `list` (installiert), `stop` (VRAM freigeben, optional ein Modell), `warm` (vorladen). |
 
 ## Provider
 

@@ -26,7 +26,14 @@ export type AgentMode = "build" | "plan";
  * Rückfragen und die nicht-destruktive Task-Liste. Alles Schreibende und
  * Ausführende fehlt damit schon im Tool-Schema.
  */
-export const PLAN_MODE_TOOLS: readonly string[] = ["readFile", "searchCode", "gitInfo", "askUser", "updatePlan"];
+export const PLAN_MODE_TOOLS: readonly string[] = [
+  "readFile",
+  "searchCode",
+  "gitInfo",
+  "askUser",
+  "updatePlan",
+  "manageOllama",
+];
 
 export interface TurnOptions {
   model: LanguageModel;
