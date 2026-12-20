@@ -176,6 +176,7 @@ import {
   fileStageStatuses,
   gitOutput,
   gitStatusShort,
+  invalidateGitCache,
   isInsideGitRepo,
   pushCurrentBranch,
   recentCommits,
@@ -866,9 +867,14 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           if (completed !== tab.plan) applyPlan(tab, completed);
         }
         scheduleChangesRefresh();
+        // Frisch geschriebene Dateien sofort in Status/Diff sehen.
+        invalidateGitCache();
       },
-      // Kindprozesse können den Terminal-Modus verstellen – Maus-Tracking zurückholen.
-      onCommandDone: () => term.ensureMouseTracking(),
+      onCommandDone: () => {
+        term.ensureMouseTracking();
+        // Ein Kommando kann Dateien/Branch geändert haben – Git-Cache verwerfen.
+        invalidateGitCache();
+      },
       // Rückfragen des Agenten (askUser) laufen als modale Karte in der TUI.
       askUser: (input) => askInTui(input),
       // Ollama-Verwaltung: nichts schreibend im Projekt, daher auch im Plan Mode erlaubt.

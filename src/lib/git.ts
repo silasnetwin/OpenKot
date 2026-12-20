@@ -6,6 +6,24 @@ import { fail } from "./ui.js";
 const MAX_BUFFER = 64 * 1024 * 1024;
 const MAX_DIFF_FILE_BYTES = 200_000;
 
+/** Kurzlebiger Cache für teure Git-Abfragen – kein Subprozess pro Turn. */
+const GIT_CACHE_TTL_MS = 10_000;
+const gitCache = new Map<string, { at: number; value: unknown }>();
+
+function cachedGit<T>(key: string, compute: () => T): T {
+  const hit = gitCache.get(key);
+  const now = Date.now();
+  if (hit && now - hit.at < GIT_CACHE_TTL_MS) return hit.value as T;
+  const value = compute();
+  gitCache.set(key, { at: now, value });
+  return value;
+}
+
+/** Nach Datei-Änderungen oder schreibenden Git-Aktionen den Cache verwerfen. */
+export function invalidateGitCache(): void {
+  gitCache.clear();
+}
+
 function git(args: string[], cwd = process.cwd()): string {
   return execFileSync("git", args, {
     cwd,
@@ -127,20 +145,24 @@ export function currentDiff(): string {
 
 /** Aktueller Branch (oder null außerhalb eines Repos / im detached HEAD). */
 export function currentBranch(cwd = process.cwd()): string | null {
-  try {
-    const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim();
-    return branch && branch !== "HEAD" ? branch : null;
-  } catch {
-    return null;
-  }
+  return cachedGit(`branch:${cwd}`, () => {
+    try {
+      const branch = git(["rev-parse", "--abbrev-ref", "HEAD"], cwd).trim();
+      return branch && branch !== "HEAD" ? branch : null;
+    } catch {
+      return null;
+    }
+  });
 }
 
 export function gitStatusShort(): string {
-  try {
-    return git(["status", "--short"]).trim();
-  } catch {
-    return "";
-  }
+  return cachedGit("status", () => {
+    try {
+      return git(["status", "--short"]).trim();
+    } catch {
+      return "";
+    }
+  });
 }
 
 /** Alle Dateien im Repo (getrackt + untracked, ohne ignorierte) - die automatische Dateifindung. */
@@ -166,6 +188,7 @@ export async function listRepoFilesAsync(cwd = process.cwd()): Promise<string[]>
 
 export function commitWithMessage(message: string): void {
   execFileSync("git", ["commit", "-m", message], { stdio: "inherit", interactive: true });
+  invalidateGitCache();
 }
 
 // ── Änderungen, Branches & Ship ───────────────────────────────────────
@@ -196,6 +219,7 @@ function parseNumstat(output: string): Map<string, { added: number; removed: num
 
 /** Alle geänderten Dateien samt ±Zeilenzahl – Basis für Sidebar und /diff. */
 export function changedFiles(cwd = process.cwd()): FileChange[] {
+  if (!isInsideGitRepoFast(cwd)) return [];
   let statusOut: string;
   try {
     statusOut = git(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
@@ -220,6 +244,8 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
 
 /** Wie changedFiles, aber ohne den Event-Loop zu blockieren (TUI-Sidebar). */
 export async function changedFilesAsync(cwd = process.cwd()): Promise<FileChange[]> {
+  // Außerhalb eines Repos gibt es nichts abzufragen – kein git-Subprozess.
+  if (!isInsideGitRepoFast(cwd)) return [];
   let statusOut: string;
   try {
     statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
@@ -312,20 +338,22 @@ function untrackedDiff(cwd: string): string {
 
 /** Kompletter Arbeitsstand-Diff (unstaged + staged + untracked), gekappt. */
 export function workingDiff(cwd = process.cwd(), maxChars = 120_000): string {
-  const parts: string[] = [];
-  try {
-    parts.push(git(["-c", "core.quotepath=false", "diff"], cwd));
-  } catch {
-    // Kein Diff – weiter.
-  }
-  try {
-    parts.push(git(["-c", "core.quotepath=false", "diff", "--staged"], cwd));
-  } catch {
-    // Kein staged Diff – weiter.
-  }
-  parts.push(untrackedDiff(cwd));
-  const joined = parts.filter((part) => part.trim()).join("\n");
-  return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n… (Diff gekürzt)` : joined;
+  return cachedGit(`diff:${cwd}:${maxChars}`, () => {
+    const parts: string[] = [];
+    try {
+      parts.push(git(["-c", "core.quotepath=false", "diff"], cwd));
+    } catch {
+      // Kein Diff – weiter.
+    }
+    try {
+      parts.push(git(["-c", "core.quotepath=false", "diff", "--staged"], cwd));
+    } catch {
+      // Kein staged Diff – weiter.
+    }
+    parts.push(untrackedDiff(cwd));
+    const joined = parts.filter((part) => part.trim()).join("\n");
+    return joined.length > maxChars ? `${joined.slice(0, maxChars)}\n… (Diff gekürzt)` : joined;
+  });
 }
 
 /** Die letzten Commits kompakt: Hash, Datum, Betreff. */
@@ -405,9 +433,11 @@ export function createOrSwitchBranch(name: string, cwd = process.cwd()): { ok: b
     const exists = git(["branch", "--list", clean], cwd).trim().length > 0;
     if (exists) {
       git(["checkout", clean], cwd);
+      invalidateGitCache();
       return { ok: true, message: `Gewechselt zu ${clean}.` };
     }
     git(["checkout", "-b", clean], cwd);
+    invalidateGitCache();
     return { ok: true, message: `Branch ${clean} angelegt & ausgecheckt.` };
   } catch (error) {
     const text = error instanceof Error ? error.message.split("\n")[0] : String(error);
@@ -435,6 +465,8 @@ function outcomeFromError(error: unknown): CommandOutcome {
 export function runGit(args: string[], cwd = process.cwd()): CommandOutcome {
   try {
     const output = git(args, cwd).trim();
+    // Nach jedem Git-Kommando kann sich Status/Branch geändert haben.
+    invalidateGitCache();
     return { ok: true, output: output || args.join(" ") };
   } catch (error) {
     return outcomeFromError(error);

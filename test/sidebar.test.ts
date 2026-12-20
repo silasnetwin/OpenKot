@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import childProcess from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
@@ -1939,19 +1940,34 @@ function check(condition: boolean, label: string): void {
 {
   const dir = mkdtempSync(join(tmpdir(), "ck-hook-"));
   const logPath = join(dir, "spawn.log");
+  // Wie ein ESM-/CJS-Import VOR dem Patch: die Funktion wurde schon gebunden.
+  const capturedSpawn = childProcess.spawn;
+  const requireCjs = createRequire(import.meta.url);
+  const capturedRequireSpawn = (): typeof childProcess.spawn =>
+    (requireCjs("node:child_process") as typeof childProcess).spawn;
   try {
-    installProcessHook({ platform: "win32", logPath, maxLines: 5 });
+    installProcessHook({ platform: "win32", logPath, maxLines: 50 });
     const result = childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: "inherit" });
     check(result.status === 0, "Gepatchter Direktaufruf startet normal");
     const log = readFileSync(logPath, "utf8");
     check(log.includes("hide=an") && log.includes("shell=aus"), "Direkter spawn bekommt windowsHide und shell:false");
     check(log.includes("stdio=ignore,pipe,pipe"), "Geerbtes stdio wird für Hintergrundprozesse ersetzt");
     check(log.includes(process.execPath), "Diagnose-Log nennt das gestartete Binary");
-    const child = childProcess.spawn(process.execPath, ["-e", "process.exit(0)"], {});
-    await new Promise<void>((resolve) => child.on("exit", () => resolve()));
-    check(readFileSync(logPath, "utf8").includes("hide=an"), "Auch der asynchrone spawn() wird gepatcht");
-    for (let i = 0; i < 6; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
-    check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 5, "Diagnose-Log rotiert auf max. 5 Zeilen");
+
+    // Tiefster Patch: ChildProcess.prototype.spawn greift auch für bereits
+    // gebundene ESM-/CJS-Importe (vor dem Hook geladen).
+    const esmChild = capturedSpawn(process.execPath, ["-e", "process.exit(0)"], {});
+    await new Promise<void>((resolve) => esmChild.on("exit", () => resolve()));
+    check(
+      readFileSync(logPath, "utf8").includes("detached=aus") && readFileSync(logPath, "utf8").includes("hide=an"),
+      "Vorgebundener ESM-spawn läuft durch den Prototype-Patch",
+    );
+    const cjsChild = capturedRequireSpawn()(process.execPath, ["-e", "process.exit(0)"], {});
+    await new Promise<void>((resolve) => cjsChild.on("exit", () => resolve()));
+    check(readFileSync(logPath, "utf8").includes("hide=an"), "CJS-require-spawn läuft durch den Prototype-Patch");
+
+    for (let i = 0; i < 60; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 50, "Diagnose-Log rotiert auf max. 50 Zeilen");
   } finally {
     uninstallProcessHook();
     rmSync(dir, { recursive: true, force: true });

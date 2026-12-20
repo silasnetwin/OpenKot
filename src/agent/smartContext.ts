@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 import { gitOutput, isInsideGitRepo, listRepoFiles, listRepoFilesAsync } from "../lib/git.js";
 import { buildSpecialContext, loadProjectRules, type BuildSpecialContextOptions, type SpecialContextKind } from "./context.js";
 
@@ -17,8 +17,9 @@ interface FileCache {
   refreshing: boolean;
 }
 
-const FILE_CACHE_TTL_MS = 4000;
+const FILE_CACHE_TTL_MS = 10_000;
 const IGNORED_PATH_PARTS = ["/node_modules/", "/.git/", "/dist/", "/.next/", "/build/"];
+const IGNORED_DIR_NAMES = new Set(["node_modules", ".git", "dist", "build", ".next", "out", "coverage"]);
 let fileCache: FileCache | null = null;
 
 function isIgnoredRepoPath(path: string): boolean {
@@ -30,11 +31,36 @@ function filterRepoFiles(files: readonly string[]): string[] {
   return files.filter((file) => file.length > 0 && !isIgnoredRepoPath(file));
 }
 
+/** Nativer Verzeichnis-Scan ohne Subprozess (Fallback außerhalb von Git). */
+function walkRepoFiles(dir: string, base = dir, depth = 0): string[] {
+  if (depth > 8) return [];
+  const out: string[] = [];
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  for (const entry of entries) {
+    if (IGNORED_DIR_NAMES.has(entry.name)) continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkRepoFiles(full, base, depth + 1));
+    else if (entry.isFile()) out.push(relative(base, full).replace(/\\/g, "/"));
+  }
+  return out;
+}
+
+function loadRepoFiles(cwd: string): string[] {
+  // Außerhalb eines Repos: reiner fs-Scan, kein git-Subprozess.
+  return filterRepoFiles(isInsideGitRepo(cwd) ? listRepoFiles(cwd) : walkRepoFiles(cwd));
+}
+
 function scheduleRepoFilesRefresh(cwd: string): void {
   if (fileCache?.refreshing && fileCache.cwd === cwd) return;
   const current = fileCache && fileCache.cwd === cwd ? fileCache : { files: [], at: 0, cwd, refreshing: false };
   fileCache = { ...current, refreshing: true, cwd };
-  void listRepoFilesAsync(cwd)
+  const load = isInsideGitRepo(cwd) ? listRepoFilesAsync(cwd) : Promise.resolve(walkRepoFiles(cwd));
+  void load
     .then((files) => {
       fileCache = { files: filterRepoFiles(files), at: Date.now(), cwd, refreshing: false };
     })
@@ -50,7 +76,7 @@ export function repoFiles(cwd: string): string[] {
     if (now - fileCache.at >= FILE_CACHE_TTL_MS) scheduleRepoFilesRefresh(cwd);
     return fileCache.files;
   }
-  const files = filterRepoFiles(listRepoFiles(cwd));
+  const files = loadRepoFiles(cwd);
   fileCache = { files, at: now, cwd, refreshing: false };
   // Direkt async nachziehen, damit der Index frisch bleibt ohne den Input zu blockieren.
   scheduleRepoFilesRefresh(cwd);

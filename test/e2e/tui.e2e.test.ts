@@ -48,7 +48,10 @@ function launch(columns = 80, rows = 24): Harness {
     JSON.stringify({
       provider: "openai",
       model: "gpt-4o-mini",
-      providers: { openai: { apiKey: "sk-e2e" }, ollama: { baseURL: "http://127.0.0.1:9" } },
+      providers: {
+        openai: { apiKey: "sk-e2e", baseURL: "http://127.0.0.1:9" },
+        ollama: { baseURL: "http://127.0.0.1:9" },
+      },
     }),
   );
 
@@ -182,17 +185,23 @@ try {
   await harness.waitFor(() => harness.screen.text.includes("Ollama nicht erreichbar"), "/ollama ohne Server meldet sauber");
   check(harness.child.exitCode === null, "Kein Crash durch /ollama");
 
-  // d) Subprozess-Check: keine sichtbaren oder erbenden Starts.
+  // d) Subprozess-Check: simulierter Prompt-Turn + Spawn-Diagnose.
   const logPath = join(harness.home, ".openkot", "spawn-debug.log");
-  if (existsSync(logPath)) {
-    const log = readFileSync(logPath, "utf8");
-    check(!/hide=aus/.test(log), "Kein Subprozess startet ohne windowsHide");
-    check(!/stdio=inherit/.test(log), "Kein Subprozess erbt die Konsole");
-  } else {
-    check(true, "Kein Subprozess während des Starts");
-  }
+  const logLines = (): string[] =>
+    existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split(/\r?\n/).filter(Boolean) : [];
+  const beforeTurn = logLines().length;
+  harness.send("Prüfe kurz das Projekt\r");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 2500));
+  check(harness.child.exitCode === null, "Prompt-Turn läuft ohne Crash");
+  const lines = logLines();
+  const newLines = Math.max(0, lines.length - beforeTurn);
+  check(newLines <= 1, `Turn-Start startet höchstens einen Subprozess (war: ${newLines})`);
+  check(lines.every((line) => !line.includes("hide=aus")), "Kein Subprozess startet ohne windowsHide");
+  check(lines.every((line) => !line.includes("stdio=inherit")), "Kein Subprozess erbt die Konsole");
 
-  // e) Deterministisches Beenden.
+  // e) Deterministisches Beenden: laufenden Turn ggf. abbrechen, dann beenden.
+  harness.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
   const started = Date.now();
   harness.send("\x03");
   const code = await harness.waitExit(5000);
