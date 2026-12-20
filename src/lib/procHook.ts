@@ -166,7 +166,11 @@ export function installProcessHook(options: ProcHookOptions = {}): void {
       // Eigene Konsolen-Gruppe unter Windows 11 vermeiden.
       options.detached = false;
       const allowTty = process.env.OPENKOT_ALLOW_TTY === "1" || interactiveCall;
-      if (!allowTty && Array.isArray(options.stdio)) {
+      // Auf dieser Ebene ist stdio oft noch der rohe String "inherit"
+      // (getValidStdio läuft erst im Original-spawn) – auch den ersetzen.
+      if (!allowTty && options.stdio === "inherit") {
+        options.stdio = ["ignore", "pipe", "pipe"];
+      } else if (!allowTty && Array.isArray(options.stdio)) {
         options.stdio = (options.stdio as unknown[]).map((entry, index) => {
           const inherits =
             entry === "inherit" ||

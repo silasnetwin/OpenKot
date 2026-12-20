@@ -1968,6 +1968,21 @@ function check(condition: boolean, label: string): void {
     await new Promise<void>((resolve) => cjsChild.on("exit", () => resolve()));
     check(readFileSync(logPath, "utf8").includes("hide=an"), "CJS-require-spawn läuft durch den Prototype-Patch");
 
+    // String-stdio "inherit" kommt auf dieser Ebene roh an (getValidStdio läuft
+    // erst im Original-spawn) – der Patch muss auch den ersetzen.
+    const inheritChild = capturedSpawn(process.execPath, ["-e", "process.exit(0)", "proto-inherit"], {
+      stdio: "inherit",
+    });
+    await new Promise<void>((resolve) => inheritChild.on("exit", () => resolve()));
+    const inheritLine =
+      readFileSync(logPath, "utf8")
+        .split(/\r?\n/)
+        .find((line) => line.includes("proto-inherit")) ?? "";
+    check(
+      inheritLine.includes("hide=an") && inheritLine.includes("stdio=ignore,pipe,pipe"),
+      "Vorgebundener spawn mit stdio inherit verliert die Konsole",
+    );
+
     for (let i = 0; i < 60; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
     check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 50, "Diagnose-Log rotiert auf max. 50 Zeilen");
   } finally {
