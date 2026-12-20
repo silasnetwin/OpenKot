@@ -58,6 +58,10 @@ for (const file of files) {
     if (/setInterval\s*\(/.test(line) && !/=\s*setInterval/.test(line)) {
       findings.push(`${rel(file)}:${index + 1} setInterval ohne gespeichertes Handle`);
     }
+    // async-Timer-Callback: eine abgelehnte Promise darin wird nie gefangen.
+    if (/set(?:Timeout|Interval)\(\s*async\b/.test(line)) {
+      findings.push(`${rel(file)}:${index + 1} async-Timer-Callback ohne Fehlerbehandlung`);
+    }
     const stored = /(\w+)\s*=\s*setTimeout/.exec(line);
     if (stored) {
       const name = stored[1];

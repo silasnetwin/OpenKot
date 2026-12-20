@@ -2951,6 +2951,45 @@ try {
     }
   }
 
+  // ── Ollama-Streaming: eingebetteter Text-Tool-Call im NDJSON-Stream ──
+  {
+    const originalFetch = globalThis.fetch;
+    const streamBody =
+      [
+        JSON.stringify({
+          message: { content: '```json\n{"name":"readFile","arguments":{"path":"a.ts"}}\n```' },
+          done: false,
+        }),
+        JSON.stringify({ done: true, done_reason: "stop" }),
+      ].join("\n") + "\n";
+    globalThis.fetch = (async () =>
+      new Response(streamBody, { status: 200, headers: { "content-type": "application/x-ndjson" } })) as typeof fetch;
+    try {
+      const model = createOllamaChatModel("qwen2.5-coder:7b", { baseURL: "http://127.0.0.1:11434" });
+      const result = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "lies a.ts" }] }],
+      } as never);
+      const parts: Array<Record<string, unknown>> = [];
+      const reader = result.stream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value as unknown as Record<string, unknown>);
+      }
+      const call = parts.find((part) => part.type === "tool-call");
+      check(
+        call?.toolName === "readFile" && JSON.parse(String(call.input)).path === "a.ts",
+        "Streaming: eingebetteter Text-Tool-Call wird ein echter tool_call",
+      );
+      check(
+        !parts.some((part) => part.type === "text-delta" && String(part.delta).includes("```")),
+        "Streaming: Tool-Block bleibt aus dem sichtbaren Text",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
   // ── Ollama-Verwaltung: ps, list, stop, warm über HTTP (ohne Subprozess) ──
   {
     const calls: Array<{ url: string; body?: Record<string, unknown> }> = [];

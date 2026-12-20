@@ -1823,7 +1823,11 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
           noteStatsEvent(turnStats, event);
           if (event.type === "tool-start") {
             facts.toolCalls++;
-            if (event.name === "writeFile") facts.wroteFiles++;
+            // Jede Datei-Änderung zählt – nicht nur neue Dateien –, damit
+            // Auto-Verify auch nach editFile/deleteFile greift.
+            if (event.name === "writeFile" || event.name === "editFile" || event.name === "deleteFile") {
+              facts.wroteFiles++;
+            }
             if (event.name === "runCommand") facts.ranCommands++;
           }
           if (event.type === "tool-end" && event.name === "updateContext") contextUpdated = true;

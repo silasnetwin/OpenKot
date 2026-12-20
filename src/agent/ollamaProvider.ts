@@ -394,9 +394,9 @@ export class OllamaChatModel implements LanguageModelV4 {
             const tag = /<tool_call>/i.exec(pending);
             const open =
               fence && (!tag || fence.index <= tag.index)
-                ? { index: fence.index, close: "```" }
+                ? { index: fence.index, close: "```", openLength: fence[0].length }
                 : tag
-                  ? { index: tag.index, close: "</tool_call>" }
+                  ? { index: tag.index, close: "</tool_call>", openLength: tag[0].length }
                   : null;
             if (!open) {
               // Möglichen Marker-Anfang am Ende noch zurückhalten.
@@ -407,7 +407,8 @@ export class OllamaChatModel implements LanguageModelV4 {
             }
             emitText(pending.slice(0, open.index));
             const rest = pending.slice(open.index);
-            const closeIndex = rest.toLowerCase().indexOf(open.close);
+            // Erst nach dem öffnenden Marker suchen – sonst trifft "```" sich selbst.
+            const closeIndex = rest.toLowerCase().indexOf(open.close, open.openLength);
             if (closeIndex < 0) {
               pending = rest; // auf den Rest des Blocks warten
               if (final) {

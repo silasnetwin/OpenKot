@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,8 @@ interface Harness {
   child: ChildProcess;
   screen: VirtualScreen;
   home: string;
+  /** Arbeitsordner des gestarteten Prozesses (für Datei-Prüfungen). */
+  work: string;
   output(): string;
   send(text: string): void;
   resize(columns: number, rows: number): void;
@@ -35,9 +38,21 @@ interface Harness {
   cleanup(): void;
 }
 
-function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: boolean } = {}): Harness {
+function launch(
+  columns = 80,
+  rows = 24,
+  options: {
+    mcp?: boolean;
+    noConfig?: boolean;
+    /** Base-URL eines Mock-Ollama-Servers – dann startet ok mit Provider ollama. */
+    ollamaMock?: string;
+    /** Dateien vor dem Start in den Arbeitsordner legen. */
+    prepare?: (work: string) => void;
+  } = {},
+): Harness {
   const home = mkdtempSync(join(tmpdir(), "ok-e2e-home-"));
   const work = mkdtempSync(join(tmpdir(), "ok-e2e-work-"));
+  options.prepare?.(work);
   const resizeFile = join(home, "resize.txt");
   writeFileSync(resizeFile, "");
   mkdirSync(join(home, ".openkot"), { recursive: true });
@@ -48,11 +63,11 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: bo
     writeFileSync(
       join(home, ".openkot", "config.json"),
       JSON.stringify({
-        provider: "openai",
-        model: "gpt-4o-mini",
+        provider: options.ollamaMock ? "ollama" : "openai",
+        model: options.ollamaMock ? "mock-coder:7b" : "gpt-4o-mini",
         providers: {
           openai: { apiKey: "sk-e2e", baseURL: "http://127.0.0.1:9" },
-          ollama: { baseURL: "http://127.0.0.1:9" },
+          ollama: { baseURL: options.ollamaMock ?? "http://127.0.0.1:9" },
         },
       }),
     );
@@ -83,8 +98,9 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: bo
   env.OPENKOT_E2E_COLUMNS = String(columns);
   env.OPENKOT_E2E_ROWS = String(rows);
   env.OPENKOT_E2E_RESIZE_FILE = resizeFile;
-  // Ollama deterministisch ins Leere zeigen (kein echter Server im Test).
-  env.OLLAMA_BASE_URL = "http://127.0.0.1:9";
+  // Ollama deterministisch ins Leere zeigen (kein echter Server im Test) –
+  // außer ein Mock-Server wurde gestartet.
+  env.OLLAMA_BASE_URL = options.ollamaMock ?? "http://127.0.0.1:9";
   // Unbehandelte Promise-Fehler sammelt die Preload-Datei hier.
   const rejectionFile = join(home, "rejections.txt");
   writeFileSync(rejectionFile, "");
@@ -115,6 +131,7 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: bo
     child,
     screen,
     home,
+    work,
     output: () => stdout + stderr,
     send: (text) => child.stdin?.write(text),
     resize: (nextColumns, nextRows) => {
@@ -152,6 +169,78 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean; noConfig?: bo
       }
     },
   };
+}
+
+interface MockOllama {
+  url: string;
+  /** Wie oft das Modell befragt wurde (Chat-Requests). */
+  chatCalls: () => number;
+  close: () => Promise<void>;
+}
+
+/**
+ * Mini-Ollama als lokaler HTTP-Server für einen kompletten, deterministischen
+ * Coding-Durchlauf: Das "Modell" schreibt seinen ersten Tool-Aufruf als
+ * JSON-Block in den Text (updatePlan + editFile) und antwortet danach fertig.
+ * Alle anderen Endpunkte (/api/tags, /api/ps, /api/show) sind belegt.
+ */
+function startMockOllama(): Promise<MockOllama> {
+  let chatCalls = 0;
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      let body: { messages?: Array<{ role?: string }> } = {};
+      try {
+        body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body) : {};
+      } catch {
+        body = {};
+      }
+      const json = (payload: unknown): void => {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify(payload));
+      };
+      if (request.url === "/api/tags") return json({ models: [{ name: "mock-coder:7b", size: 1 }] });
+      if (request.url === "/api/ps") return json({ models: [] });
+      if (request.url === "/api/show") return json({ details: { family: "qwen2", parameter_size: "7B" } });
+      if (request.url === "/api/generate") return json({});
+      if (request.url === "/api/chat") {
+        chatCalls++;
+        const messages = body.messages ?? [];
+        const hasToolResult = messages.some((message) => message.role === "tool");
+        const hasAssistant = messages.some((message) => message.role === "assistant");
+        const content = hasToolResult
+          ? "Fertig: app.ts ist bearbeitet."
+          : hasAssistant
+            ? "Kurz."
+            : [
+                "Ich plane kurz und bearbeite dann die Datei.",
+                "```json",
+                JSON.stringify([
+                  { name: "updatePlan", arguments: { tasks: [{ title: "app.ts bearbeiten", status: "active" }] } },
+                  { name: "editFile", arguments: { path: "app.ts", oldText: "const a = 1;", newText: "const a = 2;" } },
+                ]),
+                "```",
+              ].join("\n");
+        response.writeHead(200, { "content-type": "application/x-ndjson" });
+        response.write(`${JSON.stringify({ message: { role: "assistant", content }, done: false })}\n`);
+        response.end(`${JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 })}\n`);
+        return;
+      }
+      json({});
+    });
+  });
+  return new Promise((resolvePromise) => {
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address ? address.port : 0;
+      resolvePromise({
+        url: `http://127.0.0.1:${port}`,
+        chatCalls: () => chatCalls,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
 }
 
 if (!existsSync(entry)) {
@@ -324,6 +413,58 @@ try {
   check((await fresh.waitExit(5000)) === 0, "Erststart-Flow endet sauber");
 } finally {
   fresh.cleanup();
+}
+
+// h) Kompletter Coding-Durchlauf mit lokalem Mock-Modell: Text-JSON-Tool-Call
+//    wird repariert, updatePlan + editFile laufen, Auto-Verify prüft das
+//    Projekt und /undo stellt die Datei wieder her.
+const mock = await startMockOllama();
+const coding = launch(100, 30, {
+  ollamaMock: mock.url,
+  prepare: (work) => {
+    writeFileSync(join(work, "app.ts"), "const a = 1;\n");
+    writeFileSync(
+      join(work, "package.json"),
+      JSON.stringify({ name: "e2e-projekt", scripts: { test: 'node -e "process.exit(0)"' } }),
+    );
+  },
+});
+try {
+  await coding.waitFor(() => coding.screen.text.includes("Frage, Aufgabe"), "Coding-Chat startet", 15_000);
+  coding.send("Bitte bearbeite app.ts\r");
+  await coding.waitFor(
+    () => readFileSync(join(coding.work, "app.ts"), "utf8").includes("const a = 2;"),
+    "Mock-Modell bearbeitet app.ts über den Text-Tool-Call",
+    15_000,
+  );
+  await coding.waitFor(() => coding.screen.text.includes("app.ts bearbeiten"), "updatePlan füllt die Task-Liste", 8000);
+  const codingSpawnLog = join(coding.home, ".openkot", "spawn-debug.log");
+  await coding.waitFor(
+    () => existsSync(codingSpawnLog) && readFileSync(codingSpawnLog, "utf8").includes("npm test"),
+    "Auto-Verify führt die Projekt-Tests aus",
+    15_000,
+  );
+  // Auf das Ende des Verify-Laufs warten, bevor /undo den Turn abbaut.
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 1200));
+  coding.send("/undo\r");
+  await coding.waitFor(() => coding.screen.text.includes("Dateiänderung"), "/undo fragt nach Datei-Rücksetzung", 8000);
+  coding.send("\r");
+  await coding.waitFor(
+    () => readFileSync(join(coding.work, "app.ts"), "utf8").includes("const a = 1;"),
+    "/undo stellt app.ts wieder her",
+    8000,
+  );
+  check(mock.chatCalls() >= 2, "Mock-Modell wurde für den Tool-Loop mehrfach befragt");
+  check(!/\p{Emoji_Presentation}/u.test(coding.screen.text), "Keine Emojis im Coding-Durchlauf");
+  const codingLog = readFileSync(codingSpawnLog, "utf8");
+  check(!codingLog.includes("hide=aus"), "Coding-Durchlauf ohne ungeschützten Subprozess");
+  coding.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  coding.send("\x03");
+  check((await coding.waitExit(5000)) === 0, "Coding-Durchlauf endet sauber");
+} finally {
+  coding.cleanup();
+  await mock.close();
 }
 
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);
