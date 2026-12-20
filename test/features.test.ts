@@ -239,7 +239,7 @@ import { harnessEntries, renderHarnessBox } from "../src/tui/harnessView.js";
 import { createHubState, renderModelHub } from "../src/tui/modelHub.js";
 import { Screen } from "../src/tui/screen.js";
 import { SessionStats, taskBar } from "../src/tui/stats.js";
-import { renderFooterBar, renderSidebarPanel, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
+import { renderFooterBar, renderSidebarPanel, renderTopBar, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
 import { KeyStream, parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
@@ -3083,6 +3083,52 @@ try {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  }
+
+  // ── Footer & Top-Bar: lange Texte überlappen nie ─────────────────────
+  {
+    const footerStats = new SessionStats({ provider: "ollama", model: "x" });
+    footerStats.restore({ turns: 1, inputTokens: 9000, outputTokens: 3000, toolCalls: 2, contextTokens: 12_345 });
+    const longFolder = "C:/Users/jemand/Dokumente/Entwicklung/ein-sehr-langes-projekt/unterordner";
+    const longBranch = `feature/${"sehr-langer-branch-name-".repeat(4)}`;
+    for (const width of [80, 120]) {
+      const footer = renderFooterBar(
+        { folder: longFolder, branch: longBranch, stats: footerStats, chatSelect: false },
+        width,
+      );
+      const plain = stripAnsi(footer.line);
+      check(visibleWidth(footer.line) === width, `Footer ist exakt ${width} Spalten breit`);
+      check(plain.includes("[Markieren: AUS]"), `Footer behält die Shortcut-Pill bei ${width} Spalten`);
+      check(plain.includes("…"), `Footer kürzt den langen Pfad bei ${width} Spalten mit …`);
+      // Rechte Pills beginnen erst nach dem gekürzten Pfad – keine Überlappung.
+      check(
+        plain.indexOf("[Markieren: AUS]") > plain.indexOf("…"),
+        `Shortcut-Pill liegt hinter dem gekürzten Pfad (${width})`,
+      );
+      check(footer.selectHit !== null, `Markieren-Pill bleibt bei ${width} Spalten klickbar`);
+    }
+    // Extrem schmal: es läuft trotzdem nichts über.
+    for (const width of [16, 24, 40]) {
+      const tight = renderFooterBar({ folder: longFolder, branch: longBranch, stats: footerStats }, width);
+      check(visibleWidth(tight.line) === width, `Footer bleibt bei ${width} Spalten exakt`);
+    }
+
+    const top = renderTopBar(
+      {
+        title: `Sehr langer Session-Titel ${"mit vielen Wörtern ".repeat(3)}`,
+        branch: longBranch,
+        status: "Achtung: sehr langer Status mit vielen Wörtern",
+        scrolledBack: 12,
+      },
+      80,
+    );
+    check(visibleWidth(top) === 80, "Top-Bar ist bei 80 Spalten exakt breit");
+    const topWide = renderTopBar(
+      { title: "Kurzer Titel", branch: "main", status: "Bereit" },
+      120,
+    );
+    check(visibleWidth(topWide) === 120, "Top-Bar ist bei 120 Spalten exakt breit");
+    check(stripAnsi(topWide).includes("Kurzer Titel") && stripAnsi(topWide).includes("Bereit"), "Top-Bar zeigt Titel und Status");
   }
 
   // ── Streaming: Emoji-Filter und Text-Trennung um Tool-Calls ─────────

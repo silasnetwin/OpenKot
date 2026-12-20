@@ -566,6 +566,8 @@ const coding = launch(100, 30, {
     git(["init", "-q"]);
     git(["config", "user.name", "E2E Test"]);
     git(["config", "user.email", "e2e@example.test"]);
+    // Langer Branch-Name für den Footer-Überlappungstest.
+    git(["checkout", "-q", "-b", "feature/sehr-langer-branch-name-fuer-den-footer"]);
   },
 });
 try {
@@ -573,6 +575,14 @@ try {
   // Projekt-Symbol über den nativen Index finden (findSymbol-Tool).
   coding.send("Bitte finde das Symbol add\r");
   await coding.waitFor(() => coding.screen.text.includes("findSymbol"), "Mock-Modell ruft findSymbol auf", 15_000);
+
+  // Footer-Überlappung: langer Branch + Sidebar dürfen die Pills nicht verdrängen.
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  coding.screen.resetOverflow();
+  coding.send("\x1b[D\x1b[C"); // harmlose Bewegung erzwingt einen frischen Frame
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+  check(coding.screen.overflow === 0, "Footer mit langem Branch läuft nicht über");
+  check(coding.screen.text.includes("[Markieren: AUS]"), "Markieren-Pill bleibt im Footer sichtbar");
 
   // Mehrstufige Rückfrage-Karte (askUser) erscheint und wird beantwortet.
   coding.send("Bitte frag mich nach der Sprache\r");

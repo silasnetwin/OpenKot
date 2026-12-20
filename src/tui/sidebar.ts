@@ -340,14 +340,28 @@ export interface TopBarInfo {
   scrolledBack?: number;
 }
 
-/** Obere Leiste des Chat-Bereichs: Session-Titel + Branch links, Live-Status rechts. */
+/** Kürzt auf budget sichtbare Spalten und markiert die Kürzung mit …. */
+function fitAnsi(text: string, budget: number): string {
+  if (budget <= 0) return "";
+  if (visibleWidth(text) <= budget) return text;
+  if (budget === 1) return "…";
+  return `${truncateAnsi(text, budget - 1)}…`;
+}
+
+/**
+ * Oberste Leiste: Titel + Branch links, Status rechts. Beide Seiten werden auf
+ * ihre sichtbare Breite begrenzt – bei schmalen Fenstern zuerst der Status,
+ * dann der Titel mit … –, damit sich nie etwas überlappt.
+ */
 export function renderTopBar(info: TopBarInfo, width: number): string {
-  const left = `${brand.amber("◆")} ${bold(brand.white(truncateAnsi(info.title, Math.max(8, width - 30))))}  ${
+  const title = `${brand.amber("◆")} ${bold(brand.white(info.title))}  ${
     info.branch ? brand.sand(`⎇ ${info.branch}`) : chalk.gray("⎇ kein Repo")
   }`;
-  const right = `${statusDot(info.status)} ${formatStatus(info.status)}${
+  const status = `${statusDot(info.status)} ${formatStatus(info.status)}${
     info.scrolledBack ? chalk.gray(` ↑${info.scrolledBack}`) : ""
   }`;
+  const right = fitAnsi(status, Math.max(0, width - 6));
+  const left = fitAnsi(title, Math.max(0, width - visibleWidth(right) - 3));
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
   return ` ${left}${" ".repeat(gap)}${right} `;
 }
@@ -369,13 +383,14 @@ export interface FooterRender {
 }
 
 /**
- * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Der
- * Markieren-Umschalter ist immer sichtbar und klickbar; das Maus-Tracking
- * bleibt aktiv, für native Textauswahl im Terminal genügt Shift+Maus.
+ * Einzeilige Footer-Bar: Pfad:Branch links, Tokens + Keybinds rechts. Beide
+ * Seiten werden exakt gemessen und rechtzeitig mit … gekürzt, damit sie sich
+ * bei keiner Fensterbreite überlappen. Der Markieren-Umschalter bleibt so
+ * lange wie möglich sichtbar und klickbar.
  */
 export function renderFooterBar(info: FooterInfo, width: number): FooterRender {
   const path = shortenHome(info.folder);
-  const left = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
+  const leftFull = `${brand.sand(path)}${chalk.gray(":")}${info.branch ? brand.amber(info.branch) : chalk.gray("–")}`;
   const tokens = `${bold(brand.white(formatTokens(info.stats.contextTokens)))} ${chalk.gray(
     `(${Math.round(info.stats.contextPercent)}%)`,
   )}`;
@@ -386,8 +401,7 @@ export function renderFooterBar(info: FooterInfo, width: number): FooterRender {
   // Update-Hinweis hat Vorrang, wird bei Platzmangel aber als Erstes weggelassen.
   const update = info.updateVersion ? brand.amber(`▸ v${info.updateVersion}`) : "";
   const dot = chalk.gray("·");
-  // Bei schmalen Terminals zuerst die Keybinds kürzen, der Umschalter bleibt.
-  // Ein anstehendes Update hat Vorrang, der Markieren-Umschalter bleibt aber immer.
+  // Rechte Seite wählen – mindestens 12 Spalten bleiben für den Pfad links.
   const candidates = [
     ...(update
       ? [
@@ -400,8 +414,11 @@ export function renderFooterBar(info: FooterInfo, width: number): FooterRender {
     `${tokens}  ${dot}  ${shortKeys}`,
     select,
   ];
-  const right =
-    candidates.find((candidate) => visibleWidth(candidate) + visibleWidth(left) + 3 <= width) ?? select;
+  const reserveLeft = 12;
+  const rightFull = candidates.find((candidate) => visibleWidth(candidate) + reserveLeft + 3 <= width) ?? select;
+  // Auch in sehr schmalen Fenstern bleibt alles innerhalb der Breite.
+  const right = fitAnsi(rightFull, Math.max(0, width - 4));
+  const left = fitAnsi(leftFull, Math.max(0, width - visibleWidth(right) - 3));
   const gap = Math.max(1, width - visibleWidth(left) - visibleWidth(right) - 2);
   const line = ` ${left}${" ".repeat(gap)}${right} `;
   const index = right.indexOf(selectPlain);
