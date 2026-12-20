@@ -20,3 +20,9 @@
 - Die TUI schreibt ihre Frames über `Screen` (ein `process.stdout.write` pro Frame, 60-FPS-Debounce) – keine direkten ANSI-Ausgaben während des Vollbilds.
 - Terminal-Cleanup läuft über `installTerminalGuards()` / `restoreTerminal()` in `src/tui/term.ts`.
 - Tests decken TUI-Geometrie, Parser und Tools ab: `npm test` muss vor jedem Commit grün sein.
+- Kindprozesse nur über `src/lib/proc.ts` (bzw. den globalen Hook in `procHook.ts`) starten – nie `node:child_process` oder `cross-spawn` direkt importieren.
+
+## Vor jedem Commit (Pflicht)
+
+- `npm run build`, `npm test` UND `npm run audit:self` (inklusive `test:e2e`) müssen grün durchlaufen.
+- Meldet `audit:self` Auffälligkeiten (Emojis, direkte Kindprozesse, Timer ohne Cleanup, englische Fachbegriffe, E2E-Fehler), müssen diese vor dem Commit selbstständig behoben werden.

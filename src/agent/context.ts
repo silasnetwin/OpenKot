@@ -494,7 +494,7 @@ export interface BuildSpecialContextOptions {
   mcpText?: string;
   /** Home-Verzeichnis für @memory (Tests nutzen ein Temp-Home). */
   home?: string;
-  /** Memory-Scope-Modus für @memory (hybrid/project-only/global-only). */
+  /** Gedächtnis-Modus für @memory (hybrid/project-only/global-only). */
   memoryMode?: MemoryScopeMode;
 }
 

@@ -1,0 +1,35 @@
+// Simuliertes TTY für E2E-Tests: isTTY, feste Größe, Raw-Mode-Stub und
+// Resize-Steuerung über eine Datei (Windows Terminal kann im Test nichts
+// maximieren). Wird per NODE_OPTIONS=--require vor dem CLI-Start geladen.
+const fs = require("node:fs");
+
+const columns = Number(process.env.OPENKOT_E2E_COLUMNS || 80);
+const rows = Number(process.env.OPENKOT_E2E_ROWS || 24);
+
+Object.defineProperty(process.stdin, "isTTY", { value: true, configurable: true });
+Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+process.stdout.columns = columns;
+process.stdout.rows = rows;
+process.stdin.setRawMode = () => process.stdin;
+process.stdin.isRaw = false;
+
+// Resize-Steuerung: Die Test-Harness schreibt "160x45" in die Datei.
+const resizeFile = process.env.OPENKOT_E2E_RESIZE_FILE;
+if (resizeFile) {
+  let last = "";
+  const timer = setInterval(() => {
+    try {
+      const value = fs.readFileSync(resizeFile, "utf8").trim();
+      if (!value || value === last) return;
+      last = value;
+      const [nextColumns, nextRows] = value.split("x").map(Number);
+      if (!nextColumns || !nextRows) return;
+      process.stdout.columns = nextColumns;
+      process.stdout.rows = nextRows;
+      process.stdout.emit("resize");
+    } catch {
+      // Datei noch nicht da – nächster Tick.
+    }
+  }, 25);
+  timer.unref();
+}

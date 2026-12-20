@@ -873,9 +873,13 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       askUser: (input) => askInTui(input),
       // Ollama-Verwaltung: nichts schreibend im Projekt, daher auch im Plan Mode erlaubt.
       manageOllama: async ({ action, model }) => {
-        const command =
-          action === "warm" ? `warm ${model ?? ""}` : action === "stop" && model ? `stop ${model}` : action;
-        return (await ollamaCommand(command, ollamaBaseURL(config))).join("\n");
+        try {
+          const command =
+            action === "warm" ? `warm ${model ?? ""}` : action === "stop" && model ? `stop ${model}` : action;
+          return (await ollamaCommand(command, ollamaBaseURL(config))).join("\n");
+        } catch (error) {
+          return `Ollama nicht erreichbar: ${error instanceof Error ? error.message : String(error)}`;
+        }
       },
       // Der Agent hat CONTEXT.md selbst gepflegt – Auto-Sync-Anker nachziehen.
       onContextUpdate: () => {
@@ -5479,8 +5483,14 @@ Bei Konflikten gilt diese Datei.
         break;
       case "ollama": {
         // /ollama [ps|list|stop|warm <modell>] – Modelle im Speicher verwalten.
-        const lines = await ollamaCommand(rest.trim() || "ps", ollamaBaseURL(config));
-        recorder.lines(lines);
+        try {
+          const lines = await ollamaCommand(rest.trim() || "ps", ollamaBaseURL(config));
+          recorder.lines(lines);
+        } catch (error) {
+          recorder.line(
+            hint(`Ollama nicht erreichbar: ${error instanceof Error ? error.message : String(error)}`),
+          );
+        }
         break;
       }
       case "select": {

@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "../../src/lib/proc.js";
+import { VirtualScreen } from "./virtualScreen.js";
+
+/**
+ * E2E-Test der echten gebauten CLI in einem simulierten TTY (ohne node-pty):
+ * Die Preload-Datei faked isTTY, Größe und Raw-Mode; ein virtueller
+ * ANSI-Screenbuffer wertet die Ausgabe aus. Läuft über `npm run test:e2e`.
+ */
+
+let checks = 0;
+function check(condition: boolean, label: string): void {
+  assert.ok(condition, label);
+  checks++;
+}
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const entry = join(root, "dist", "index.js");
+const preload = join(root, "test", "e2e", "tty-preload.cjs");
+
+interface Harness {
+  child: ChildProcess;
+  screen: VirtualScreen;
+  home: string;
+  output(): string;
+  send(text: string): void;
+  resize(columns: number, rows: number): void;
+  waitFor(predicate: () => boolean, label: string, timeoutMs?: number): Promise<void>;
+  waitExit(timeoutMs?: number): Promise<number | null>;
+  cleanup(): void;
+}
+
+function launch(columns = 80, rows = 24): Harness {
+  const home = mkdtempSync(join(tmpdir(), "ok-e2e-home-"));
+  const work = mkdtempSync(join(tmpdir(), "ok-e2e-work-"));
+  const resizeFile = join(home, "resize.txt");
+  writeFileSync(resizeFile, "");
+  mkdirSync(join(home, ".openkot"), { recursive: true });
+  // Dummy-Provider: kein Netzwerk beim Start, kein Setup-Assistent.
+  // Ollama zeigt auf einen toten Port, damit /ollama deterministisch testet.
+  writeFileSync(
+    join(home, ".openkot", "config.json"),
+    JSON.stringify({
+      provider: "openai",
+      model: "gpt-4o-mini",
+      providers: { openai: { apiKey: "sk-e2e" }, ollama: { baseURL: "http://127.0.0.1:9" } },
+    }),
+  );
+
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (/^(OPENAI|ANTHROPIC|GOOGLE|GEMINI|GROQ|OPENROUTER|OPENCODE)_API_KEY$/i.test(key)) delete env[key];
+  }
+  env.USERPROFILE = home;
+  env.HOME = home;
+  env.NODE_OPTIONS = `--require ${preload}`;
+  env.OPENKOT_E2E_COLUMNS = String(columns);
+  env.OPENKOT_E2E_ROWS = String(rows);
+  env.OPENKOT_E2E_RESIZE_FILE = resizeFile;
+  // Minimaler PATH: kein Ollama/Git, damit der Test nichts Echtes startet.
+  env.PATH = `${dirname(process.execPath)}${delimiter}${process.env.SystemRoot ?? "C:\\Windows"}\\System32`;
+
+  const child = spawn(process.execPath, [entry], {
+    cwd: work,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const screen = new VirtualScreen(columns, rows);
+  let stdout = "";
+  let stderr = "";
+  child.stdout?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString("utf8");
+    stdout += text;
+    screen.feed(text);
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+  });
+
+  const failedScreens = (): string => `\n--- Screen ---\n${screen.text}\n--- stderr ---\n${stderr}`;
+
+  return {
+    child,
+    screen,
+    home,
+    output: () => stdout + stderr,
+    send: (text) => child.stdin?.write(text),
+    resize: (nextColumns, nextRows) => {
+      screen.resize(nextColumns, nextRows);
+      writeFileSync(resizeFile, `${nextColumns}x${nextRows}`);
+    },
+    waitFor: async (predicate, label, timeoutMs = 10_000) => {
+      const started = Date.now();
+      while (!predicate()) {
+        if (Date.now() - started > timeoutMs) throw new Error(`Timeout: ${label}${failedScreens()}`);
+        await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+      }
+    },
+    waitExit: (timeoutMs = 5000) =>
+      new Promise((resolvePromise) => {
+        if (child.exitCode !== null) return resolvePromise(child.exitCode);
+        const timer = setTimeout(() => {
+          child.kill();
+          resolvePromise(null);
+        }, timeoutMs);
+        child.once("exit", (code) => {
+          clearTimeout(timer);
+          resolvePromise(code);
+        });
+      }),
+    cleanup: () => {
+      if (child.exitCode === null) child.kill();
+      rmSync(home, { recursive: true, force: true });
+      rmSync(work, { recursive: true, force: true });
+    },
+  };
+}
+
+if (!existsSync(entry)) {
+  console.error(`Fehlt: ${entry} – bitte zuerst "npm run build" ausführen.`);
+  process.exit(1);
+}
+
+const harness = launch(80, 24);
+try {
+  // a) Start: alle Bereiche gerendert, nichts breiter als columns.
+  await harness.waitFor(() => harness.screen.text.includes("Frage, Aufgabe"), "Startscreen gerendert", 15_000);
+  check(harness.screen.text.includes("Build Mode"), "Mode-Pill ist gerendert");
+  check(harness.screen.lines.every((line) => line.length === 80), "Jede Zeile ist exakt 80 Zeichen breit");
+  check(harness.screen.overflow === 0, "Nichts wird über die Terminalbreite hinaus geschrieben");
+
+  // b) Resize-Stress: 80x24 -> 160x45 -> 100x30 -> 80x24.
+  for (const [columns, rows] of [
+    [160, 45],
+    [100, 30],
+    [80, 24],
+  ] as const) {
+    harness.resize(columns, rows);
+    await harness.waitFor(
+      () => harness.screen.lines.every((line) => line.length === columns) && harness.screen.text.includes("Frage, Aufgabe"),
+      `Render nach Resize ${columns}x${rows}`,
+      6000,
+    );
+    harness.screen.resetOverflow();
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 250));
+    check(harness.screen.overflow === 0, `Keine alten Zeichen nach Resize ${columns}x${rows}`);
+  }
+  check(harness.output().includes("\x1b[2J\x1b[3J\x1b[H"), "Resize leert Bildschirm und Scrollback");
+
+  // c) Tasten- und Modal-Flows.
+  harness.send("/help\r");
+  await harness.waitFor(() => harness.screen.text.includes("/exit"), "/help ausführen");
+  check(harness.screen.text.includes("[Markieren: AUS]"), "Fußzeile ist im Chat-Modus gerendert");
+
+  // Sidebar erscheint im Chat-Modus ab 100 Spalten (Live-Resize).
+  harness.resize(160, 45);
+  await harness.waitFor(() => harness.screen.text.includes("KONTEXT"), "Sidebar erscheint bei 160x45", 6000);
+  harness.resize(80, 24);
+  await harness.waitFor(() => harness.screen.lines.every((line) => line.length === 80), "Zurück auf 80x24", 6000);
+
+  harness.send("\x10"); // Ctrl+P
+  await harness.waitFor(() => harness.screen.text.includes("EINSTELLUNGEN"), "Einstellungen öffnen");
+  harness.send("\x1b");
+  await harness.waitFor(() => !harness.screen.text.includes("EINSTELLUNGEN"), "Einstellungen schließen");
+
+  harness.send("\x14"); // Ctrl+T
+  await harness.waitFor(() => harness.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog öffnen");
+  harness.send("\x1b");
+  await harness.waitFor(() => !harness.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog schließen");
+
+  harness.send("\x1bm"); // Alt+M
+  await harness.waitFor(() => harness.screen.text.includes("Plan Mode"), "Plan Mode umschalten");
+  harness.send("\x1bm");
+  await harness.waitFor(() => harness.screen.text.includes("Build Mode"), "Zurück zu Build Mode");
+
+  harness.send("/ollama\r");
+  await harness.waitFor(() => harness.screen.text.includes("Ollama nicht erreichbar"), "/ollama ohne Server meldet sauber");
+  check(harness.child.exitCode === null, "Kein Crash durch /ollama");
+
+  // d) Subprozess-Check: keine sichtbaren oder erbenden Starts.
+  const logPath = join(harness.home, ".openkot", "spawn-debug.log");
+  if (existsSync(logPath)) {
+    const log = readFileSync(logPath, "utf8");
+    check(!/hide=aus/.test(log), "Kein Subprozess startet ohne windowsHide");
+    check(!/stdio=inherit/.test(log), "Kein Subprozess erbt die Konsole");
+  } else {
+    check(true, "Kein Subprozess während des Starts");
+  }
+
+  // e) Deterministisches Beenden.
+  const started = Date.now();
+  harness.send("\x03");
+  const code = await harness.waitExit(5000);
+  const elapsed = Date.now() - started;
+  check(code === 0, "Ctrl+C beendet mit Exit-Code 0");
+  check(elapsed < 1000, "Beenden dauert unter 1000 ms");
+  check(harness.output().includes("\x1b[?1049l"), "Alternate Screen wird verlassen");
+  check(harness.output().includes("\x1b[?25h"), "Cursor wird wieder sichtbar");
+} finally {
+  harness.cleanup();
+}
+
+console.log(`\n✓ ${checks} E2E-Checks bestanden`);

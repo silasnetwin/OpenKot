@@ -381,9 +381,13 @@ tools/make-assets.mjs # ASCII-Art → Banner/Icon/ICO
 npm run dev -- check   # tsx, ohne Build
 npm run build          # tsc → dist/
 npm test               # Agent-Loop + Tools mit Mock-Modell, Sidebar/Stats-Checks
+npm run test:e2e       # echte CLI im simulierten TTY (Start, Resize, Modals, Exit)
+npm run audit:self     # Selbst-Audit: Emojis, Prozesse, Timer, UI-Sprache + E2E
 npm run preview        # TUI-Frame ohne Terminal rendern (Layout anschauen)
 npm run assets         # Banner, Icon und ICO neu generieren
 ```
+
+Der E2E-Runner startet die gebaute CLI in einem simulierten TTY (ohne `node-pty`): Eine Preload-Datei setzt `isTTY`, Größe, Raw-Mode und eine Resize-Steuerung, ein virtueller ANSI-Screenbuffer wertet Cursor-Positionen, Clears und Zeilenbreiten aus. Geprüft werden Start-Layout, mehrfaches Resize (`80x24` ↔ `160x45` ↔ `100x30`), Modal-Flows (`Ctrl+P`, `Ctrl+T`, `Alt+M`, `/help`, `/ollama`), das Spawn-Diagnose-Log und ein deterministischer `Ctrl+C`-Exit. `npm run audit:self` scannt zusätzlich den Quelltext nach Emojis, direkten `child_process`-Imports, Timer-Handles ohne Cleanup und englischen Fachbegriffen.
 
 Kindprozesse (Git, Ripgrep, Clipboard, `runCommand`, MCP …) starten ausschließlich über `src/lib/proc.ts` – dort ist unter Windows `windowsHide: true` gesetzt, damit keine leeren Konsolenfenster aufblitzen. CLI-Erkennung läuft ohne Subprozess über `PATH`/`PATHEXT` (`resolveOnPath`), Shell-Befehle starten explizit `cmd.exe` bzw. `/bin/sh` (ohne `shell`-Option), PowerShell-Aufrufe sind immer `-NoProfile -NonInteractive -WindowStyle Hidden`, und Hintergrundarbeit (`background: true`) darf gar keine Shell starten – GPU-Scans nutzen direkt `nvidia-smi`, MCP-`.cmd`-Shims werden auf ihr Node-Skript (`node <cli.js>`) aufgelöst. Beim CLI-Start patcht `procHook.ts` zusätzlich `child_process` global (auch für Pakete aus `node_modules`): `windowsHide`, keine Shell, keine geerbten stdio-Handles – und protokolliert jeden Start in `~/.openkot/spawn-debug.log` (max. 200 Zeilen), damit im Zweifel sofort sichtbar ist, welches Binary gestartet wurde. Tests im Sidebar-Suite stellen sicher, dass kein Modul `node:child_process`/`cross-spawn` direkt importiert und keine dieser Regeln verletzt wird.
 
