@@ -4,7 +4,7 @@
   "description": "ok – openKot: dein interaktiver AI-Agent im Terminal für Chat, Code-Review, Commits, Refactoring und Datei-Erklärungen",
   "type": "module",
   "bin": {
-    "ok": "./dist/index.js"
+    "ok": "dist/index.js"
   },
   "main": "./dist/index.js",
   "files": [
