@@ -202,6 +202,7 @@ import {
 import { ProjectIndex, indexProject } from "../src/context/projectIndex.js";
 import { mentionPopupItems } from "../src/tui/mentionPopup.js";
 import { renderCompactDiff } from "../src/tui/diffRenderer.js";
+import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "../src/agent/autoVerify.js";
 import { describeToolPath } from "../src/tui/render.js";
 import { InputUndoStack } from "../src/tui/inputUndo.js";
 import {
@@ -3337,6 +3338,39 @@ try {
     check(
       unchanged.some((line) => line.includes("keine inhaltliche Änderung")),
       "Unveränderte Datei meldet keine Änderung",
+    );
+  }
+
+  // ── Auto-Verify: Projekt-Setup erkennen und ausführen ────────────
+  {
+    const projectFiles = new Map<string, string>([
+      [join("proj", "package.json"), JSON.stringify({ scripts: { build: "tsc", test: "node --test" } })],
+      [join("py", "pyproject.toml"), ""],
+      [join("rs", "Cargo.toml"), ""],
+      [join("go", "go.mod"), ""],
+    ]);
+    const read = (path: string): string => projectFiles.get(path) ?? "";
+    const exists = (path: string): boolean => projectFiles.has(path);
+    const nodeSetup = detectVerifyCommands("proj", read, exists);
+    check(
+      nodeSetup?.framework === "node" && nodeSetup.build === "npm run build" && nodeSetup.test === "npm test",
+      "Node-Setup erkennt build/test",
+    );
+    check(detectVerifyCommands("py", read, exists)?.test?.includes("pytest") === true, "Python-Setup erkennt pytest");
+    check(detectVerifyCommands("rs", read, exists)?.test === "cargo test", "Rust-Setup erkennt cargo");
+    check(detectVerifyCommands("go", read, exists)?.build === "go build ./...", "Go-Setup erkennt go build");
+    check(detectVerifyCommands("leer", read, exists) === null, "Unbekanntes Setup liefert null");
+    check(hasVerifyCommands(nodeSetup) && !hasVerifyCommands(null), "hasVerifyCommands prüft den Inhalt");
+
+    const okRun = await runVerifyCommands(process.cwd(), { framework: "node", test: 'node -e "process.exit(0)"' });
+    check(okRun.ok && okRun.report.includes("✓ test"), "Erfolgreiche Prüfung meldet ok");
+    const failedRun = await runVerifyCommands(process.cwd(), {
+      framework: "node",
+      test: 'node -e "console.error(\'kaputt\'); process.exit(1)"',
+    });
+    check(
+      !failedRun.ok && failedRun.report.includes("✗ test") && failedRun.report.includes("kaputt"),
+      "Fehlgeschlagene Prüfung wird mit Ausgabe gemeldet",
     );
   }
 

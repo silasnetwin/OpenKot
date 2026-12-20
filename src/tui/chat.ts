@@ -103,6 +103,7 @@ import {
 } from "../agent/subAgent.js";
 import { createSubAgentGate } from "../agent/subAgent.js";
 import { AgentSession, stripBinaryContent, runAgentTurn, type AgentMode } from "../agent/engine.js";
+import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "../agent/autoVerify.js";
 import { CheckpointManager, type RevertSummary } from "../agent/checkpointManager.js";
 import {
   createMessagePicker,
@@ -375,6 +376,8 @@ interface ChatTab {
   engine: HarnessId | null;
   /** Arbeitsmodus des Tabs: build (Default) oder plan (nur Analyse). */
   mode: AgentMode;
+  /** Automatische Verify-Läufe in diesem Nutzer-Auftrag (max. 1). */
+  autoVerifyRuns: number;
   /** Angehängte Kontext-Pills (@datei, @diff …) für die nächste Nachricht. */
   attachments: TabAttachment[];
   session: AgentSession;
@@ -814,6 +817,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       branch: currentBranch(folder),
       engine: null,
       mode: "build",
+      autoVerifyRuns: 0,
       attachments: [],
       session: null as unknown as AgentSession,
       stats: tabStats,
@@ -1897,6 +1901,32 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
       turnSession.stripMediaParts();
       persistTab(turnTab);
       if (turnTab === activeTab) refreshChanges();
+
+      // Auto-Verify im Build Mode: nach Datei-Änderungen einmal prüfen und bei
+      // Fehlern einen Reparatur-Turn einreihen (max. 1 pro Nutzer-Auftrag).
+      if (
+        !aborted &&
+        !facts.hadError &&
+        turnTab.mode === "build" &&
+        facts.wroteFiles > 0 &&
+        turnTab.autoVerifyRuns < 1
+      ) {
+        const commands = detectVerifyCommands(turnTab.cwd);
+        if (commands && hasVerifyCommands(commands)) {
+          turnTab.autoVerifyRuns++;
+          const verifyTab = turnTab;
+          void runVerifyCommands(verifyTab.cwd, commands).then((result) => {
+            if (result.ok || verifyTab !== activeTab) return;
+            verifyTab.queue.push({
+              id: ++queueCounter,
+              text: `Auto-Verify hat Fehler gefunden. Bitte behebe sie und prüfe erneut:\n\n${result.report}`,
+              createdAt: Date.now(),
+            });
+            syncQueueUi();
+            processQueue();
+          });
+        }
+      }
 
       // Queue: nach Abbruch anhalten (Ideen nicht verlieren), bei /steer oder
       // normalem Ende direkt den nächsten Eintrag starten – nur im aktiven Tab.
@@ -5778,6 +5808,8 @@ Bei Konflikten gilt diese Datei.
       return;
     }
     setInput("");
+    // Ein neuer Nutzer-Auftrag startet das Auto-Verify-Budget neu.
+    activeTab.autoVerifyRuns = 0;
     // Ein neues Thema beginnt: fertige Task-Liste sauber einklappen.
     if (activeTab.plan?.finishedAt) applyPlan(activeTab, null);
     startPrompt(line);

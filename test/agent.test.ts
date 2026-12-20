@@ -748,8 +748,10 @@ try {
     check(
       PLAN_MODE_TOOLS.includes("readFile") &&
         PLAN_MODE_TOOLS.includes("askUser") &&
-        !PLAN_MODE_TOOLS.includes("writeFile"),
-      "Plan Mode erlaubt nur Lesen und Rückfragen",
+        PLAN_MODE_TOOLS.includes("findSymbol") &&
+        !PLAN_MODE_TOOLS.includes("writeFile") &&
+        !PLAN_MODE_TOOLS.includes("verifyProject"),
+      "Plan Mode erlaubt nur Lesen, Symbolsuche und Rückfragen",
     );
     const planTools = createAgentTools("full", runtime);
     const planModel = new MockLanguageModelV4({
@@ -779,6 +781,23 @@ try {
       JSON.stringify(planModel.doStreamCalls[0]?.prompt ?? []).includes("Plan Mode"),
       "Plan Mode steht im System-Prompt",
     );
+  }
+
+  // 14) Projekt-Symbolsuche und Auto-Verify als Agent-Tools.
+  {
+    writeFileSync("symbols.ts", "export function berechneSumme() {}\nexport class Rechner {}\n", "utf8");
+    const symbols = await runWithTool(tools, "findSymbol", { query: "berechne" });
+    check(symbols.prompt.includes("symbols.ts:1"), "findSymbol liefert Datei und Zeile");
+    const missing = await runWithTool(tools, "findSymbol", { query: "gibtsnicht123" });
+    check(missing.prompt.includes("Kein Symbol gefunden"), "findSymbol meldet leere Treffer");
+
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({ scripts: { test: 'node -e "process.exit(0)"' } }),
+      "utf8",
+    );
+    const verified = await runWithTool(tools, "verifyProject", { only: "test" });
+    check(verified.prompt.includes("✓ test"), "verifyProject meldet grüne Tests");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

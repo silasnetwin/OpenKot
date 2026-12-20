@@ -12,6 +12,8 @@ import { resolveContextLocation, sectionTitle, updateContextFile } from "./conte
 import { renderDiff } from "./diff.js";
 import { editFileContextHelp } from "./localToolRepair.js";
 import { renderCompactDiff } from "../tui/diffRenderer.js";
+import { ProjectIndex } from "../context/projectIndex.js";
+import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "./autoVerify.js";
 
 export type ConfirmChoice = "yes" | "no" | "always";
 
@@ -809,8 +811,51 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
   });
 }
 
-function makeGitInfoTool(runtime: ToolRuntime) {
+/** Gecachter Projekt-Index pro Ordner (Symbol-Suche ohne Subprozess). */
+const projectIndexes = new Map<string, ProjectIndex>();
+
+function projectIndexFor(root: string): ProjectIndex {
+  let index = projectIndexes.get(root);
+  if (!index) {
+    index = new ProjectIndex(root);
+    projectIndexes.set(root, index);
+  }
+  return index;
+}
+
+function makeFindSymbolTool(runtime: ToolRuntime) {
   return tool({
+    description: "Findet Definitionen (Funktion, Klasse, Typ, Route) mit Datei und Zeile.",
+    inputSchema: z.object({
+      query: z.string().min(1).describe("Symbolname oder Teilstring"),
+      limit: z.number().int().positive().optional().describe("Max. Treffer"),
+    }),
+    execute: async ({ query, limit }) => {
+      const hits = projectIndexFor(runtime.cwd).findSymbol(query, Math.min(50, Math.max(1, limit ?? 20)));
+      if (hits.length === 0) return `Kein Symbol gefunden für "${query}".`;
+      return hits.map((hit) => `${hit.file}:${hit.line}  ${hit.kind} ${hit.name}`).join("\n");
+    },
+  });
+}
+
+function makeVerifyProjectTool(runtime: ToolRuntime) {
+  return tool({
+    description: "Prüft das Projekt (Typecheck/Build/Tests) nach Änderungen.",
+    inputSchema: z.object({
+      only: z.enum(["typecheck", "build", "test"]).optional().describe("Nur diese Prüfung"),
+    }),
+    execute: async ({ only }) => {
+      const commands = detectVerifyCommands(runtime.cwd);
+      if (!commands || !hasVerifyCommands(commands)) {
+        return "Kein Projekt-Setup erkannt (package.json, pyproject.toml, Cargo.toml oder go.mod).";
+      }
+      const result = await runVerifyCommands(runtime.cwd, commands, { only });
+      return result.report;
+    },
+  });
+}
+
+function makeGitInfoTool(runtime: ToolRuntime) {  return tool({
     description: "Lesende Git-Befehle: status, diff, diff-staged, log.",
     inputSchema: z.object({
       command: z.enum(["status", "diff", "diff-staged", "log"]).describe("Befehl"),
@@ -1054,6 +1099,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
   const tools: ToolSet = {
     readFile: makeReadFileTool(runtime),
     searchCode: makeSearchCodeTool(runtime),
+    findSymbol: makeFindSymbolTool(runtime),
     gitInfo: makeGitInfoTool(runtime),
   };
   if (profile === "full") {
@@ -1073,6 +1119,7 @@ export function createAgentTools(profile: ToolProfile, runtime: ToolRuntime): To
     tools.generateAudio = makeGenerateAudioTool(runtime);
     tools.generateVideo = makeGenerateVideoTool(runtime);
     tools.runCommand = makeRunCommandTool(runtime);
+    tools.verifyProject = makeVerifyProjectTool(runtime);
   }
   return tools;
 }

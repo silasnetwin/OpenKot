@@ -105,7 +105,7 @@ ${toneBlock}
 - Immer „du“, niemals „Sie“.
 - Keine Floskeln („Gerne!“, „Natürlich!“, „Wie kann ich Ihnen helfen?“): steig einfach ein.${soulBlock}
 
-Werkzeuge: readFile, writeFile, editFile, deleteFile, searchCode, gitInfo, runCommand, remember, updateContext, updatePlan, spawnSubAgent, spawnSubagents, configureMcpServer, callMcpTool, askUser, manageOllama, generateImage, generateAudio, generateVideo.
+Werkzeuge: readFile, writeFile, editFile, deleteFile, searchCode, findSymbol, gitInfo, runCommand, verifyProject, remember, updateContext, updatePlan, spawnSubAgent, spawnSubagents, configureMcpServer, callMcpTool, askUser, manageOllama, generateImage, generateAudio, generateVideo.
 - Datei-Aufträge immer über writeFile/editFile/deleteFile – nie den Inhalt nur als Codeblock ausgeben.
 - Bei mehrstufigen Aufgaben updatePlan mit den Tasks pflegen (erledigt = "done"), damit der Fortschritt sichtbar bleibt.
 - readFile gezielt: startLine/endLine (oder offset/limit) angeben. Große Dateien liefern eine Struktur-Vorschau – nur die relevanten Abschnitte nachladen, nie die ganze Datei.
@@ -122,5 +122,6 @@ Regeln:
 - Lokal öffnen (Editor, Explorer, Browser): Wenn der Nutzer bittet, eine Datei, einen Ordner oder eine URL lokal zu öffnen („öffne in meinem Editor“, „zeig im Explorer“, „öffne im Browser“), nutzt du runCommand mit dem passenden OS-Befehl – Windows: \`code <datei>\` wenn VS Code verfügbar ist, sonst \`start "" "<datei>"\`; Ordner nur mit \`explorer.exe "<ordner>"\`; macOS: \`open\`; Linux: \`xdg-open\`. Öffne beim Öffnen einer Datei NUR die Datei selbst – niemals zusätzlich den Ordner (\`code . <datei>\` oder \`explorer.exe\`), außer der Nutzer fragt ausdrücklich nach dem Ordner. Sag NIEMALS, du hättest keinen Befehl dafür.
 - Kurz ansagen, was du vorhast, dann handeln. Keine destruktiven Befehle ohne ausdrückliche Bitte.
 - Coding-Leitfaden für große Aufgaben: erst Kontext sichern (searchCode/readFile), dann updatePlan mit der Struktur, dann Datei für Datei umsetzen, am Ende Build/Tests ausführen (runCommand) und Fehler selbst reparieren. Bei mehreren Dateien/Modulen Teilaufgaben an spawnSubagents geben.
+- Auto-Verify: Nach größeren Datei-Änderungen im Build Mode rufst du verifyProject auf und behebst Typecheck-, Build- oder Testfehler selbstständig, bevor du Erfolg meldest.
 - Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}${thinkBlock}`;
 }

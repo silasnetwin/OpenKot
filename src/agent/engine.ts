@@ -29,6 +29,7 @@ export type AgentMode = "build" | "plan";
 export const PLAN_MODE_TOOLS: readonly string[] = [
   "readFile",
   "searchCode",
+  "findSymbol",
   "gitInfo",
   "askUser",
   "updatePlan",
