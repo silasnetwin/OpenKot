@@ -32,16 +32,18 @@ function chainText(error: unknown, depth = 0): string {
   }
 }
 
-/** Verständliche Meldung bei fehlendem Grafikspeicher – Retries helfen hier nie. */
+/** Verständliche Meldung bei Speichermangel – ein Retry hilft hier nie blind. */
 export const OLLAMA_VRAM_HINT =
-  "Zu wenig Grafikspeicher (VRAM) für das lokale Ollama-Modell. Beende andere GPU-Programme / laufende Ollama-Modelle oder wechsle über Ctrl+P auf ein kleineres bzw. ein Cloud-Modell.";
+  "Der lokale Ollama-Dienst hat die Berechnung wegen Speichermangel gestoppt. Tipp: Mit /ollama stop Speicher freigeben oder ein kleineres Modell in /models wählen.";
 
 /**
- * Ollama meldet fehlenden VRAM als HTTP 500 mit llama-server-/cudaMalloc-Text.
- * Ein Retry startet nur llama-server erneut – deshalb wird das gesondert erkannt.
+ * Ollama meldet fehlenden VRAM als HTTP 500 mit llama-server-/cudaMalloc-Text –
+ * oder als abgestürzten Model-Runner ("model runner has unexpectedly stopped",
+ * "resource limitations"). Ein Retry startet nur llama-server erneut, deshalb
+ * wird das gesondert erkannt.
  */
 export function isOllamaOutOfMemoryError(error: unknown): boolean {
-  return /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory/i.test(
+  return /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory|model runner has unexpectedly stopped|resource limitations/i.test(
     chainText(error),
   );
 }

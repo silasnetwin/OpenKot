@@ -1,5 +1,6 @@
 import type { LanguageModel, ModelMessage, ToolSet } from "ai";
 import { runAgentTurn } from "./engine.js";
+import { createEditFileGuard } from "./editGuard.js";
 import { createAgentTools, type ToolRuntime } from "./tools.js";
 import { withOllamaSettings } from "./ollamaProvider.js";
 import { isAbortError } from "./errors.js";
@@ -215,6 +216,8 @@ export async function runSubAgent(options: SubAgentOptions): Promise<SubAgentRes
   const changed = new Set<string>();
   const subRuntime: ToolRuntime = {
     ...runtime,
+    // Eigene Bremse pro Sub-Agent-Lauf statt der des Haupt-Turns.
+    editGuard: createEditFileGuard(),
     onFileWrite: (path, before) => {
       changed.add(path);
       runtime.onFileWrite?.(path, before);

@@ -61,7 +61,8 @@ import {
   planProgress,
   taskFiles,
 } from "../src/agent/plan.js";
-import { structureOutline } from "../src/agent/tools.js";
+import { createAgentTools, structureOutline, type ToolRuntime } from "../src/agent/tools.js";
+import { createEditFileGuard, EDIT_FILE_STOP_HINT } from "../src/agent/editGuard.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
 import { pickAnalysisFallback, supportsModality } from "../src/media/capabilities.js";
@@ -2889,6 +2890,18 @@ try {
     const wrapped = new Error("Anfrage fehlgeschlagen");
     (wrapped as { cause?: unknown }).cause = oom;
     check(isOllamaOutOfMemoryError(wrapped), "VRAM-Fehler wird auch in cause erkannt");
+
+    // Abgestürzter Model-Runner (voller Kontext, GPU-Treiber-Reset): kein rohes JSON.
+    const runner = new Error('Ollama HTTP 500: {"error":"model runner has unexpectedly stopped"}');
+    check(isOllamaOutOfMemoryError(runner), "Model-Runner-Absturz wird als Speicherproblem erkannt");
+    const runnerText = describeAgentError(runner);
+    check(runnerText === OLLAMA_VRAM_HINT, "Model-Runner-Absturz wird verständlich erklärt");
+    check(!runnerText.includes('"error"') && !runnerText.includes("{"), "keine rohe JSON-Meldung im Chat");
+    check(runnerText.includes("/ollama stop") && runnerText.includes("/models"), "Meldung nennt konkrete Tipps");
+    check(
+      isOllamaOutOfMemoryError(new Error('Ollama HTTP 500: {"error":"resource limitations"}')),
+      "resource limitations wird erkannt",
+    );
   }
 
   // ── Ollama OOM: Modelle entladen, ein Retry mit num_ctx 8192, dann Abbruch ──
@@ -2918,7 +2931,8 @@ try {
       chatCalls++;
       chatBodies.push(JSON.parse(String(init?.body)));
       if (chatCalls === 1) {
-        return new Response('{"error":"llama-server reported out-of-memory: cudaMalloc failed"}', {
+        // Abgestürzter Model-Runner statt klassischem cudaMalloc – gleiche Rettung.
+        return new Response('{"error":"model runner has unexpectedly stopped"}', {
           status: 500,
         });
       }
@@ -2977,7 +2991,7 @@ try {
       }
       check(failingChats === 2, "Nach dem reduzierten Kontext gibt es keinen weiteren Versuch");
       const message = describeAgentError(failure);
-      check(message.includes("Zu wenig Grafikspeicher"), "Endgültiger VRAM-Fehler wird verständlich gemeldet");
+      check(message.includes("Speichermangel"), "Endgültiger VRAM-Fehler wird verständlich gemeldet");
       check(message.includes("klein:1b"), "Meldung nennt ein kleineres lokales Modell");
     } finally {
       globalThis.fetch = originalFetch;
@@ -3352,6 +3366,61 @@ try {
       help.includes("Ähnlichste Stelle ab Zeile 3") && help.includes("function foo()"),
       "editFile-Hilfe zeigt die ähnlichste Stelle mit Zeilennummern",
     );
+  }
+
+  // ── editFile-Bremse gegen Endlosschleifen ────────────────────────────
+  {
+    const guard = createEditFileGuard();
+    check(!guard.check("a.ts").blocked, "Erster editFile-Versuch ist frei");
+    check(guard.fail("a.ts").hint === null, "Erster Fehlversuch ohne Stopp-Hinweis");
+    check(guard.fail("a.ts").hint === EDIT_FILE_STOP_HINT, "Zweiter Fehlversuch bringt den Stopp-Hinweis");
+    check(guard.check("a.ts").blocked, "Der dritte Versuch auf derselben Datei wird blockiert");
+    check(!guard.check("b.ts").blocked, "Andere Dateien bleiben erlaubt");
+    guard.succeed("a.ts");
+    check(!guard.check("a.ts").blocked, "Ein Erfolg hebt die Bremse auf");
+    guard.fail("a.ts");
+    guard.fail("a.ts");
+    guard.reset();
+    check(!guard.check("a.ts").blocked, "Turn-Reset hebt alle Bremsen auf");
+
+    // Integration durch das echte editFile-Tool.
+    const guardDir = mkdtempSync(join(tmpdir(), "ok-edit-guard-"));
+    try {
+      writeFileSync(join(guardDir, "app.ts"), "const a = 1;\n");
+      const runtime = {
+        cwd: guardDir,
+        confirm: async () => "yes" as const,
+        notify: () => undefined,
+        editGuard: createEditFileGuard(),
+      } as unknown as ToolRuntime;
+      const editFile = createAgentTools("full", runtime).editFile as unknown as {
+        execute: (input: { path: string; oldText: string; newText: string }) => Promise<string>;
+      };
+      const first = String(await editFile.execute({ path: "app.ts", oldText: "gibt es nicht", newText: "x" }));
+      const second = String(await editFile.execute({ path: "app.ts", oldText: "gibt es nicht", newText: "x" }));
+      const third = String(await editFile.execute({ path: "app.ts", oldText: "gibt es nicht", newText: "x" }));
+      check(!first.includes("STOPP"), "Erster Fehlversuch im Tool ohne Stopp-Hinweis");
+      check(second.includes("STOPP") && second.includes("writeFile"), "Zweiter Fehlversuch nennt writeFile");
+      check(third.includes("Nichts ausgeführt"), "Dritter Versuch wird vor der Ausführung blockiert");
+      check(readFileSync(join(guardDir, "app.ts"), "utf8") === "const a = 1;\n", "Blockierte Versuche ändern nichts");
+      // Auch ein jetzt passender Aufruf bleibt gesperrt – das Modell muss auf writeFile wechseln.
+      const stillBlocked = String(
+        await editFile.execute({ path: "app.ts", oldText: "const a = 1;", newText: "const a = 2;" }),
+      );
+      check(stillBlocked.includes("Nichts ausgeführt"), "Passender Aufruf bleibt nach zwei Fehlern gesperrt");
+      // Andere Datei ist nicht betroffen und läuft normal.
+      writeFileSync(join(guardDir, "other.ts"), "const b = 1;\n");
+      const success = String(
+        await editFile.execute({ path: "other.ts", oldText: "const b = 1;", newText: "const b = 2;" }),
+      );
+      check(success.includes("Bearbeitet"), "Andere Datei wird normal bearbeitet");
+      check(
+        readFileSync(join(guardDir, "other.ts"), "utf8") === "const b = 2;\n",
+        "Erfolgreicher Schreibvorgang landet in der Datei",
+      );
+    } finally {
+      rmSync(guardDir, { recursive: true, force: true });
+    }
   }
 
   // ── Theme-System & Settings-Modal ─────────────────────────────────

@@ -11,6 +11,7 @@ import { addMemory, removeMemory } from "./context.js";
 import { resolveContextLocation, sectionTitle, updateContextFile } from "./contextFile.js";
 import { renderDiff } from "./diff.js";
 import { editFileContextHelp } from "./localToolRepair.js";
+import { createEditFileGuard, EDIT_FILE_STOP_HINT, type EditFileGuard } from "./editGuard.js";
 import { renderCompactDiff } from "../tui/diffRenderer.js";
 import { ProjectIndex } from "../context/projectIndex.js";
 import { detectVerifyCommands, hasVerifyCommands, runVerifyCommands } from "./autoVerify.js";
@@ -61,6 +62,11 @@ export interface ToolRuntime {
   }): Promise<string>;
   /** Verwaltet lokale Ollama-Modelle (Anzeigen, Entladen, Vorladen). */
   manageOllama?(input: { action: "ps" | "list" | "stop" | "warm"; model?: string }): Promise<string>;
+  /**
+   * Pro-Turn-Bremse gegen editFile-Endlosschleifen. Fehlt sie, wird eine eigene
+   * Instanz benutzt (CLI-Einmalaufrufe) – die TUI setzt sie pro Turn zurück.
+   */
+  editGuard?: EditFileGuard;
   /** Erzeugt ein Bild (optional mit Referenzbild) und speichert es lokal. */
   generateImage?(input: { prompt: string; inputImagePath?: string }): Promise<string>;
   /** Erzeugt Sprache/Audio aus Text und speichert sie lokal. */
@@ -970,6 +976,8 @@ function makeManageOllamaTool(runtime: ToolRuntime) {
 }
 
 function makeEditFileTool(runtime: ToolRuntime) {
+  // Ohne Laufzeit-Bremse (CLI-Einmalaufruf) gilt eine eigene Instanz.
+  const guard = runtime.editGuard ?? createEditFileGuard();
   return tool({
     description: "Ersetzt exakt oldText durch newText in einer Datei.",
     inputSchema: z.object({
@@ -981,6 +989,10 @@ function makeEditFileTool(runtime: ToolRuntime) {
       const resolution = resolveExistingPath(runtime.cwd, path);
       if (!resolution.path) return `Fehler: ${resolution.message}`;
       const abs = resolution.path;
+      // Endlosschleifen-Bremse: nach zwei Fehlversuchen wird nicht mehr ausgeführt.
+      if (guard.check(abs).blocked) {
+        return `${EDIT_FILE_STOP_HINT}\nNichts ausgeführt: ${displayPath(runtime.cwd, abs)} – bitte mit writeFile neu schreiben.`;
+      }
       let before: string;
       try {
         before = readFileSync(abs, "utf8");
@@ -989,8 +1001,11 @@ function makeEditFileTool(runtime: ToolRuntime) {
       }
       const index = before.indexOf(oldText);
       if (index < 0) {
-        // Selbstkorrektur: die passenden Zeilen direkt mitliefern.
-        return `Fehler: oldText wurde nicht exakt gefunden – nichts geändert.\n${editFileContextHelp(before, oldText)}`;
+        const failure = guard.fail(abs);
+        // Selbstkorrektur: die passenden Zeilen direkt mitliefern – und ab dem
+        // zweiten Fehlversuch den klaren Stopp-Hinweis Richtung writeFile.
+        const stop = failure.hint ? `\n\n${failure.hint}` : "";
+        return `Fehler: oldText wurde nicht exakt gefunden – nichts geändert.\n${editFileContextHelp(before, oldText)}${stop}`;
       }
       const occurrences = before.split(oldText).length - 1;
       const after = before.slice(0, index) + newText + before.slice(index + oldText.length);
@@ -1003,6 +1018,7 @@ function makeEditFileTool(runtime: ToolRuntime) {
         if (choice === "no") return "Abgelehnt: Der Nutzer hat das Speichern nicht bestätigt.";
       }
       writeFileSync(abs, after, "utf8");
+      guard.succeed(abs);
       runtime.onFileWrite?.(abs, before);
       const note = occurrences > 1 ? `${occurrences} Treffer, der erste ersetzt` : "1 Treffer ersetzt";
       runtime.notify(

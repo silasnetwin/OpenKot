@@ -21,9 +21,9 @@ import {
 import { extractTextToolCalls, stripTextToolCalls } from "./localToolRepair.js";
 import { smallestOllamaModels, stopOllamaModels } from "./ollamaManager.js";
 
-/** Text eines VRAM-/OOM-Fehlers von llama-server. */
+/** Text eines VRAM-/OOM-Fehlers von llama-server (auch abgestürzter Model-Runner). */
 const OUT_OF_MEMORY =
-  /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory/i;
+  /out of memory|cudaMalloc failed|llama-server startup failed|failed to allocate|cuda error: out of memory|model runner has unexpectedly stopped|resource limitations/i;
 /** Reduzierter Kontext für den einen OOM-Retry. */
 const REDUCED_NUM_CTX = 8192;
 

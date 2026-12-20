@@ -140,6 +140,7 @@ import { ProjectIndex } from "../context/projectIndex.js";
 import { mentionPopupItems } from "./mentionPopup.js";
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
+import { createEditFileGuard } from "../agent/editGuard.js";
 import { runCheck } from "../commands/check.js";
 import { extractCommitMessage } from "../commands/commit.js";
 import { executeShip, generateShipPlan } from "../commands/ship.js";
@@ -894,6 +895,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     tab.recorder = createRecorder(() => (tab === activeTab ? screen : null), record);
     const runtime: ToolRuntime = {
       cwd: folder,
+      // Pro-Turn-Bremse gegen editFile-Endlosschleifen (wird je Turn zurückgesetzt).
+      editGuard: createEditFileGuard(),
       // Getter statt fester Wert: Settings-Änderungen greifen sofort, auch in alten Tabs.
       get permissionMode() {
         return permissionMode(config);
@@ -1851,6 +1854,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     // Datei-Snapshot für diesen Turn: alles, was Tools ändern, ist danach per
     // /rewind oder Bearbeiten/Löschen der Nachricht exakt zurückrollbar.
     turnTab.checkpoints.begin(turn.id, turn.text);
+    // Frischer Turn = frische editFile-Bremse (Endlosschleifen-Schutz).
+    turnTab.runtime.editGuard?.reset();
     turnStats.beginTurn(turnSession.stepBudget);
     screen.setStatus("Denkt nach…");
     const timer = setInterval(() => {

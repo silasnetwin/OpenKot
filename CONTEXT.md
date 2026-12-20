@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Deutsche Alltagssprache in der Statuszeile: `Alt+Enter sofort` statt `steer` – v0.66.3
+- Lokale Modelle robuster: editFile-Endlosschleifen-Bremse und verständliche Meldung bei abgestürztem Ollama-Runner – v0.66.4
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -210,6 +210,7 @@
 - Streaming-Darstellung stabil: Der Screen schließt eine offene Textzeile jetzt vor jeder Karte/Tool-Zeile ab (flushPartial in writeLine/writeCard/writeActions/writeCodeBlock/writeBtw/writeRace), der Recorder spiegelt das ins Transkript – Text vor und nach einem Tool-Call klebt nie mehr zusammen (kein „Fang an:Fein…"). Der Stream-Renderer beendet den Textblock bei tool-start zusätzlich mit einem Absatz. Neuer Streaming-Emoji-Filter (src/lib/emojiFilter.ts) entfernt Emoji-Presentation-Zeichen, ZWJ-/Flaggen-/Hautton-Sequenzen und Variation Selectors – auch über Chunk-Grenzen gesplittete Surrogate-Pairs –, lässt die geometrischen UI-Zeichen (▸ • ▪ ✓ ▲ ▼ ↓ × █ │ ╭─╮ ▰▱ …) unangetastet und glättet entstandene Doppel-Leerzeichen; Prosa wird gefiltert, Codeblöcke bleiben unverändert. Nebenbei: flakiger Gedächtnis-Test isoliert jetzt sein Home, statt vom echten ~/.openkot/MEMORY.md abzuhängen. Tests: Filter/Chunk-Splits/Geometrie, Renderer-Trennung, Screen-Reihenfolge (Unit) und E2E mit Emoji in der Mock-Antwort (38 Checks); v0.66.1
 - Footer ohne Überlappung: renderFooterBar misst linken Pfad und rechte Pills exakt, wählt die Pills mit mindestens 12 Spalten Pfad-Reserve und kürzt den Pfad mit … (fitAnsi), notfalls auch die Pills – die Zeile ist bei jeder Breite exakt so breit wie das Panel. renderTopBar begrenzt Status und Titel genauso. Tests: Unit bei 80/120 Spalten mit sehr langem Pfad/Branch/Status plus Extrembreiten 16/24/40, E2E mit langem Branch-Namen (40 Checks); v0.66.2
 - Statuszeile auf Deutsch: „Alt+Enter steer" heißt jetzt „Alt+Enter sofort" (Busy-Hinweis, Platzhalter und Flash), die Steer-Meldungen sprechen von „Zwischenanweisung" und „Warteschlange", die /steer-Hilfe ohne „High-Priority". README entsprechend umformuliert; v0.66.3
+- Lokale Modelle robuster: editFile hat eine Pro-Turn-Bremse je Datei (editGuard.ts) – der zweite Fehlversuch liefert den Stopp-Hinweis Richtung writeFile, der dritte wird vor der Ausführung blockiert; Erfolg oder Turn-Start setzen sie zurück (TUI-Runtime, Sub-Agents mit eigener Instanz). Ollama erkennt jetzt auch „model runner has unexpectedly stopped" und „resource limitations" als Speicherproblem: Modelle entladen, genau ein Retry mit num_ctx 8192, danach die klare deutsche Meldung „Der lokale Ollama-Dienst hat die Berechnung wegen Speichermangel gestoppt. Tipp: Mit /ollama stop Speicher freigeben oder ein kleineres Modell in /models wählen." statt rohem JSON. Tests: Guard (2. Fehlversuch mit Hinweis, 3. blockiert, Erfolg/Reset) inkl. echtem editFile-Tool sowie Runner-Absturz (Fehler-Erkennung und Provider-Retry); v0.66.4
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
