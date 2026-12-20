@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import type { FileChange } from "../lib/git.js";
 import { bold, brand } from "../lib/ui.js";
-import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
+import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 
 /**

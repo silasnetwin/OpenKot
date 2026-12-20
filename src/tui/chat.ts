@@ -1,4 +1,4 @@
-import { isCancel, select } from "@clack/prompts";
+import { select } from "@clack/prompts";
 import {
   experimental_createSteering,
   generateText,
@@ -9,7 +9,7 @@ import {
 } from "ai";
 import chalk from "chalk";
 import { spawn, spawnSync } from "../lib/proc.js";
-import { existsSync, mkdirSync, statSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import {
@@ -135,7 +135,7 @@ import {
 import { baseSystemPrompt } from "../agent/system.js";
 import { createAgentTools, type ConfirmChoice, type ToolRuntime } from "../agent/tools.js";
 import { runCheck } from "../commands/check.js";
-import { extractCommitMessage, runCommit } from "../commands/commit.js";
+import { extractCommitMessage } from "../commands/commit.js";
 import { executeShip, generateShipPlan } from "../commands/ship.js";
 import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { copyToClipboard } from "../lib/clipboard.js";
@@ -175,12 +175,9 @@ import {
   discardFile,
   fileStageStatuses,
   gitOutput,
-  gitStatusShort,
   invalidateGitCache,
   isInsideGitRepo,
   pushCurrentBranch,
-  recentCommits,
-  runGh,
   runGit,
   stageFile,
   unstageFile,
@@ -193,13 +190,12 @@ import {
   createSession,
   deleteSession,
   listSessions,
-  loadSession,
   saveSession,
   sessionsDir,
   titleFromMessage,
   type SessionRecord,
 } from "../session/store.js";
-import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
+import { padAnsi, truncateAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 import { installConsoleGuard } from "./consoleGuard.js";
 import { mentionCompletion, slashCompletion, suggestFollowUp, type TurnFacts } from "./completion.js";
@@ -213,7 +209,7 @@ import {
 import { pickContextItems, renderContextMenu, type ContextItem } from "./contextPicker.js";
 import { renderContextBox, type ContextViewState } from "./contextView.js";
 import { createMcpViewState, handleMcpKey, renderMcpHub, type McpViewState } from "./mcpView.js";
-import { createDiffView, diffFileAtRow, diffVisibleRows, renderDiffView, scrollDiffView, setDiffContent, type DiffFileEntry, type DiffViewState } from "./diffView.js";
+import { createDiffView, diffVisibleRows, renderDiffView, scrollDiffView, setDiffContent, type DiffFileEntry, type DiffViewState } from "./diffView.js";
 import {
   extendSelection,
   lineEnd,

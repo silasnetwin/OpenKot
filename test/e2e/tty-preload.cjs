@@ -33,3 +33,15 @@ if (resizeFile) {
   }, 25);
   timer.unref();
 }
+
+// Unbehandelte Promise-Fehler sammeln: Der E2E-Test prüft die Datei am Ende.
+const rejectionFile = process.env.OPENKOT_E2E_REJECTION_FILE;
+if (rejectionFile) {
+  process.on("unhandledRejection", (reason) => {
+    try {
+      fs.appendFileSync(rejectionFile, `${reason && reason.stack ? reason.stack : String(reason)}\n`);
+    } catch {
+      // Marker-Datei nicht schreibbar – Test prüft dann eine leere Datei.
+    }
+  });
+}

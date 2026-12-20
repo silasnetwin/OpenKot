@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import { brand } from "../lib/ui.js";
-import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
+import { truncateAnsi, visibleWidth } from "./ansi.js";
 
 /** Kompakte Warteschlangen-Leiste über der Eingabe – Karten-Design ohne Flackern. */
 

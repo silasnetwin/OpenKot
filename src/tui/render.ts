@@ -3,7 +3,7 @@ import { highlight } from "cli-highlight";
 import { Marked } from "marked";
 import { markedTerminal } from "marked-terminal";
 import type { AgentEvent } from "../agent/events.js";
-import { bold, brand, fail, hint, startSpinner } from "../lib/ui.js";
+import { bold, brand, fail, startSpinner } from "../lib/ui.js";
 
 export interface Renderer {
   handle(event: AgentEvent): void;

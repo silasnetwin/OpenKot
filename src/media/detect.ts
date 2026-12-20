@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, resolve } from "node:path";
+import { extname, isAbsolute, resolve } from "node:path";
 import type { MediaKind } from "./types.js";
 
 /** Erkannte Medienformate (alles, was an die User-Nachricht angehängt werden kann). */

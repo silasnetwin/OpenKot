@@ -2,7 +2,7 @@ import chalk from "chalk";
 import { homedir } from "node:os";
 import type { FileChange } from "../lib/git.js";
 import { brand } from "../lib/ui.js";
-import { padAnsi, stripAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
+import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox, statRow } from "./box.js";
 import type { ServiceStatus } from "./services.js";
 import {

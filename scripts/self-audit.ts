@@ -85,12 +85,32 @@ for (const file of files) {
     });
 }
 
+// 4) Tote Importe: importierte Namen, die im Rest der Datei nicht vorkommen.
+for (const file of files) {
+  const text = readFileSync(file, "utf8");
+  for (const match of text.matchAll(/import\s+(?:type\s+)?\{([^}]*)\}\s+from\s+"[^"]+";/g)) {
+    const index = match.index ?? 0;
+    const rest = text.slice(0, index) + text.slice(index + match[0].length);
+    for (const entry of match[1].split(",")) {
+      const local = entry
+        .trim()
+        .replace(/^type\s+/, "")
+        .split(/\s+as\s+/)
+        .pop()
+        ?.trim();
+      if (!local) continue;
+      const used = new RegExp(`\\b${local.replace(/[$]/g, "\\$")}\\b`).test(rest);
+      if (!used) findings.push(`${rel(file)}: toter Import "${local}"`);
+    }
+  }
+}
+
 if (findings.length > 0) {
   console.log("✗ Auffälligkeiten:");
   for (const finding of findings) console.log(`  • ${finding}`);
   process.exit(1);
 }
-console.log("✓ Zero-Emoji-Policy, Prozess-Helper, Timer und UI-Sprache sauber");
+console.log("✓ Zero-Emoji-Policy, Prozess-Helper, Timer, Importe und UI-Sprache sauber");
 
 // 5) Zum Schluss die echten E2E-Tests der gebauten CLI.
 console.log("▸ Führe npm run test:e2e aus …");

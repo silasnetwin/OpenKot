@@ -80,6 +80,10 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harne
   env.OPENKOT_E2E_COLUMNS = String(columns);
   env.OPENKOT_E2E_ROWS = String(rows);
   env.OPENKOT_E2E_RESIZE_FILE = resizeFile;
+  // Unbehandelte Promise-Fehler sammelt die Preload-Datei hier.
+  const rejectionFile = join(home, "rejections.txt");
+  writeFileSync(rejectionFile, "");
+  env.OPENKOT_E2E_REJECTION_FILE = rejectionFile;
   // Minimaler PATH: kein Ollama/Git, damit der Test nichts Echtes startet.
   env.PATH = `${dirname(process.execPath)}${delimiter}${process.env.SystemRoot ?? "C:\\Windows"}\\System32`;
 
@@ -133,8 +137,14 @@ function launch(columns = 80, rows = 24, options: { mcp?: boolean } = {}): Harne
       }),
     cleanup: () => {
       if (child.exitCode === null) child.kill();
-      rmSync(home, { recursive: true, force: true });
-      rmSync(work, { recursive: true, force: true });
+      for (const dir of [home, work]) {
+        try {
+          // Windows gibt Handles manchmal erst kurz nach dem Exit frei.
+          rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        } catch {
+          // Temp-Ordner bleibt im schlimmsten Fall liegen – kein Testfehler.
+        }
+      }
     },
   };
 }
@@ -199,6 +209,43 @@ try {
   harness.send("/ollama\r");
   await harness.waitFor(() => harness.screen.text.includes("Ollama nicht erreichbar"), "/ollama ohne Server meldet sauber");
   check(harness.child.exitCode === null, "Kein Crash durch /ollama");
+
+  // c2) Stress: Tippen, mehrzeiliges Paste, Backspace, Cursor-Navigation.
+  harness.send("Hallo Welt");
+  await harness.waitFor(() => harness.screen.text.includes("Hallo Welt"), "Tippen erscheint in der Eingabe");
+  harness.send("\x1b[D\x1b[D");
+  harness.send("!");
+  await harness.waitFor(
+    () => harness.screen.text.includes("Hallo We!lt"),
+    "Cursor-Navigation fügt an der richtigen Stelle ein",
+  );
+  harness.send("\x7f\x7f");
+  await harness.waitFor(() => !harness.screen.text.includes("Hallo We!lt"), "Backspace löscht Zeichen");
+  harness.send("\x1b[200~const a = 1;\nconst b = 2;\x1b[201~");
+  await harness.waitFor(
+    () => harness.screen.text.includes("const a = 1;") && harness.screen.text.includes("const b = 2;"),
+    "Mehrzeiliges Paste landet in der Eingabe",
+  );
+  harness.send("\x03"); // leert die Eingabe (Text vorhanden -> kein Exit)
+  await harness.waitFor(() => !harness.screen.text.includes("const a = 1;"), "Ctrl+C leert die Eingabe");
+
+  // c3) Tabs umschalten und gleichzeitig das Fenster ändern.
+  harness.send("\x14"); // Ctrl+T
+  await harness.waitFor(() => harness.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog");
+  harness.send("\r");
+  await harness.waitFor(() => !harness.screen.text.includes("NEUER TAB"), "Zweiter Tab angelegt");
+  harness.resize(120, 30);
+  harness.send("\x1b1"); // Alt+1
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
+  harness.send("\x1b2"); // Alt+2
+  harness.resize(80, 24);
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  harness.send("\x17"); // Ctrl+W schließt den aktiven Tab
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  check(harness.child.exitCode === null, "Tab- und Resize-Flows laufen ohne Crash");
+  check(harness.screen.overflow === 0, "Keine Schreibvorgänge über die Terminalbreite nach den Stress-Flows");
+  const borderline = readFileSync(join(harness.home, "rejections.txt"), "utf8").trim();
+  check(borderline === "", `Keine unbehandelten Promise-Fehler: ${borderline.slice(0, 120)}`);
 
   // d) Subprozess-Check: simulierter Prompt-Turn + Spawn-Diagnose.
   const logPath = join(harness.home, ".openkot", "spawn-debug.log");

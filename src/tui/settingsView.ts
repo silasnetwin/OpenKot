@@ -1,6 +1,6 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
-import { THEMES, THEME_NAMES, type ThemeName } from "../ui/themes.js";
+import { THEME_NAMES, type ThemeName } from "../ui/themes.js";
 import type { MemoryScopeMode, PermissionMode, ToneMode } from "../agent/config.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";

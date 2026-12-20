@@ -1,7 +1,7 @@
 import chalk from "chalk";
 import type { ShipPlan, ShipResult } from "../commands/ship.js";
 import { bold, brand } from "../lib/ui.js";
-import { padAnsi, truncateAnsi, wrapAnsi, visibleWidth } from "./ansi.js";
+import { padAnsi, truncateAnsi, wrapAnsi } from "./ansi.js";
 import { renderBox } from "./box.js";
 
 /**
