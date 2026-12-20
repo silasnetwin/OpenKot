@@ -165,7 +165,7 @@ export async function listRepoFilesAsync(cwd = process.cwd()): Promise<string[]>
 }
 
 export function commitWithMessage(message: string): void {
-  execFileSync("git", ["commit", "-m", message], { stdio: "inherit" });
+  execFileSync("git", ["commit", "-m", message], { stdio: "inherit", interactive: true });
 }
 
 // ── Änderungen, Branches & Ship ───────────────────────────────────────

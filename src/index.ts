@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// WICHTIG: allererster Import – patcht child_process, bevor andere Pakete laden.
+import "./lib/procHookInstall.js";
 import { Command, CommanderError } from "commander";
 import { createRequire } from "node:module";
 import { ConfigError } from "./agent/config.js";

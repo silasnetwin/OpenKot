@@ -3111,7 +3111,7 @@ Bei Konflikten gilt diese Datei.
               ["nano", [target]],
             ];
       for (const [command, args] of candidates) {
-        const result = spawnSync(command, args, { stdio: "inherit" });
+        const result = spawnSync(command, args, { stdio: "inherit", interactive: true });
         if (result.error && (result.error as NodeJS.ErrnoException).code === "ENOENT") continue;
         break;
       }

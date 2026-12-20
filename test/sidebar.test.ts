@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import chalk from "chalk";
@@ -111,6 +112,7 @@ import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/ter
 import { applyTheme } from "../src/ui/themes.js";
 import { backgroundShellError, isShellCommand, resolveOnPath } from "../src/lib/proc.js";
 import { clearClipboardCache, readClipboardCached } from "../src/media/clipboard.js";
+import { installProcessHook, uninstallProcessHook } from "../src/lib/procHook.js";
 import { applyAskHit, createAskState, formatAskResult, handleAskKey, renderAskPanel, skipAsk } from "../src/tui/askView.js";
 
 let checks = 0;
@@ -1812,7 +1814,7 @@ function check(condition: boolean, label: string): void {
   };
   walk(join(process.cwd(), "src"));
   const offenders = files.filter((file) => {
-    if (file.endsWith(join("lib", "proc.ts"))) return false;
+    if (file.endsWith(join("lib", "proc.ts")) || file.endsWith(join("lib", "procHook.ts"))) return false;
     return /from "(node:child_process|cross-spawn)"/.test(readFileSync(file, "utf8"));
   });
   check(files.length > 50, "Quellbaum wird vollständig durchsucht");
@@ -1931,6 +1933,26 @@ function check(condition: boolean, label: string): void {
     );
   } finally {
     (process.stdout as unknown as { write: typeof originalWrite }).write = originalWrite;
+  }
+}
+
+// 24) Globaler child_process-Hook: windowsHide + Diagnose auch für Direktaufrufe.
+{
+  const dir = mkdtempSync(join(tmpdir(), "ck-hook-"));
+  const logPath = join(dir, "spawn.log");
+  try {
+    installProcessHook({ platform: "win32", logPath, maxLines: 5 });
+    const result = childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"], { stdio: "inherit" });
+    check(result.status === 0, "Gepatchter Direktaufruf startet normal");
+    const log = readFileSync(logPath, "utf8");
+    check(log.includes("hide=an") && log.includes("shell=aus"), "Direkter spawn bekommt windowsHide und shell:false");
+    check(log.includes("stdio=ignore,pipe,pipe"), "Geerbtes stdio wird für Hintergrundprozesse ersetzt");
+    check(log.includes(process.execPath), "Diagnose-Log nennt das gestartete Binary");
+    for (let i = 0; i < 6; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
+    check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 5, "Diagnose-Log rotiert auf max. 5 Zeilen");
+  } finally {
+    uninstallProcessHook();
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 

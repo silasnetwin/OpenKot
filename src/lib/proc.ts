@@ -46,6 +46,8 @@ export function backgroundShellError(
 /** Optionen der Helfer: background markiert Nicht-User-Aktionen (wird nicht durchgereicht). */
 export interface ProcOptions {
   background?: boolean;
+  /** Interaktive User-Aktion (Editor, Commit): stdio bleibt geerbt. */
+  interactive?: boolean;
 }
 
 export function spawn(
@@ -53,10 +55,11 @@ export function spawn(
   args: readonly string[] = [],
   options: SpawnOptions & ProcOptions = {},
 ): ChildProcess {
-  const { background, ...rest } = options;
+  const { background, interactive, ...rest } = options;
   const blocked = backgroundShellError(command, { background });
   if (blocked) throw new Error(blocked);
-  return crossSpawn(command, [...args], hidden(rest)) as ChildProcess;
+  const finalOptions = interactive ? { ...rest, __okInteractive: true } : rest;
+  return crossSpawn(command, [...args], hidden(finalOptions as SpawnOptions)) as ChildProcess;
 }
 
 export function spawnSync(
@@ -64,18 +67,23 @@ export function spawnSync(
   args: readonly string[] = [],
   options: SpawnSyncOptions & ProcOptions = {},
 ): SpawnSyncReturns<Buffer | string> {
-  const { background, ...rest } = options;
+  const { background, interactive, ...rest } = options;
   const blocked = backgroundShellError(command, { background });
   if (blocked) throw new Error(blocked);
-  return crossSpawnSync(command, [...args], hidden(rest)) as SpawnSyncReturns<Buffer | string>;
+  const finalOptions = interactive ? { ...rest, __okInteractive: true } : rest;
+  return crossSpawnSync(command, [...args], hidden(finalOptions as SpawnSyncOptions)) as SpawnSyncReturns<
+    Buffer | string
+  >;
 }
 
 export function execFileSync(
   file: string,
   args: readonly string[] = [],
-  options: ExecFileSyncOptions = {},
+  options: ExecFileSyncOptions & ProcOptions = {},
 ): Buffer | string {
-  return nodeExecFileSync(file, [...args], hidden(options)) as Buffer | string;
+  const { interactive, ...rest } = options;
+  const finalOptions = interactive ? { ...rest, __okInteractive: true } : rest;
+  return nodeExecFileSync(file, [...args], hidden(finalOptions as ExecFileSyncOptions)) as Buffer | string;
 }
 
 /** Promise-Variante für die TUI – der Event-Loop bleibt frei. */

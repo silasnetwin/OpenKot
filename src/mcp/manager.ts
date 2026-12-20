@@ -249,7 +249,7 @@ export class MCPManager {
         cwd: config.cwd ?? this.options.cwd,
         shell: config.shell,
         // stderr als Pipe: wird in doConnect an den Ringpuffer gehängt.
-        stderr: onStderr ? "pipe" : undefined,
+        stderr: "pipe",
       });
     }
     return {
