@@ -559,6 +559,11 @@ export class AgentSession {
     this.options.model = model;
   }
 
+  /** Aktuell aktives Modell (Smart-Dual: je nach Arbeitsmodus verschieden). */
+  get model(): LanguageModel {
+    return this.options.model;
+  }
+
   /** Erneuert den System-Prompt (z. B. frisches CONTEXT.md vor jedem Turn). */
   setSystem(system: string): void {
     this.options.system = system;

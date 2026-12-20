@@ -55,6 +55,8 @@ export interface HubState {
   cloud: Partial<Record<ProviderName, HubCloud>>;
   /** Erkannte Harness-CLIs (opencode, claude, codex, muse) für die Anzeige. */
   harnesses?: Array<{ name: string; installed: boolean; description: string }>;
+  /** Smart-Dual: Auswahl geht in den Planer-/Coder-Slot statt in das aktive Modell. */
+  assign?: "planner" | "coder";
   /** Terminalhöhe für das Scroll-Fenster (fehlt in Tests → alles rendern). */
   viewport?: number;
 }
@@ -436,6 +438,12 @@ export function renderModelHub(state: HubState, width: number, config: CkConfig)
     ` ${tab("LOKAL", "Ollama", state.tab === "local")}   ${tab("CLOUD", "Free & Keys", state.tab === "cloud")}`,
     hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
   ];
+  if (state.assign) {
+    const slot = state.assign === "planner" ? "Planer (Plan Mode)" : "Coder (Build Mode)";
+    top.push(
+      `${brand.amber(" Smart-Dual ")}${chalk.gray(`· Modell für ${slot} wählen – Enter übernimmt · Entf setzt zurück`)}`,
+    );
+  }
 
   const entries = hubEntries(state, config);
   const selectedIndex = Math.min(state.index, Math.max(0, entries.length - 1));
@@ -469,7 +477,12 @@ export function renderModelHub(state: HubState, width: number, config: CkConfig)
   }
   bottom.push(hairline(` ${"─".repeat(Math.max(0, inner - 2))}`));
   bottom.push(
-    padAnsi(` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · M Media · Esc schließt")}`, inner),
+    padAnsi(
+      state.assign
+        ? ` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter übernimmt · Entf setzt zurück · Esc schließt")}`
+        : ` ${chalk.gray("↑↓ wählen · Tab wechselt · Enter lädt/aktiviert · R neu · M Media · Esc schließt")}`,
+      inner,
+    ),
   );
 
   // Scroll-Fenster: bei bekannter Terminalhöhe nur den Ausschnitt um die

@@ -27,6 +27,10 @@ export interface SettingsValues {
   memoryScope: MemoryScopeMode;
   provider: string;
   model: string;
+  /** Smart-Dual: Planer-Modell für den Plan Mode ("" = wie aktiv). */
+  plannerModel: string;
+  /** Smart-Dual: Coder-Modell für den Build Mode ("" = wie aktiv). */
+  coderModel: string;
   localModels: string[];
   cloudModels: SettingsModelOption[];
 }
@@ -122,6 +126,20 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           value: "[C]",
           kind: "action",
         },
+        {
+          id: "dual-planner",
+          label: "Planer-Modell",
+          detail: "Smart-Dual · eigenes Modell für den Plan Mode",
+          value: values.plannerModel || "wie aktiv",
+          kind: "action",
+        },
+        {
+          id: "dual-coder",
+          label: "Coder-Modell",
+          detail: "Smart-Dual · eigenes Modell für den Build Mode",
+          value: values.coderModel || "wie aktiv",
+          kind: "action",
+        },
       );
       return rows;
     }
@@ -198,6 +216,7 @@ export type SettingsAction =
   | { type: "close" }
   | { type: "apply"; patch: SettingsPatch }
   | { type: "select-model"; provider: string; model: string }
+  | { type: "assign-dual"; slot: "planner" | "coder" }
   | { type: "open-models" }
   | { type: "open-connect" };
 
@@ -218,6 +237,8 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
     case "action":
       if (row.id === "action-models") return [{ type: "open-models" }];
       if (row.id === "action-connect") return [{ type: "open-connect" }];
+      if (row.id === "dual-planner") return [{ type: "assign-dual", slot: "planner" }];
+      if (row.id === "dual-coder") return [{ type: "assign-dual", slot: "coder" }];
       return [];
     default: {
       if (row.id.startsWith("tone-")) return [{ type: "apply", patch: { tone: row.id.slice(5) as ToneMode } }];

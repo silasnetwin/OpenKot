@@ -143,6 +143,36 @@ export async function warmOllamaModel(
   });
 }
 
+/** Modellnamen ohne ":latest" und ohne Groß-/Kleinschreibung vergleichen. */
+function sameOllamaModel(a: string, b: string): boolean {
+  const norm = (name: string) => name.trim().replace(/:latest$/i, "").toLowerCase();
+  return norm(a) === norm(b);
+}
+
+/**
+ * Smart-Dual-Modus: vor dem Wechsel zwischen Planer- und Coder-Modell das
+ * bisherige Modell aus dem Speicher geben – beide teilen sich ein VRAM-Budget.
+ * Ist das Zielmodell bereits geladen, passiert nichts (kein unnötiges
+ * Nachladen). Liefert die entladenen Modellnamen.
+ */
+export async function switchOllamaModel(
+  baseURL: string | undefined,
+  from: string | undefined,
+  to: string | undefined,
+  fetchImpl?: FetchLike,
+): Promise<string[]> {
+  if (!from || !to || sameOllamaModel(from, to)) return [];
+  const running = await getRunningOllamaModels(baseURL, fetchImpl);
+  if (running.some((entry) => sameOllamaModel(entry.name, to))) return [];
+  const unloaded: string[] = [];
+  for (const entry of running) {
+    if (!sameOllamaModel(entry.name, from)) continue;
+    await stopOllamaModels(baseURL, entry.name, fetchImpl);
+    unloaded.push(entry.name);
+  }
+  return unloaded;
+}
+
 /** Die kleinsten installierten Modelle – konkrete Ausweich-Vorschläge bei VRAM-Mangel. */
 export async function smallestOllamaModels(
   baseURL?: string,

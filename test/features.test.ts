@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import chalk from "chalk";
@@ -44,6 +44,7 @@ import { handoffFacts, syncContextFromChat } from "../src/agent/contextSync.js";
 import { AgentSession, capOldToolResults, pruneStepMessages, stripBinaryContent } from "../src/agent/engine.js";
 import { compactContext, DEFAULT_COMPACT_THRESHOLD, latestPlanLines, topicOfFileContent } from "../src/agent/contextCompactor.js";
 import { CheckpointManager } from "../src/agent/checkpointManager.js";
+import { createSession, listSessions, saveSession } from "../src/session/store.js";
 import {
   createMessagePicker,
   moveMessagePicker,
@@ -138,8 +139,10 @@ import { openKotBanner } from "../src/lib/banner.js";
 import { checkForUpdate, compareVersions, updateAvailable, updateSteps } from "../src/lib/updater.js";
 import {
   bestOpenCodeFreeModel,
+  dualModeEnabled,
   ensureProjectStore,
   memoryScopeText,
+  modeModelInfo,
   permissionMode,
   OPENCODE_FREE_MODELS,
   openCodeRequestHeaders,
@@ -185,6 +188,7 @@ import {
   showOllamaModel,
   smallestOllamaModels,
   stopOllamaModels,
+  switchOllamaModel,
   warmOllamaModel,
 } from "../src/agent/ollamaManager.js";
 import {
@@ -230,6 +234,7 @@ import type { CkConfig } from "../src/agent/config.js";
 import { KeyStream, parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
 import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
 import {
+  activateSettingsRow,
   createSettingsState,
   handleSettingsKey,
   renderSettingsBox,
@@ -3030,6 +3035,31 @@ try {
     const stoppedLines = await ollamaCommand("stop", undefined, fakeFetch);
     check(stoppedLines[0].includes("✓ Ollama-Speicher freigegeben"), "/ollama stop meldet freigegebenen Speicher");
 
+    // Smart-Dual: Modellwechsel zwischen Planer und Coder gibt VRAM frei.
+    calls.length = 0;
+    const unloaded = await switchOllamaModel("http://127.0.0.1:11434", "a:1b", "c:3b", fakeFetch);
+    check(unloaded.join(",") === "a:1b", "Modus-Wechsel entlädt das alte Modell");
+    check(
+      calls.some(
+        (entry) => entry.url.endsWith("/api/generate") && entry.body?.model === "a:1b" && entry.body?.keep_alive === 0,
+      ),
+      "Modus-Wechsel nutzt keep_alive: 0",
+    );
+    calls.length = 0;
+    check(
+      (await switchOllamaModel(undefined, "a:1b", "b:2b", fakeFetch)).length === 0,
+      "bereits geladenes Zielmodell bleibt unangetastet",
+    );
+    check(
+      calls.every((entry) => !entry.url.endsWith("/api/generate")),
+      "kein Entladen, wenn das Ziel schon im Speicher ist",
+    );
+    calls.length = 0;
+    check(
+      (await switchOllamaModel(undefined, "a:1b", "a:1b", fakeFetch)).length === 0 && calls.length === 0,
+      "gleiches Modell löst keinen Wechsel aus",
+    );
+
     // /api/show: Familie und Parameter für den Optimizer.
     const shown = parseOllamaShow({
       details: { family: "qwen2", parameter_size: "7.6B" },
@@ -3165,6 +3195,28 @@ try {
     check(memoryScopeText(scopeConfig("project-only")) === "Nur dieses Projekt", "Gedächtnis-Label: project-only");
     check(memoryScopeText(scopeConfig("global-only")) === "Nur Allgemein", "Gedächtnis-Label: global-only");
 
+    // Smart-Dual: Planer/Coder-Modelle mit Provider-Fallback.
+    const dualConfig: CkConfig = { provider: "ollama", model: "qwen2.5-coder", providers: {} };
+    check(!dualModeEnabled(dualConfig), "Smart-Dual ist ohne Modus-Modelle aus");
+    check(
+      modeModelInfo(dualConfig, "plan").model === "qwen2.5-coder",
+      "ohne Planer-Slot gilt im Plan Mode das aktive Modell",
+    );
+    const dualOn: CkConfig = {
+      ...dualConfig,
+      planner: { provider: "google", model: "gemini-2.5-flash" },
+      coder: { model: "qwen2.5-coder:14b" },
+    };
+    check(dualModeEnabled(dualOn), "Smart-Dual ist mit Modus-Modellen an");
+    check(
+      modeModelInfo(dualOn, "plan").provider === "google" && modeModelInfo(dualOn, "plan").model === "gemini-2.5-flash",
+      "Planer nutzt seinen eigenen Provider",
+    );
+    check(
+      modeModelInfo(dualOn, "build").provider === "ollama" && modeModelInfo(dualOn, "build").model === "qwen2.5-coder:14b",
+      "Coder ohne Provider-Slot nutzt den aktiven Provider",
+    );
+
     const values: SettingsValues = {
       theme: "amber",
       tone: "pro",
@@ -3173,6 +3225,8 @@ try {
       memoryScope: "hybrid",
       provider: "ollama",
       model: "qwen3.5:9b",
+      plannerModel: "",
+      coderModel: "",
       localModels: ["qwen3.5:9b", "llama3.2:3b"],
       cloudModels: [{ provider: "openai", model: "gpt-4o-mini" }],
     };
@@ -3200,6 +3254,33 @@ try {
       settingsRows("model", values).some((row) => row.id === "action-models") &&
         settingsRows("model", values).some((row) => row.id === "action-connect"),
       "Modell-Bereich bietet Hub- und Connect-Aktionen",
+    );
+    const dualRows = settingsRows("model", values).filter(
+      (row) => row.id === "dual-planner" || row.id === "dual-coder",
+    );
+    check(dualRows.length === 2, "Modell-Bereich bietet Smart-Dual für Planer und Coder");
+    check(
+      dualRows.every((row) => row.value === "wie aktiv"),
+      "Smart-Dual zeigt ohne Auswahl das aktive Modell",
+    );
+    const dualState = createSettingsState("model");
+    dualState.row = settingsRows("model", values).findIndex((row) => row.id === "dual-planner");
+    check(
+      activateSettingsRow(dualState, values).some((action) => action.type === "assign-dual" && action.slot === "planner"),
+      "Planer-Zeile öffnet die Modell-Zuordnung",
+    );
+    check(
+      activateSettingsRow(
+        { ...dualState, row: settingsRows("model", values).findIndex((row) => row.id === "dual-coder") },
+        { ...values, coderModel: "qwen2.5-coder:7b" },
+      ).some((action) => action.type === "assign-dual" && action.slot === "coder"),
+      "Coder-Zeile öffnet die Modell-Zuordnung",
+    );
+    check(
+      settingsRows("model", { ...values, plannerModel: "gemini-2.5-flash" }).some(
+        (row) => row.id === "dual-planner" && row.value === "gemini-2.5-flash",
+      ),
+      "Smart-Dual zeigt das gewählte Planer-Modell",
     );
 
     const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });
@@ -3571,6 +3652,33 @@ try {
       }
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
+    }
+  }
+
+  // ── Sessions: crash-sicheres Speichern (Temp-Datei + atomares Umbenennen) ──
+  {
+    const sessionDir = mkdtempSync(join(tmpdir(), "ok-session-"));
+    try {
+      const record = createSession({ provider: "ollama", model: "qwen2.5-coder" });
+      record.messages = [{ role: "user", content: "Hallo" }];
+      record.transcript = ["Hallo"];
+      saveSession(record, sessionDir);
+      check(
+        readdirSync(sessionDir).length === 1 && readdirSync(sessionDir)[0].endsWith(".json"),
+        "Session wird als eine fertige JSON gespeichert",
+      );
+      check(
+        readdirSync(sessionDir).every((file) => !file.endsWith(".tmp")),
+        "atomares Speichern hinterlässt keine Temp-Datei",
+      );
+      const loaded = listSessions(sessionDir);
+      check(loaded.length === 1 && loaded[0].messages.length === 1, "gespeicherte Session ist wieder lesbar");
+      record.title = "Zweiter Stand";
+      saveSession(record, sessionDir);
+      check(listSessions(sessionDir)[0].title === "Zweiter Stand", "erneutes Speichern ersetzt die Session");
+      check(readdirSync(sessionDir).length === 1, "Ersetzen hinterlässt genau eine Datei");
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true });
     }
   }
 

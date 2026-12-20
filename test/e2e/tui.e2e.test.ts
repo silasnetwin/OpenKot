@@ -46,6 +46,8 @@ function launch(
     noConfig?: boolean;
     /** Base-URL eines Mock-Ollama-Servers – dann startet ok mit Provider ollama. */
     ollamaMock?: string;
+    /** Zusätzliche Felder für die config.json (z. B. Smart-Dual-Slots). */
+    config?: Record<string, unknown>;
     /** Dateien vor dem Start in den Arbeitsordner legen. */
     prepare?: (work: string) => void;
   } = {},
@@ -69,6 +71,7 @@ function launch(
           openai: { apiKey: "sk-e2e", baseURL: "http://127.0.0.1:9" },
           ollama: { baseURL: options.ollamaMock ?? "http://127.0.0.1:9" },
         },
+        ...(options.config ?? {}),
       }),
     );
   }
@@ -175,6 +178,12 @@ interface MockOllama {
   url: string;
   /** Wie oft das Modell befragt wurde (Chat-Requests). */
   chatCalls: () => number;
+  /** Welche Modelle per /api/chat angefragt wurden (in Reihenfolge). */
+  chatModels: () => string[];
+  /** /api/generate-Aufrufe (Vorladen/Entladen) mit Modell und keep_alive. */
+  generateCalls: () => Array<{ model?: string; keepAlive?: unknown }>;
+  /** Geladene Modelle für die nächste /api/ps-Antwort setzen. */
+  setRunning: (models: string[]) => void;
   close: () => Promise<void>;
 }
 
@@ -186,11 +195,14 @@ interface MockOllama {
  */
 function startMockOllama(): Promise<MockOllama> {
   let chatCalls = 0;
+  const chatModels: string[] = [];
+  const generateCalls: Array<{ model?: string; keepAlive?: unknown }> = [];
+  let running: string[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
     request.on("data", (chunk: Buffer) => chunks.push(chunk));
     request.on("end", () => {
-      let body: { messages?: Array<{ role?: string }> } = {};
+      let body: { model?: string; keep_alive?: unknown; messages?: Array<{ role?: string }> } = {};
       try {
         body = chunks.length > 0 ? (JSON.parse(Buffer.concat(chunks).toString("utf8")) as typeof body) : {};
       } catch {
@@ -200,12 +212,32 @@ function startMockOllama(): Promise<MockOllama> {
         response.writeHead(200, { "content-type": "application/json" });
         response.end(JSON.stringify(payload));
       };
-      if (request.url === "/api/tags") return json({ models: [{ name: "mock-coder:7b", size: 1 }] });
-      if (request.url === "/api/ps") return json({ models: [] });
+      if (request.url === "/api/tags") {
+        return json({
+          models: [
+            { name: "mock-coder:7b", size: 1 },
+            { name: "mock-planner:3b", size: 1 },
+          ],
+        });
+      }
+      if (request.url === "/api/ps") {
+        return json({ models: running.map((name) => ({ name, size: 1, size_vram: 1 })) });
+      }
       if (request.url === "/api/show") return json({ details: { family: "qwen2", parameter_size: "7B" } });
-      if (request.url === "/api/generate") return json({});
+      if (request.url === "/api/generate") {
+        generateCalls.push({ model: body.model, keepAlive: body.keep_alive });
+        return json({});
+      }
       if (request.url === "/api/chat") {
         chatCalls++;
+        chatModels.push(body.model ?? "");
+        // Planer-Modell: schlichte Textantwort – kein Tool-Loop nötig.
+        if (body.model === "mock-planner:3b") {
+          response.writeHead(200, { "content-type": "application/x-ndjson" });
+          response.write(`${JSON.stringify({ message: { role: "assistant", content: "Plan: erst lesen, dann ändern." }, done: false })}\n`);
+          response.end(`${JSON.stringify({ done: true, done_reason: "stop", prompt_eval_count: 10, eval_count: 5 })}\n`);
+          return;
+        }
         const messages = body.messages ?? [];
         const hasToolResult = messages.some((message) => message.role === "tool");
         const hasAssistant = messages.some((message) => message.role === "assistant");
@@ -237,6 +269,11 @@ function startMockOllama(): Promise<MockOllama> {
       resolvePromise({
         url: `http://127.0.0.1:${port}`,
         chatCalls: () => chatCalls,
+        chatModels: () => chatModels,
+        generateCalls: () => generateCalls,
+        setRunning: (models) => {
+          running = models;
+        },
         close: () => new Promise<void>((done) => server.close(() => done())),
       });
     });
@@ -465,6 +502,83 @@ try {
 } finally {
   coding.cleanup();
   await mock.close();
+}
+
+// i) Smart-Dual-Modus: Planer-/Coder-Modell je Arbeitsmodus, VRAM-Freigabe
+//    beim Wechsel und /resume als Alias für die Session-Auswahl.
+const dualMock = await startMockOllama();
+const dual = launch(100, 30, {
+  ollamaMock: dualMock.url,
+  config: {
+    planner: { provider: "ollama", model: "mock-planner:3b" },
+    coder: { provider: "ollama", model: "mock-coder:7b" },
+  },
+});
+try {
+  await dual.waitFor(() => dual.screen.text.includes("Frage, Aufgabe"), "Smart-Dual-Chat startet", 15_000);
+
+  // Einstellungen zeigen beide Smart-Dual-Slots.
+  dual.send("\x10");
+  await dual.waitFor(
+    () => dual.screen.text.includes("Planer-Modell") && dual.screen.text.includes("Coder-Modell"),
+    "Einstellungen zeigen Planer und Coder",
+    8000,
+  );
+  dual.send("\x1b");
+  await dual.waitFor(() => !dual.screen.text.includes("EINSTELLUNGEN"), "Einstellungen schließen", 8000);
+
+  // Plan Mode: Planer-Modell wird aktiv, das Coder-Modell gibt sein VRAM frei.
+  dualMock.setRunning(["mock-coder:7b"]);
+  const generateBefore = dualMock.generateCalls().length;
+  dual.send("/plan\r");
+  await dual.waitFor(() => dual.screen.text.includes("mock-planner:3b"), "Plan Mode meldet das Planer-Modell", 8000);
+  await dual.waitFor(
+    () =>
+      dualMock
+        .generateCalls()
+        .slice(generateBefore)
+        .some((call) => call.model === "mock-coder:7b" && call.keepAlive === 0),
+    "Planer-Wechsel entlädt das Coder-Modell aus dem VRAM",
+    8000,
+  );
+  const chatsBefore = dualMock.chatModels().length;
+  dual.send("Plane kurz\r");
+  await dual.waitFor(
+    () => dualMock.chatModels().slice(chatsBefore).includes("mock-planner:3b"),
+    "Plan-Turn nutzt das Planer-Modell",
+    15_000,
+  );
+
+  // Zurück in den Build Mode: Coder-Modell wird wieder aktiv.
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 600));
+  dualMock.setRunning(["mock-planner:3b"]);
+  const generateBack = dualMock.generateCalls().length;
+  dual.send("/build\r");
+  await dual.waitFor(() => dual.screen.text.includes("mock-coder:7b"), "Build Mode meldet das Coder-Modell", 8000);
+  await dual.waitFor(
+    () =>
+      dualMock
+        .generateCalls()
+        .slice(generateBack)
+        .some((call) => call.model === "mock-planner:3b" && call.keepAlive === 0),
+    "Build-Wechsel entlädt das Planer-Modell aus dem VRAM",
+    8000,
+  );
+
+  // /resume öffnet die gespeicherten Sessions (Alias für /sessions).
+  dual.send("/resume\r");
+  await dual.waitFor(() => dual.screen.text.includes("SESSIONS"), "/resume öffnet die Session-Auswahl", 8000);
+  dual.send("\x1b");
+  await dual.waitFor(() => !dual.screen.text.includes("SESSIONS"), "Session-Auswahl schließt mit Esc", 8000);
+
+  check(!/\p{Emoji_Presentation}/u.test(dual.screen.text), "Keine Emojis im Smart-Dual-Durchlauf");
+  dual.send("\x03");
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+  dual.send("\x03");
+  check((await dual.waitExit(5000)) === 0, "Smart-Dual-Durchlauf endet sauber");
+} finally {
+  dual.cleanup();
+  await dualMock.close();
 }
 
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);

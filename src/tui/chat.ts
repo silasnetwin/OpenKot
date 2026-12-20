@@ -35,6 +35,9 @@ import {
   ensureProjectStore,
   memoryScopeMode,
   memoryScopeText,
+  dualModeEnabled,
+  modeModelInfo,
+  resolveModelForMode,
   PROVIDERS,
   type CkConfig,
   type PermissionMode,
@@ -124,7 +127,7 @@ import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
 import { listOllamaModels, pullOllamaModel } from "../agent/ollama.js";
-import { ollamaCommand, showOllamaModel } from "../agent/ollamaManager.js";
+import { ollamaCommand, showOllamaModel, switchOllamaModel } from "../agent/ollamaManager.js";
 import { rememberModelDetails, rememberVramBytes } from "../agent/localModelOptimizer.js";
 import {
   collectAutoContext,
@@ -663,6 +666,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     activeTab.mode = mode;
     screen.setAgentMode(mode);
+    // Smart-Dual: jeder Modus kann sein eigenes Modell haben (Planer/Coder).
+    applyModeModel(activeTab, { announce: dualModeEnabled(config) });
     flash(mode === "plan" ? "Plan Mode: nur Analyse, keine Datei-Änderungen" : "Build Mode: setzt Änderungen um");
   };
 
@@ -821,8 +826,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     // Handoff-Datei am aufgelösten Ort anlegen (Profil > Repo > Store).
     ensureProjectStore(folder);
     ensureContextFile(resolveContextLocation(folder));
-    const record = createSession({ provider: config.provider, model: config.model });
-    const tabStats = new SessionStats({ provider: config.provider, model: config.model });
+    // Smart-Dual: neue Tabs starten im Build Mode – also mit dem Coder-Modell.
+    const buildModel = modeModelInfo(config, "build");
+    const record = createSession({ provider: buildModel.provider, model: buildModel.model });
+    const tabStats = new SessionStats(buildModel);
     tabStats.setThink(thinkEnabled(config));
     const tabJournal = new WriteJournal();
     const tab: ChatTab = {
@@ -1051,8 +1058,14 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         return formatSubAgentResult(result);
       },
     };
+    let tabModel = activeModel;
+    try {
+      tabModel = resolveModelForMode(config, "build");
+    } catch {
+      // Modus-Modell nicht verfügbar: beim aktiven Modell bleiben.
+    }
     tab.session = new AgentSession({
-      model: activeModel,
+      model: tabModel,
       system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) }),
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
@@ -1089,6 +1102,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     journal = tab.journal;
     recorder = tab.recorder;
     session = tab.session;
+    // Smart-Dual: jeder Tab kann ein anderes Modell haben – das aktive folgt dem Tab.
+    activeModel = tab.session.model;
     inputValue = tab.input;
     cursor = tab.cursor;
     selectionAnchor = tab.selectionAnchor;
@@ -1341,11 +1356,73 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     switchTab(tabs[(index + delta + tabs.length) % tabs.length]);
   };
 
-  /** Modellwechsel gilt für alle offenen Tabs (eine Config, viele Workspaces). */
+  /**
+   * Modellwechsel gilt für alle offenen Tabs (eine Config, viele Workspaces) –
+   * im Smart-Dual-Modus behält jeder Tab das Modell seines Arbeitsmodus.
+   */
   const applyModelToTabs = (model: LanguageModel, info: { provider: ProviderName; model: string }): void => {
     for (const tab of tabs) {
-      tab.session.setModel(model);
-      tab.stats.setModel(info);
+      const target = modeModelInfo(config, tab.mode);
+      if (target.provider === info.provider && target.model === info.model) {
+        tab.session.setModel(model);
+        tab.stats.setModel(info);
+        continue;
+      }
+      try {
+        tab.session.setModel(resolveModelForMode(config, tab.mode));
+        tab.stats.setModel(target);
+      } catch {
+        // Modus-Modell nicht auflösbar: beim soeben aktivierten Modell bleiben.
+        tab.session.setModel(model);
+        tab.stats.setModel(info);
+      }
+    }
+    if (activeTab) activeModel = activeTab.session.model;
+  };
+
+  /**
+   * Smart-Dual + VRAM: Bevor der andere Modus ein anderes lokales Modell lädt,
+   * das bisherige aus dem Speicher geben – Planer und Coder teilen sich das
+   * VRAM-Budget. Cloud-Modelle brauchen kein VRAM, dort passiert nichts.
+   */
+  const releaseDualVram = (from: { provider: string; model: string }, to: { provider: string; model: string }): void => {
+    if (!dualModeEnabled(config) || from.provider !== "ollama" || to.provider !== "ollama") return;
+    void switchOllamaModel(ollamaBaseURL(config), from.model, to.model)
+      .then((unloaded) => {
+        if (unloaded.length === 0) return;
+        recorder.line(hint(`VRAM freigegeben: ${unloaded.join(", ")} entladen`));
+        screen.scheduleRender();
+      })
+      .catch(() => {
+        // Ollama offline: der nächste Turn lädt ohnehin selbst nach Bedarf.
+      });
+  };
+
+  /**
+   * Wendet das Modell des Tab-Arbeitsmodus an (Smart-Dual): Session, Stats und
+   * – bei lokalem Wechsel – die VRAM-Freigabe des vorherigen Modells.
+   */
+  const applyModeModel = (tab: ChatTab, options: { announce?: boolean } = {}): void => {
+    const target = modeModelInfo(config, tab.mode);
+    const previous = tab.stats.model;
+    if (previous.provider === target.provider && previous.model === target.model) return;
+    let next: LanguageModel;
+    try {
+      next = resolveModelForMode(config, tab.mode);
+    } catch (error) {
+      if (options.announce) {
+        recorder.line(hint(`Modell für ${tab.mode === "plan" ? "Plan" : "Build"} Mode nicht verfügbar: ${describeAgentError(error)}`));
+        screen.scheduleRender();
+      }
+      return;
+    }
+    tab.session.setModel(next);
+    tab.stats.setModel(target);
+    if (tab === activeTab) activeModel = next;
+    releaseDualVram(previous, target);
+    if (options.announce) {
+      recorder.line(hint(`Modell (${tab.mode === "plan" ? "Planer" : "Coder"}): ${target.provider} · ${target.model}`));
+      screen.scheduleRender();
     }
   };
 
@@ -1405,6 +1482,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     memoryScope: memoryScopeMode(config),
     provider: config.provider,
     model: config.model,
+    plannerModel: config.planner?.model ?? "",
+    coderModel: config.coder?.model ?? "",
     localModels: settingsModels.local,
     cloudModels: settingsModels.cloud,
   });
@@ -4244,8 +4323,30 @@ Bei Konflikten gilt diese Datei.
     if (hub === target) screen.scheduleRender();
   };
 
-  const openHub = (tab: HubTab = "local"): void => {
+  /** Smart-Dual: gewähltes Modell in den Planer-/Coder-Slot übernehmen. */
+  const assignDualModel = (slot: "planner" | "coder", provider: ProviderName, model: string): void => {
+    config =
+      slot === "planner"
+        ? { ...config, planner: { provider, model } }
+        : { ...config, coder: { provider, model } };
+    saveConfig(config);
+    for (const tab of tabs) applyModeModel(tab);
+    recorder.line(kot(`${slot === "planner" ? "Planer" : "Coder"}-Modell: ${provider} · ${model} (Smart-Dual)`));
+    screen.renderNow();
+  };
+
+  /** Smart-Dual: Slot zurücksetzen – der Modus nutzt wieder das aktive Modell. */
+  const clearDualModel = (slot: "planner" | "coder"): void => {
+    config = slot === "planner" ? { ...config, planner: undefined } : { ...config, coder: undefined };
+    saveConfig(config);
+    for (const tab of tabs) applyModeModel(tab);
+    recorder.line(kot(`Smart-Dual: ${slot === "planner" ? "Planer" : "Coder"}-Modell zurückgesetzt.`));
+    screen.renderNow();
+  };
+
+  const openHub = (tab: HubTab = "local", assign?: "planner" | "coder"): void => {
     hub = createHubState(tab, { provider: config.provider, model: config.model });
+    if (assign) hub.assign = assign;
     hub.harnesses = detectedHarnesses().map((harness) => ({
       name: harness.name,
       installed: harness.installed,
@@ -4513,6 +4614,19 @@ Bei Konflikten gilt diese Datei.
       case "enter": {
         const entry = entries[Math.min(state.index, Math.max(0, count - 1))];
         if (!entry) break;
+        // Smart-Dual: Auswahl landet im Planer-/Coder-Slot, nicht im aktiven Modell.
+        if (state.assign) {
+          if (
+            entry.kind === "download" &&
+            !state.installed.some((model) => model.name === entry.model || model.name === `${entry.model}:latest`)
+          ) {
+            state.status = `${entry.model} ist noch nicht installiert – erst laden, dann zuordnen.`;
+            break;
+          }
+          assignDualModel(state.assign, entry.provider, entry.model);
+          closeHub();
+          return;
+        }
         if (entry.kind === "download") {
           const installed = state.installed.some(
             (model) => model.name === entry.model || model.name === `${entry.model}:latest`,
@@ -4551,6 +4665,15 @@ Bei Konflikten gilt diese Datei.
         }
         break;
       }
+      case "delete":
+      case "backspace":
+        // Smart-Dual: Entf im Zuordnen-Modus setzt den Slot zurück.
+        if (state.assign) {
+          clearDualModel(state.assign);
+          closeHub();
+          return;
+        }
+        return;
       default:
         return;
     }
@@ -4646,7 +4769,7 @@ Bei Konflikten gilt diese Datei.
     recorder.line(bold("Befehle"));
     recorder.lines([
       "  /new      – neuen Tab öffnen (Projektordner wählen)",
-      "  /sessions – gespeicherte Chats laden",
+      "  /sessions – gespeicherte Chats laden (auch /resume)",
       "  /rename <titel> – Tab/Session umbenennen",
       "  /models   – Model-Hub: OpenCode 1-Klick, lokale Modelle, Cloud",
       "  /connect  – Provider verbinden (OpenCode Free, OpenAI, Anthropic, Gemini, Groq, OpenRouter, Custom)",
@@ -4670,6 +4793,7 @@ Bei Konflikten gilt diese Datei.
       "  /stats    – detaillierte Session-Statistik",
       "  /plan     – Plan Mode: nur analysieren, nichts ändern (optional /plan <aufgabe>, auch Alt+M/Tab)",
       "  /build    – Build Mode: Änderungen umsetzen (Standard)",
+      "  /dual     – Smart-Dual: eigenes Planer-/Coder-Modell (/dual plan|build <modell>, /dual off)",
       "  /ollama   – Ollama-Modelle anzeigen/entladen: /ollama [ps|list|stop|warm <modell>]",
       "  /select   – Markieren im Chat per Maus an/aus (auch Alt+S)",
       "  /sidebar  – Sidebar ein-/ausblenden",
@@ -4846,6 +4970,10 @@ Bei Konflikten gilt diese Datei.
         case "open-models":
           closeSettings();
           openHub("local");
+          return;
+        case "assign-dual":
+          closeSettings();
+          openHub("local", action.slot);
           return;
         case "open-connect":
           closeSettings();
@@ -5211,6 +5339,7 @@ Bei Konflikten gilt diese Datei.
         openInitPrompt();
         return;
       case "sessions":
+      case "resume":
         await openSession();
         return;
       case "rename": {
@@ -5635,6 +5764,53 @@ Bei Konflikten gilt diese Datei.
       case "build":
         setAgentMode("build");
         break;
+      case "dual": {
+        // Smart-Dual: Planer-/Coder-Modell anzeigen, setzen oder abschalten.
+        const [sub = "status", ...modelParts] = rest.trim().split(/\s+/);
+        const modelSpec = modelParts.join(" ").trim();
+        if (sub === "off" || sub === "aus" || sub === "reset") {
+          config = { ...config, planner: undefined, coder: undefined };
+          saveConfig(config);
+          for (const tab of tabs) applyModeModel(tab);
+          recorder.line(kot("Smart-Dual aus – beide Modi nutzen wieder das aktive Modell."));
+          break;
+        }
+        if (sub === "status" || !rest.trim()) {
+          const slotText = (slot: "planner" | "coder"): string => {
+            const value = slot === "planner" ? config.planner : config.coder;
+            return value?.model ? `${value.provider ?? config.provider} · ${value.model}` : "wie aktiv";
+          };
+          recorder.line(hint(`Smart-Dual: ${dualModeEnabled(config) ? "AN" : "AUS"}`));
+          recorder.line(hint(`  Planer (Plan Mode): ${slotText("planner")}`));
+          recorder.line(hint(`  Coder (Build Mode): ${slotText("coder")}`));
+          recorder.line(hint("  /dual plan <modell> · /dual build <modell> · /dual off"));
+          break;
+        }
+        const slot =
+          sub === "plan" || sub === "planer" || sub === "planner"
+            ? "planner"
+            : sub === "build" || sub === "coder"
+              ? "coder"
+              : null;
+        if (!slot || !modelSpec) {
+          recorder.line(hint("Nutzung: /dual [plan|build] <modell> · /dual off"));
+          break;
+        }
+        // "provider/modell" erlaubt gezielt einen anderen Anbieter – sonst gilt der aktive.
+        const slash = modelSpec.indexOf("/");
+        const head = slash > 0 ? modelSpec.slice(0, slash) : "";
+        const providerFromSpec = (PROVIDERS as readonly string[]).includes(head) ? (head as ProviderName) : null;
+        const dualProvider = providerFromSpec ?? config.provider;
+        const dualModel = providerFromSpec ? modelSpec.slice(slash + 1) : modelSpec;
+        try {
+          resolveModel({ ...config, provider: dualProvider, model: dualModel });
+        } catch (error) {
+          recorder.line(fail(`Modell nicht nutzbar: ${describeAgentError(error)}`));
+          break;
+        }
+        assignDualModel(slot, dualProvider, dualModel);
+        break;
+      }
       case "ollama": {
         // /ollama [ps|list|stop|warm <modell>] – Modelle im Speicher verwalten.
         try {

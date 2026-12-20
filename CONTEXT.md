@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Mausrad-Scrollen im Chat und stabile Scroll-Position beim Streamen (v0.41.0)
+- Smart-Dual-Modus (Planer-/Coder-Modell je Arbeitsmodus, VRAM-Freigabe) und crash-sichere Sessions (v0.65.0)
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -202,6 +202,7 @@
 - Konsolenfenster-Lücke geschlossen: ChildProcess.prototype.spawn bekam stdio auf dieser Ebene teils noch als rohen String "inherit" (getValidStdio läuft erst im Original-spawn) – der Patch ersetzt jetzt auch den durch ignore/pipe/pipe, nicht nur Array-Einträge. Test deckt einen vor dem Hook gebundenen spawn mit stdio "inherit" ab (procHook.ts, sidebar.test.ts); v0.64.1
 - Local-Model-Optimizer wirklich aktiv: config übergibt num_ctx nur noch, wenn ollamaNumCtx ausdrücklich gesetzt ist – sonst wählt der Optimizer nach VRAM und Modellgröße (32k ab 16 GB nur bis 14B, sonst 16k/8k; riesige Modelle bekommen trotz viel VRAM 16k wegen des KV-Cache). Neue Ollama-Helfer `showOllamaModel`/`parseOllamaShow` (POST /api/show) liefern Familie und Parameterzahl; activateModel merkt sie sich samt VRAM aus dem Hardware-Scan, optimizeLocalModel nutzt sie, wenn der Modellname nichts verrät. Tests: VRAM+Parameter-Kombination, gelernte Details, /api/show-Parsing und ein Provider-Test, der einen eingebetteten JSON-Tool-Call zu einem echten tool_call macht und komprimierte Tools prüft (localModelOptimizer.ts, ollamaManager.ts, config.ts, chat.ts, features.test.ts); v0.64.2
 - Coding-E2E mit Mock-Modell: Der E2E-Test startet einen Mini-Ollama-HTTP-Server (NDJSON-Stream, /api/tags, /api/ps, /api/show) und führt einen kompletten Prompt-Turn aus – Text-JSON-Tool-Call wird repariert, updatePlan + editFile laufen, Auto-Verify startet `npm test` im Projekt, /undo stellt die Datei wieder her. Dabei zwei echte Bugs gefunden und behoben: (1) die Streaming-Erkennung suchte das schließende Fence ab Position 0 und traf das öffnende "```" selbst – eingebettete Tool-Calls landeten als Text im Chat; sie sucht jetzt erst nach dem öffnenden Marker (ollamaProvider.ts, neuer Streaming-Unit-Test). (2) Auto-Verify zählte nur writeFile, nicht editFile/deleteFile – Änderungen an bestehenden Dateien lösten keine Selbstprüfung aus (chat.ts). Das Selbst-Audit meldet zusätzlich async-Timer-Callbacks ohne Fehlerbehandlung (self-audit.ts, tui.e2e.test.ts); v0.64.3
+- Smart-Dual-Modus (Planer/Coder): config.planner/coder ({provider?, model?}) mit modeModelInfo/resolveModelForMode/dualModeEnabled in config.ts – jeder Tab nutzt im Plan Mode das Planer-, im Build Mode das Coder-Modell (Fallback: aktives Modell), auch über Anbietergrenzen. Setzen per /dual plan|build <modell>, /dual off oder Einstellungen → Modell → Planer-/Coder-Modell (Model-Hub im Zuordnen-Modus; Entf setzt zurück). Beim Wechsel zwischen zwei lokalen Modellen entlädt switchOllamaModel das vorherige aus dem VRAM (nur wenn das Ziel nicht schon geladen ist). /resume als Alias für /sessions; Sessions speichern atomar (Temp-Datei + rename), ein Absturz hinterlässt nie eine halbe JSON. Tests: Unit (Modus-Modelle, VRAM-Wechsel, Settings-Zeilen, atomare Session) und E2E (Planer-Modell im Plan-Turn, VRAM-Freigabe in beide Richtungen, /resume); v0.65.0
 
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
@@ -218,6 +219,8 @@
 - Themes mutieren das bestehende brand-Objekt (statt jeden Aufrufer umzubauen) und setzen den Gradient über setBrandGradient neu; Banner cached pro Theme
 - Das Settings-Modal ist ein eigenes Overlay mit reiner Render-/Key-Handler-Logik (settingsView.ts); handleSettingsKey liefert Aktionen (apply/select-model/…), chat.ts führt sie aus – testbar ohne TUI
 - Ein Modell im Settings-Modal reicht die Aktion an activateModel weiter (Test-Connection, saveConfig, applyModelToTabs) – gleicher Pfad wie der Model-Hub
+- Smart-Dual-Modelle liegen in der Config (planner/coder), nicht in der Session: beim Modus-Wechsel setzt applyModeModel das aufgelöste Modell in die Session des Tabs, activeModel folgt dem aktiven Tab (installTab). Die VRAM-Freigabe (switchOllamaModel) läuft nur zwischen zwei lokalen Modellen und nie, wenn das Ziel bereits geladen ist.
+- Sessions werden atomar geschrieben (Temp-Datei + rename): listSessions sieht nur fertige .json-Dateien, ein Absturz mitten im Schreiben lässt den alten Stand lesbar.
 - Overlay-Hintergrund ist optional im Screen (setOverlay options.background): das Settings-Modal füllt erst den ganzen Frame mit #16161A, dann das zentrierte Modal – kein halbes Logo mehr dahinter
 - Projekt-Scope: CONTEXT.md im Git-Repo-Root; globaler Fallback ~/.config/openkot/CONTEXT.md im Home-Verzeichnis
 - Append ist Standard – bestehende Einträge und fremde Sektionen werden nie blind überschrieben

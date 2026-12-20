@@ -37,6 +37,17 @@ export interface ProviderSettings {
   models?: string[];
 }
 
+/**
+ * Eigenes Modell für einen Arbeitsmodus (Smart-Dual-Modus): Planer für den
+ * Plan Mode, Coder für den Build Mode. Ohne Eintrag gilt das aktive Modell.
+ */
+export interface ModeModelSettings {
+  /** Anbieter des Modus-Modells (Default: aktiver Provider). */
+  provider?: ProviderName;
+  /** Modell-ID des Modus-Modells. */
+  model?: string;
+}
+
 /** Optionale Media-Backends – z. B. lokal mit Ollama coden, aber Gemini für /image nutzen. */
 export interface MediaSettings {
   imageProvider?: ProviderName;
@@ -79,6 +90,10 @@ export interface CkConfig {
   compressThreshold?: number;
   /** Memory-Isolation: hybrid (Default), project-only oder global-only. */
   memoryScope?: MemoryScopeMode;
+  /** Smart-Dual: eigenes Planer-Modell für den Plan Mode. */
+  planner?: ModeModelSettings;
+  /** Smart-Dual: eigenes Coder-Modell für den Build Mode. */
+  coder?: ModeModelSettings;
 }
 
 export const TONE_MODES = ["pro", "balanced", "wurst"] as const;
@@ -146,6 +161,43 @@ export function themeName(config: CkConfig): string | undefined {
 /** Thinking aktiv? Default ist bewusst AUS (schnelle Tool-Calls). */
 export function thinkEnabled(config: CkConfig): boolean {
   return config.think === true;
+}
+
+/** Arbeitsmodus, für den ein Modell gewählt werden kann (Smart-Dual). */
+export type ModeModelSlot = "planner" | "coder";
+
+/** Gespeicherten Modus-Slot lesen – nur vollständige, gültige Einträge zählen. */
+function modeModelSlot(
+  config: CkConfig,
+  mode: "build" | "plan",
+): { provider: ProviderName; model: string } | null {
+  const slot = mode === "plan" ? config.planner : config.coder;
+  const model = slot?.model?.trim();
+  if (!model) return null;
+  const provider = slot?.provider && isProvider(slot.provider) ? slot.provider : config.provider;
+  return { provider, model };
+}
+
+/**
+ * Effektives Modell eines Arbeitsmodus: Smart-Dual-Slot, sonst das aktive
+ * Modell. Der Provider-Slot erlaubt z. B. lokalen Coder plus Cloud-Planer.
+ */
+export function modeModelInfo(config: CkConfig, mode: "build" | "plan"): { provider: ProviderName; model: string } {
+  return modeModelSlot(config, mode) ?? { provider: config.provider, model: config.model };
+}
+
+/** Ist der Smart-Dual-Modus aktiv (mindestens ein Modus-Modell gesetzt)? */
+export function dualModeEnabled(config: CkConfig): boolean {
+  return Boolean(modeModelSlot(config, "plan") ?? modeModelSlot(config, "build"));
+}
+
+/** Modell für einen Arbeitsmodus auflösen – inkl. Keys des Slot-Providers. */
+export function resolveModelForMode(config: CkConfig, mode: "build" | "plan"): LanguageModel {
+  const target = modeModelInfo(config, mode);
+  if (target.provider === config.provider && target.model === (process.env.CK_MODEL ?? config.model)) {
+    return resolveModel(config);
+  }
+  return resolveModel({ ...config, provider: target.provider, model: target.model });
 }
 
 export const DEFAULT_MODELS: Record<ProviderName, string> = {
@@ -416,6 +468,18 @@ function normalizeMemoryScope(value: unknown): MemoryScopeMode | undefined {
   return undefined;
 }
 
+/** Roh-Wert aus der config.json → Modus-Modell (provider optional, model nötig). */
+function normalizeModeModel(value: unknown): ModeModelSettings | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const raw = value as { provider?: unknown; model?: unknown };
+  const model = typeof raw.model === "string" ? raw.model.trim() : "";
+  if (!model) return undefined;
+  return {
+    provider: typeof raw.provider === "string" && isProvider(raw.provider) ? raw.provider : undefined,
+    model,
+  };
+}
+
 function readStoredConfig(): CkConfig | null {
   try {
     const raw = readTextCached(configPath());
@@ -439,6 +503,8 @@ function readStoredConfig(): CkConfig | null {
         typeof parsed.compressThreshold === "number" ? parsed.compressThreshold : undefined,
       // Alte Werte ("global"/"project") bleiben als sinnvolle Modi erhalten.
       memoryScope: normalizeMemoryScope((parsed as { memoryScope?: unknown }).memoryScope),
+      planner: normalizeModeModel((parsed as { planner?: unknown }).planner),
+      coder: normalizeModeModel((parsed as { coder?: unknown }).coder),
     };
   } catch {
     return null;
@@ -514,6 +580,8 @@ export function loadConfig(): CkConfig {
     autoCompress: stored?.autoCompress,
     compressThreshold: stored?.compressThreshold,
     memoryScope: stored?.memoryScope,
+    planner: stored?.planner,
+    coder: stored?.coder,
   };
 }
 

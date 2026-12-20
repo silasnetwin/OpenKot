@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelMessage } from "ai";
 import { ensureProjectStore } from "../agent/config.js";
@@ -79,7 +79,21 @@ export function saveSession(record: SessionRecord, dir = sessionsDir()): string 
     transcript: record.transcript.slice(-MAX_TRANSCRIPT_LINES),
   };
   const path = sessionPath(record.id, dir);
-  writeFileSync(path, `${JSON.stringify(data)}\n`, "utf8");
+  // Erst vollständig in eine Temp-Datei schreiben, dann atomar umbenennen:
+  // ein Absturz mitten im Schreiben hinterlässt nie eine halbe Session-JSON –
+  // die alte Fassung bleibt lesbar, Fortsetzen via /resume funktioniert weiter.
+  const temp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temp, `${JSON.stringify(data)}\n`, "utf8");
+    renameSync(temp, path);
+  } catch (error) {
+    try {
+      unlinkSync(temp);
+    } catch {
+      // Temp-Datei war schon weg oder nie angelegt.
+    }
+    throw error;
+  }
   pruneSessions(dir);
   return path;
 }

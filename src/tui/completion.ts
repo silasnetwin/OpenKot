@@ -56,6 +56,8 @@ export const SLASH_COMMANDS = [
   "build",
   "ollama",
   "select",
+  "resume",
+  "dual",
 ] as const;
 
 export interface SlashCompletion {

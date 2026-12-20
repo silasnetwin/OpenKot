@@ -16,6 +16,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "models", label: "Modell wechseln", hint: "/models" },
   { value: "connect", label: "Provider verbinden", hint: "/connect" },
   { value: "sessions", label: "Sessions laden", hint: "/sessions" },
+  { value: "dual", label: "Smart-Dual: Planer/Coder-Modell", hint: "/dual" },
   { value: "mcp", label: "MCP-Server", hint: "/mcp" },
   { value: "theme", label: "Theme wechseln", hint: "/theme" },
   { value: "init", label: "Projekt initialisieren (.openkot/AGENTS.md)", hint: "/init" },
