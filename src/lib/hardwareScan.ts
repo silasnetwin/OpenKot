@@ -1,8 +1,9 @@
 import { resolveOnPath, spawnSync } from "./proc.js";
-import { statfsSync } from "node:fs";
+import type { StatsFs } from "node:fs";
 import os from "node:os";
 import { homedir } from "node:os";
 import { DEFAULT_OLLAMA_URL } from "../agent/config.js";
+import { safeStatfs } from "./safeFs.js";
 
 /**
  * Hardware-Scan fürs Onboarding: CPU, RAM, GPU/VRAM, Festplatte und Ollama –
@@ -222,11 +223,17 @@ export async function probeOllama(
   }
 }
 
-function freeDiskBytes(): number {
+/** Freier Speicher in Bytes – 0, wenn der Pfad gesperrt ist oder nicht existiert. */
+export function freeDiskBytes(
+  path: string = homedir(),
+  statfs: (path: string) => StatsFs | null = safeStatfs,
+): number {
   try {
-    const stats = statfsSync(homedir());
+    const stats = statfs(path);
+    if (!stats) return 0;
     return Number(stats.bfree) * Number(stats.bsize);
   } catch {
+    // EACCES/EPERM (geschützte Ordner) darf den Scan nie crashen.
     return 0;
   }
 }

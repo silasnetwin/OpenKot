@@ -73,6 +73,17 @@ cd "$APP_DIR"
 step "Installiere Abhängigkeiten (npm install) …"
 npm install || fail "npm install ist fehlgeschlagen."
 
+step "Prüfe Laufzeit-Abhängigkeiten …"
+if ! node --input-type=module -e '
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const missing = Object.keys(pkg.dependencies ?? {}).filter((name) => !existsSync(join("node_modules", name)));
+if (missing.length > 0) { console.error(missing.join(", ")); process.exit(1); }
+'; then
+    fail "Laufzeit-Abhängigkeiten fehlen." "Lösche $APP_DIR/node_modules und starte die Installation erneut."
+fi
+
 step "Baue openKot (npm run build) …"
 npm run build || fail "npm run build ist fehlgeschlagen."
 

@@ -1,10 +1,11 @@
 import { resolveOnPath } from "../lib/proc.js";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { configDir } from "../agent/config.js";
 import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { isInsideGitRepo, repoRoot } from "../lib/git.js";
+import { safeExists } from "../lib/safeFs.js";
 
 /**
  * MCP-Konfiguration im Standard-`mcpServers`-Schema – kompatibel zu
@@ -191,7 +192,7 @@ export function loadMcpConfigs(cwd = process.cwd(), home = homedir()): McpConfig
   const byName = new Map<string, NormalizedMcpServer>();
   const paths = [globalMcpConfigPath(home), ...projectMcpConfigPaths(cwd)];
   for (const path of paths) {
-    if (!existsSync(path)) continue;
+    if (!safeExists(path)) continue;
     sources.push(path);
     const { servers, error } = readConfigFile(path);
     if (error) errors.push(`${path}: ${error}`);
@@ -206,7 +207,7 @@ export function loadMcpConfigs(cwd = process.cwd(), home = homedir()): McpConfig
 /** Legt beim ersten Start eine leere Standard-mcp.json an. */
 export function ensureDefaultMcpConfig(home = homedir()): string {
   const path = globalMcpConfigPath(home);
-  if (!existsSync(path)) {
+  if (!safeExists(path)) {
     try {
       mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
       writeFileSync(path, `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -340,7 +341,7 @@ export function resolveSpawn(
   const platform = options.platform ?? process.platform;
   const resolved = resolveSpawnCommand(command, options);
   if (platform !== "win32" || !/\.(cmd|bat)$/i.test(resolved)) return { command: resolved, args: [...args] };
-  const exists = options.exists ?? existsSync;
+  const exists = options.exists ?? safeExists;
   const read = options.read ?? ((path: string) => readFileSync(path, "utf8"));
   try {
     const content = read(resolved);
@@ -371,7 +372,7 @@ export function findUvxBinary(
 ): string | null {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
-  const exists = options.exists ?? existsSync;
+  const exists = options.exists ?? safeExists;
   const onPath = options.onPath ?? binaryOnPath("uvx");
   if (onPath) return "uvx";
 
@@ -383,7 +384,14 @@ export function findUvxBinary(
     const home = env.HOME ?? homedir();
     candidates.push(join(home, ".local", "bin", "uvx"), "/opt/homebrew/bin/uvx", "/usr/local/bin/uvx");
   }
-  return candidates.find((candidate) => exists(candidate)) ?? null;
+  for (const candidate of candidates) {
+    try {
+      if (exists(candidate)) return candidate;
+    } catch {
+      // Gesperrter Ordner (EACCES/EPERM): nächsten Kandidaten prüfen.
+    }
+  }
+  return null;
 }
 
 export function setServerEnabled(path: string, name: string, enabled: boolean): boolean {

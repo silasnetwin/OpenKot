@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "./proc.js";
+import { safeExists } from "./safeFs.js";
 
 /**
  * Kopiert Text in die System-Zwischenablage: PowerShell mit UTF-8 (Windows),
@@ -37,7 +37,7 @@ export function powershellCommand(): string {
     "v1.0",
     "powershell.exe",
   );
-  return existsSync(absolute) ? absolute : "powershell";
+  return safeExists(absolute) ? absolute : "powershell";
 }
 
 /** Kandidaten-Befehle je Plattform, in Reihenfolge des Versuchs. */

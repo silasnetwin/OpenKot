@@ -1,6 +1,6 @@
 import { execFile as nodeExecFile, execFileSync as nodeExecFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { safeExists } from "./safeFs.js";
 import { spawn as crossSpawn, spawnSync as crossSpawnSync } from "cross-spawn";
 import type {
   ChildProcess,
@@ -107,8 +107,8 @@ export function execFile(
 export function resolveOnPath(command: string, env: NodeJS.ProcessEnv = process.env): string | null {
   if (!command) return null;
   const win = process.platform === "win32";
-  // Expliziter Pfad bleibt wie er ist.
-  if (/[\\/]/.test(command)) return existsSync(command) ? command : null;
+  // Expliziter Pfad bleibt wie er ist – gesperrte Ordner nie crashen lassen.
+  if (/[\\/]/.test(command)) return safeExists(command) ? command : null;
   const pathVar = env.PATH ?? env.Path ?? "";
   const exts = win ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
   for (const dir of pathVar.split(win ? ";" : ":")) {
@@ -116,7 +116,8 @@ export function resolveOnPath(command: string, env: NodeJS.ProcessEnv = process.
     for (const ext of exts) {
       const suffix = win && !command.toLowerCase().endsWith(ext.toLowerCase()) ? ext : "";
       const candidate = join(dir, `${command}${suffix}`);
-      if (existsSync(candidate)) return candidate;
+      // EACCES/EPERM (z. B. AppData\Local\WindowsApps) heißt nur: weiter suchen.
+      if (safeExists(candidate)) return candidate;
     }
   }
   return null;

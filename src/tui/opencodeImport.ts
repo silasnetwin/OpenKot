@@ -2,6 +2,7 @@ import { spawn } from "../lib/proc.js";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { safeExists } from "../lib/safeFs.js";
 import {
   bestOpenCodeFreeModel,
   isFreeOpenCodeModel,
@@ -205,7 +206,7 @@ export function discoverOpenCodeCredentials(
   home = homedir(),
   env: Record<string, string | undefined> = process.env,
 ): OpenCodeSources {
-  const files = opencodeCredentialPaths(home, env as NodeJS.ProcessEnv).filter((path) => existsSync(path));
+  const files = opencodeCredentialPaths(home, env as NodeJS.ProcessEnv).filter((path) => safeExists(path));
   const documents = files.map((path) => readJson(path)).filter((document) => document !== undefined);
   const sources = parseOpenCodeSources({ opencode: documents, env });
   sources.files = files;

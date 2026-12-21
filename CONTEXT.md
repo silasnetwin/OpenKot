@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Bug-Audit & Stabilität: Ollama-Provider-Fixes (Tool-Argumente, Textblock-Trennung), vollständige Prüfung von Engine, Tools, Kontext, MCP und TUI – v0.66.10
+- Bugfix v0.66.11: EACCES/EPERM auf gesperrte Windows-Ordner (AppData\Local, z. B. WindowsApps) im Setup & Hardware-Scan abfangen, Ollama-PATH zur Laufzeit ergänzen und winget-Fallback über den offiziellen Windows-Installer
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -255,6 +255,12 @@
 - Thinking ist global standardmäßig AUS; Sub-Agents denken unabhängig davon immer kurz (think false, num_ctx 8192)
 - Console-Guard greift nur bei aktivem Alt-Screen – Prompts, Editor und Crash-Handler behalten echtes stderr
 - MCP-Schemas werden beim Tool-Laden rekursiv bereinigt; Validierung bleibt beim MCP-Server, nicht im SDK
+- v0.66.11-Bugfix (externer Nutzer, Windows 11, auch als Admin): EACCES: permission denied beim stat auf AppData\Local crashte den Setup-Assistenten nicht mehr – neue Helfer safeStat/safeExists/safeReaddir/safeStatfs in src/lib/safeFs.ts schlucken gesperrte Ordner (WindowsApps & Co.)
+- PATH-Härtung: resolveOllamaBinary & ensureOllamaOnPath hängen %LOCALAPPDATA%\Programs\Ollama und %ProgramFiles%\Ollama zur Laufzeit an process.env.PATH – der Nutzer braucht keine zwei Restarts mehr
+- Ollama-Installation: winget wird zuerst genutzt; fehlt winget oder meldet es Rechte-Fehler, lädt der Fallback den offiziellen OllamaSetup.exe nach %TEMP% und installiert still; danach klare deutsche Hinweise mit [C] Cloud-Modell als Alternative
+- Pfad-Checks in proc.ts (PATH-Suche), mcp/config.ts (uvx), clipboard.ts, installIcon.ts, opencodeImport.ts und ffmpeg.ts nutzen jetzt sichere Existenz-Checks statt roher stat/readdir-Aufrufe
+- Laufzeit-Abhängigkeit @ai-sdk/provider (type-only Import in ollamaProvider.ts) direkt in package.json dependencies eingetragen; install.ps1/install.sh prüfen nach npm install, ob alle Laufzeit-Pakete in node_modules liegen
+- Regressionstest in test/features.test.ts: simuliert EACCES auf C:\Users\morit\AppData\Local\WindowsApps und prüft, dass safeFs, resolveOllamaBinary, freeDiskBytes und findUvxBinary sauber weiterlaufen
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -275,3 +281,4 @@
 - src/lib/updater.ts, src/tui/screen.ts, src/tui/chat.ts, src/tui/palette.ts, src/tui/completion.ts, test/features.test.ts
 - src/agent/ollamaProvider.ts, src/agent/config.ts, src/agent/subAgent.ts, src/agent/system.ts, src/tui/chat.ts, src/tui/sidebar.ts, src/tui/stats.ts, src/tui/slash.ts, test/features.test.ts
 - src/tui/consoleGuard.ts, src/tui/term.ts, src/mcp/schema.ts, src/mcp/manager.ts, src/tui/sidebar.ts, test/features.test.ts
+- src/lib/safeFs.ts, src/lib/autoSetup.ts, src/lib/hardwareScan.ts, src/mcp/config.ts, src/lib/proc.ts, install.ps1, install.sh, test/features.test.ts

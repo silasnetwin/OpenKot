@@ -1,10 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { confirm, isCancel, log, note, select } from "@clack/prompts";
 import type { Command } from "commander";
 import { configDir } from "../agent/config.js";
 import { accent, bold, hint, kot } from "../lib/ui.js";
+import { safeExists } from "../lib/safeFs.js";
 
 const ASSET_DIR = fileURLToPath(new URL("../../assets/", import.meta.url));
 
@@ -23,7 +24,7 @@ function findWindowsTerminalSettings(): string | null {
     join(local, "Packages", "Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe", "LocalState", "settings.json"),
     join(local, "Microsoft", "Windows Terminal", "settings.json"),
   ];
-  return candidates.find((candidate) => existsSync(candidate)) ?? null;
+  return candidates.find((candidate) => safeExists(candidate)) ?? null;
 }
 
 /** Windows Terminal erlaubt JSONC (Kommentare + trailing commas). */
@@ -199,7 +200,7 @@ export async function runInstallIcon(options: { yes?: boolean } = {}): Promise<n
   const copied: string[] = [];
   for (const file of ["icon.png", "icon.ico"]) {
     const source = join(ASSET_DIR, file);
-    if (!existsSync(source)) {
+    if (!safeExists(source)) {
       log.warn(`Asset fehlt: ${source}`);
       continue;
     }

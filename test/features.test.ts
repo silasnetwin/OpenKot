@@ -91,7 +91,7 @@ import { renderQueueBox } from "../src/tui/queueView.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
 import { currentMention, expandAttachments, fuzzyMatchFiles, fuzzyMatchScore } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
-import { hasEnoughDiskSpace, ollamaInstallPlan } from "../src/lib/autoSetup.js";
+import { hasEnoughDiskSpace, ollamaInstallPlan, resolveOllamaBinary } from "../src/lib/autoSetup.js";
 import {
   ensureDefaultMcpConfig,
   findUvxBinary,
@@ -183,6 +183,7 @@ import {
 import { discoverOpenCodeCredentials, parseModelCatalog } from "../src/tui/opencodeImport.js";
 import {
   formatGB,
+  freeDiskBytes,
   parseLspciGpus,
   parseNvidiaSmi,
   parseSystemProfiler,
@@ -191,6 +192,7 @@ import {
   recommendModel,
   type HardwareInfo,
 } from "../src/lib/hardwareScan.js";
+import { safeExists, safeStat, safeStatfs } from "../src/lib/safeFs.js";
 import { stripAnsi, visibleWidth, wrapAnsi } from "../src/tui/ansi.js";
 import { describeAgentError, isOllamaOutOfMemoryError, OLLAMA_VRAM_HINT } from "../src/agent/errors.js";
 import {
@@ -4251,6 +4253,42 @@ try {
       "macOS und Linux nutzen ihre eigenen Werkzeuge",
     );
     check(osc52Sequence("ä").includes(Buffer.from("ä", "utf8").toString("base64")), "OSC 52 kodiert UTF-8 als Base64");
+  }
+
+  // ── Windows-AppData-Sperren (EACCES): Setup und Hardware-Scan crashen nie ──
+  {
+    const lockedPath = "C:\\Users\\morit\\AppData\\Local\\WindowsApps";
+    // Simuliert einen geschützten Ordner, wie ihn Windows 11 auch Administratoren verweigert.
+    const eacces = (path: string): never => {
+      const error = new Error(`EACCES: permission denied, stat '${path}'`) as NodeJS.ErrnoException;
+      error.code = "EACCES";
+      throw error;
+    };
+    check(safeStat(lockedPath, eacces) === null, "safeStat schluckt EACCES und liefert null");
+    check(
+      safeExists(lockedPath, () => {
+        eacces(lockedPath);
+        return true;
+      }) === false,
+      "safeExists meldet bei EACCES sauber false",
+    );
+    check(safeStatfs(lockedPath, eacces) === null, "safeStatfs schluckt EACCES beim Speicherplatz-Check");
+
+    const env: NodeJS.ProcessEnv = {
+      LOCALAPPDATA: "C:\\Users\\morit\\AppData\\Local",
+      PATH: "C:\\Windows\\System32",
+    };
+    check(resolveOllamaBinary("win32", env, eacces) === "ollama", "Ollama-Suche überlebt gesperrte AppData-Ordner");
+    check(freeDiskBytes(lockedPath, eacces) === 0, "Speicherplatz-Check überlebt EACCES ohne Absturz");
+    check(
+      findUvxBinary({
+        platform: "win32",
+        env: { USERPROFILE: "C:\\Users\\morit", LOCALAPPDATA: "C:\\Users\\morit\\AppData\\Local" },
+        onPath: false,
+        exists: eacces,
+      }) === null,
+      "uvx-Suche überlebt gesperrte AppData-Ordner",
+    );
   }
 
   // ── Sessions: crash-sicheres Speichern (Temp-Datei + atomares Umbenennen) ──

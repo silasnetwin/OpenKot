@@ -1,8 +1,10 @@
-import { spawn, spawnSync } from "./proc.js";
-import { existsSync } from "node:fs";
+import { spawn, spawnSync, resolveOnPath } from "./proc.js";
+import { unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pullOllamaModel } from "../agent/ollama.js";
 import { probeOllama } from "./hardwareScan.js";
+import { safeExists, safeIsDirectory } from "./safeFs.js";
 
 /**
  * Vollautomatische Ollama-Einrichtung: installieren (falls nötig), Dienst
@@ -42,6 +44,46 @@ export function ollamaInstallPlan(platform: NodeJS.Platform = process.platform):
   };
 }
 
+/** Übliche Ollama-Ordner unter Windows – nach frischer Installation noch nicht im PATH. */
+export function ollamaPathDirs(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  if (platform !== "win32") return [];
+  const dirs: string[] = [];
+  if (env.LOCALAPPDATA) dirs.push(join(env.LOCALAPPDATA, "Programs", "Ollama"));
+  dirs.push("C:\\Program Files\\Ollama");
+  return dirs;
+}
+
+/**
+ * Ergänzt den PATH des laufenden Prozesses um die Ollama-Ordner. Sonst findet
+ * openKot Ollama nach einer frischen Installation erst nach einem Neustart –
+ * bisher brauchte der Nutzer dafür zwei Restarts.
+ */
+export function ensureOllamaOnPath(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const separator = platform === "win32" ? ";" : ":";
+  const key = Object.keys(env).find((name) => name.toLowerCase() === "path") ?? "PATH";
+  const parts = (env[key] ?? "")
+    .split(separator)
+    .map((part) => part.replace(/[\\/]+$/, "").toLowerCase())
+    .filter(Boolean);
+  const added: string[] = [];
+  for (const dir of ollamaPathDirs(platform, env)) {
+    // Gesperrte Ordner liefern hier einfach false statt EACCES zu werfen.
+    if (!safeIsDirectory(dir)) continue;
+    const normalized = dir.replace(/[\\/]+$/, "").toLowerCase();
+    if (parts.includes(normalized)) continue;
+    env[key] = env[key] ? `${env[key]}${separator}${dir}` : dir;
+    parts.push(normalized);
+    added.push(dir);
+  }
+  return added;
+}
+
 /**
  * Findet die Ollama-Binary – nach einer frischen winget-Installation steckt sie
  * oft noch nicht im PATH des laufenden Prozesses.
@@ -49,12 +91,12 @@ export function ollamaInstallPlan(platform: NodeJS.Platform = process.platform):
 export function resolveOllamaBinary(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = safeExists,
 ): string {
+  ensureOllamaOnPath(platform, env);
   const candidates: string[] = [];
   if (platform === "win32") {
-    const localAppData = env.LOCALAPPDATA;
-    if (localAppData) candidates.push(join(localAppData, "Programs", "Ollama", "ollama.exe"));
-    candidates.push("C:\\Program Files\\Ollama\\ollama.exe");
+    for (const dir of ollamaPathDirs(platform, env)) candidates.push(join(dir, "ollama.exe"));
     candidates.push("ollama");
   } else if (platform === "darwin") {
     candidates.push("/opt/homebrew/bin/ollama", "/usr/local/bin/ollama", "/Applications/Ollama.app/Contents/Resources/ollama", "ollama");
@@ -63,7 +105,11 @@ export function resolveOllamaBinary(
   }
   for (const candidate of candidates) {
     if (!candidate.includes("/") && !candidate.includes("\\")) return candidate;
-    if (existsSync(candidate)) return candidate;
+    try {
+      if (exists(candidate)) return candidate;
+    } catch {
+      // Gesperrter Ordner (EACCES/EPERM): einfach den nächsten Kandidaten prüfen.
+    }
   }
   return "ollama";
 }
@@ -129,21 +175,96 @@ function runStreaming(
   });
 }
 
-/** Installiert Ollama über die Plattform-Paketverwaltung und streamt den Fortschritt. */
+/** Pfad, unter dem der offizielle Windows-Installer zwischengespeichert wird. */
+export function ollamaInstallerPath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(env.TEMP ?? env.TMP ?? tmpdir(), "OllamaSetup.exe");
+}
+
+/** Lädt den offiziellen Ollama-Installer nach %TEMP%; true bei Erfolg. */
+export async function downloadOllamaInstaller(
+  target: string,
+  onLine: (line: string) => void,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const url = "https://ollama.com/download/OllamaSetup.exe";
+  try {
+    onLine(`Lade den offiziellen Ollama-Installer: ${url}`);
+    const response = await fetch(url, { redirect: "follow", signal });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    writeFileSync(target, Buffer.from(await response.arrayBuffer()));
+    onLine(`Installer liegt bereit: ${target}`);
+    return true;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    onLine(`Installer-Download fehlgeschlagen: ${error instanceof Error ? error.message : String(error)}`);
+    return false;
+  }
+}
+
+const MANUAL_OLLAMA_HINT =
+  "Installiere Ollama manuell von https://ollama.com/download oder wähle [C] Cloud-Modell verbinden.";
+
+/** Windows-Fallback ohne winget: offiziellen Installer herunterladen und still ausführen. */
+async function installOllamaViaInstaller(
+  onLine: (line: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const target = ollamaInstallerPath();
+  if (!(await downloadOllamaInstaller(target, onLine, signal))) {
+    throw new Error(`Ollama konnte nicht automatisch installiert werden. ${MANUAL_OLLAMA_HINT}`);
+  }
+  onLine("Starte den Ollama-Installer …");
+  try {
+    const code = await runStreaming(target, ["/VERYSILENT", "/NORESTART"], onLine, signal);
+    if (code !== 0) {
+      throw new Error(`Der Ollama-Installer ist mit Code ${code} rausgegangen. ${MANUAL_OLLAMA_HINT}`);
+    }
+  } finally {
+    try {
+      unlinkSync(target);
+    } catch {
+      // Installer schon weg oder gesperrt – nicht schlimm.
+    }
+  }
+}
+
+/**
+ * Installiert Ollama über die Plattform-Paketverwaltung und streamt den
+ * Fortschritt. Fehlt winget (oder meldet es Rechte-Probleme), übernimmt unter
+ * Windows der offizielle Installer; danach wird der PATH sofort ergänzt.
+ */
 export async function installOllama(
   onLine: (line: string) => void,
   signal?: AbortSignal,
   platform: NodeJS.Platform = process.platform,
 ): Promise<void> {
+  ensureOllamaOnPath(platform);
   if (isOllamaInstalled()) return;
+
   const plan = ollamaInstallPlan(platform);
-  onLine(plan.note);
-  const code = await runStreaming(plan.command, plan.args, onLine, signal);
-  if (code !== 0) {
-    throw new Error(
-      `${plan.command} ist mit Code ${code} rausgegangen. Installiere Ollama manuell von https://ollama.com/download und starte /setup erneut.`,
-    );
+  let code: number | null = null;
+  if (platform === "win32" && !resolveOnPath("winget")) {
+    onLine("winget ist nicht verfügbar – nutze den offiziellen Ollama-Installer.");
+  } else {
+    onLine(plan.note);
+    try {
+      code = await runStreaming(plan.command, plan.args, onLine, signal);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      onLine(
+        `Installation über ${plan.command} nicht möglich: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
+
+  if (platform === "win32" && code !== 0) {
+    // winget fehlt, wurde blockiert oder meldete fehlende Rechte: direkt der Installer.
+    await installOllamaViaInstaller(onLine, signal);
+  } else if (code !== 0) {
+    throw new Error(`${plan.command} ist mit Code ${code} rausgegangen. ${MANUAL_OLLAMA_HINT}`);
+  }
+
+  ensureOllamaOnPath(platform);
 }
 
 /** Wartet, bis der Ollama-Port antwortet (nach Installation/Start großzügig). */

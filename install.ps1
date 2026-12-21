@@ -91,6 +91,19 @@ try {
         Write-Step "Installiere Abhängigkeiten (npm install) …"
         Invoke-Native "npm install" { npm install }
 
+        Write-Step "Prüfe Laufzeit-Abhängigkeiten …"
+        $depProbe = @'
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+const missing = Object.keys(pkg.dependencies ?? {}).filter((name) => !existsSync(join("node_modules", name)));
+if (missing.length > 0) { console.error(missing.join(", ")); process.exit(1); }
+'@
+        $missingDeps = & node --input-type=module -e $depProbe 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Fail "Fehlende Laufzeit-Abhängigkeiten: $missingDeps" "Lösche $AppDir\node_modules und starte die Installation erneut."
+        }
+
         Write-Step "Baue openKot (npm run build) …"
         Invoke-Native "npm run build" { npm run build }
 

@@ -1,6 +1,7 @@
-import { resolveOnPath, spawnSync } from "../lib/proc.js";
-import { existsSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { resolveOnPath, spawnSync } from "../lib/proc.js";
+import { safeExists } from "../lib/safeFs.js";
 
 /** ffmpeg/ffprobe-Helfer: Video-Metadaten, Keyframes und Audio-Spur – alles best-effort. */
 
@@ -92,7 +93,7 @@ export function extractVideoFrames(path: string, outDir: string, count = 4): str
       ["-y", "-ss", seconds.toFixed(2), "-i", path, "-frames:v", "1", "-vf", "scale='min(768,iw)':-2", target],
       30_000,
     );
-    if (result.status === 0 && existsSync(target)) frames.push(target);
+    if (result.status === 0 && safeExists(target)) frames.push(target);
   }
   return frames;
 }
@@ -107,5 +108,5 @@ export function extractAudioTrack(path: string, outDir: string): string | null {
   }
   const target = join(outDir, "audio.wav");
   const result = run("ffmpeg", ["-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", target], 60_000);
-  return result.status === 0 && existsSync(target) ? target : null;
+  return result.status === 0 && safeExists(target) ? target : null;
 }
