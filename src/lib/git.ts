@@ -1,6 +1,6 @@
 import { execFile, execFileSync } from "./proc.js";
 import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fail } from "./ui.js";
 
 const MAX_BUFFER = 64 * 1024 * 1024;
@@ -126,6 +126,30 @@ export function clearRepoRootCache(): void {
   repoRootCache.clear();
 }
 
+/**
+ * Git-Sicht eines Tab-Ordners: Repo-Wurzel und Unterpfad. Ist der Tab-Ordner
+ * nur ein Unterordner eines Eltern-Repos, ist prefix z. B. "optimized" – alle
+ * Abfragen werden dann strikt darauf begrenzt.
+ */
+export function gitScope(cwd = process.cwd()): { topLevel: string | null; prefix: string } {
+  const topLevel = repoRootFast(cwd);
+  if (!topLevel) return { topLevel: null, prefix: "" };
+  const prefix = relative(resolve(topLevel), resolve(cwd)).replace(/\\/g, "/").replace(/\/+$/, "");
+  return { topLevel, prefix };
+}
+
+/**
+ * Repo-relativen Git-Pfad auf den Tab-Ordner beziehen: null = liegt außerhalb
+ * und wird komplett ausgeblendet, sonst der Pfad relativ zum Tab-Ordner.
+ */
+export function toTabPath(path: string, prefix: string): string | null {
+  const normalized = path.replace(/\\/g, "/");
+  if (!prefix) return normalized;
+  const dir = `${prefix}/`;
+  if (!normalized.startsWith(dir)) return null;
+  return normalized.slice(dir.length);
+}
+
 /** Bricht freundlich ab, wenn wir nicht in einem Git-Repo sind. */
 export function ensureGitRepo(): void {
   if (!isInsideGitRepo()) {
@@ -214,14 +238,17 @@ export interface FileChange {
   removed: number;
 }
 
-function parseNumstat(output: string): Map<string, { added: number; removed: number }> {
+function parseNumstat(output: string, prefix = ""): Map<string, { added: number; removed: number }> {
   const map = new Map<string, { added: number; removed: number }>();
   for (const line of output.split(/\r?\n/)) {
     if (!line.trim()) continue;
     const [addedRaw, removedRaw, ...pathParts] = line.split("\t");
     const path = pathParts.join("\t").trim();
     if (!path) continue;
-    map.set(path, {
+    // Diff-Pfade sind repo-relativ – fremde Eltern-Dateien fallen hier raus.
+    const tabPath = toTabPath(path, prefix);
+    if (tabPath === null) continue;
+    map.set(tabPath, {
       added: addedRaw === "-" ? 0 : Number(addedRaw) || 0,
       removed: removedRaw === "-" ? 0 : Number(removedRaw) || 0,
     });
@@ -231,10 +258,12 @@ function parseNumstat(output: string): Map<string, { added: number; removed: num
 
 /** Alle geänderten Dateien samt ±Zeilenzahl – Basis für Sidebar und /diff. */
 export function changedFiles(cwd = process.cwd()): FileChange[] {
-  if (!isInsideGitRepoFast(cwd)) return [];
+  const scope = gitScope(cwd);
+  if (!scope.topLevel) return [];
+  const limit = scope.prefix ? ["--", "."] : [];
   let statusOut: string;
   try {
-    statusOut = git(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+    statusOut = git(["-c", "core.quotepath=false", "status", "--porcelain", ...limit], cwd);
   } catch {
     return [];
   }
@@ -242,12 +271,12 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
   let unstaged = "";
   let staged = "";
   try {
-    unstaged = git(["-c", "core.quotepath=false", "diff", "--numstat"], cwd);
+    unstaged = git(["-c", "core.quotepath=false", "diff", "--numstat", ...limit], cwd);
   } catch {
     // Kein Diff – weiter ohne Zahlen.
   }
   try {
-    staged = git(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd);
+    staged = git(["-c", "core.quotepath=false", "diff", "--staged", "--numstat", ...limit], cwd);
   } catch {
     // Kein staged Diff – weiter ohne Zahlen.
   }
@@ -257,24 +286,27 @@ export function changedFiles(cwd = process.cwd()): FileChange[] {
 /** Wie changedFiles, aber ohne den Event-Loop zu blockieren (TUI-Sidebar). */
 export async function changedFilesAsync(cwd = process.cwd()): Promise<FileChange[]> {
   // Außerhalb eines Repos gibt es nichts abzufragen – kein git-Subprozess.
-  if (!isInsideGitRepoFast(cwd)) return [];
+  const scope = gitScope(cwd);
+  if (!scope.topLevel) return [];
+  const limit = scope.prefix ? ["--", "."] : [];
   // 10 s gecacht: die Sidebar pollt, aber git läuft nicht im Dauerfeuer.
   return cachedGitAsync(`changes:${cwd}`, async () => {
     let statusOut: string;
     try {
-      statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+      statusOut = await gitAsync(["-c", "core.quotepath=false", "status", "--porcelain", ...limit], cwd);
     } catch {
       return [];
     }
     const [unstaged, staged] = await Promise.all([
-      gitAsync(["-c", "core.quotepath=false", "diff", "--numstat"], cwd).catch(() => ""),
-      gitAsync(["-c", "core.quotepath=false", "diff", "--staged", "--numstat"], cwd).catch(() => ""),
+      gitAsync(["-c", "core.quotepath=false", "diff", "--numstat", ...limit], cwd).catch(() => ""),
+      gitAsync(["-c", "core.quotepath=false", "diff", "--staged", "--numstat", ...limit], cwd).catch(() => ""),
     ]);
     return assembleChanges(statusOut, unstaged, staged, cwd);
   });
 }
 
 function assembleChanges(statusOut: string, unstagedOut: string, stagedOut: string, cwd: string): FileChange[] {
+  const { prefix } = gitScope(cwd);
   const entries = new Map<string, { path: string; status: string; untracked: boolean }>();
   for (const raw of statusOut.split(/\r?\n/)) {
     if (!raw.trim()) continue;
@@ -282,15 +314,18 @@ function assembleChanges(statusOut: string, unstagedOut: string, stagedOut: stri
     let path = raw.slice(3).trim();
     if (path.includes(" -> ")) path = path.split(" -> ").pop()!.trim();
     if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
-    entries.set(path, {
-      path,
+    // Nur Dateien dieses Tab-Ordners – nie die des Eltern-Repos.
+    const tabPath = toTabPath(path, prefix);
+    if (tabPath === null) continue;
+    entries.set(tabPath, {
+      path: tabPath,
       status: code === "??" ? "neu" : code.trim() || "M",
       untracked: code === "??",
     });
   }
 
-  const unstaged = parseNumstat(unstagedOut);
-  const staged = parseNumstat(stagedOut);
+  const unstaged = parseNumstat(unstagedOut, prefix);
+  const staged = parseNumstat(stagedOut, prefix);
 
   const changes: FileChange[] = [];
   for (const entry of entries.values()) {
@@ -354,14 +389,16 @@ function untrackedDiff(cwd: string): string {
 /** Kompletter Arbeitsstand-Diff (unstaged + staged + untracked), gekappt. */
 export function workingDiff(cwd = process.cwd(), maxChars = 120_000): string {
   return cachedGit(`diff:${cwd}:${maxChars}`, () => {
+    // Im Unterordner strikt auf den Tab-Ordner begrenzen – kein Eltern-Repo.
+    const limit = gitScope(cwd).prefix ? ["--", "."] : [];
     const parts: string[] = [];
     try {
-      parts.push(git(["-c", "core.quotepath=false", "diff"], cwd));
+      parts.push(git(["-c", "core.quotepath=false", "diff", ...limit], cwd));
     } catch {
       // Kein Diff – weiter.
     }
     try {
-      parts.push(git(["-c", "core.quotepath=false", "diff", "--staged"], cwd));
+      parts.push(git(["-c", "core.quotepath=false", "diff", "--staged", ...limit], cwd));
     } catch {
       // Kein staged Diff – weiter.
     }
@@ -526,9 +563,11 @@ export interface FileStageStatus {
 }
 
 export function fileStageStatuses(cwd = process.cwd()): FileStageStatus[] {
+  const { prefix } = gitScope(cwd);
+  const limit = prefix ? ["--", "."] : [];
   let out = "";
   try {
-    out = git(["-c", "core.quotepath=false", "status", "--porcelain"], cwd);
+    out = git(["-c", "core.quotepath=false", "status", "--porcelain", ...limit], cwd);
   } catch {
     return [];
   }
@@ -540,9 +579,12 @@ export function fileStageStatuses(cwd = process.cwd()): FileStageStatus[] {
     let path = raw.slice(3).trim();
     if (path.includes(" -> ")) path = path.split(" -> ").pop()!.trim();
     if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1);
+    // Fremde Dateien aus dem Eltern-Repo komplett ausblenden.
+    const tabPath = toTabPath(path, prefix);
+    if (tabPath === null) continue;
     const untracked = x === "?" && y === "?";
     entries.push({
-      path,
+      path: tabPath,
       staged: !untracked && x !== " ",
       unstaged: y !== " " || untracked,
       untracked,

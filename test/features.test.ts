@@ -1114,6 +1114,73 @@ try {
     check(!isRecoverableMcpError(new Error("Tool nicht gefunden")), "Normale Tool-Fehler heilen nicht");
   }
 
+  // ── Tab-cwd-Bindung: Unterordner im Eltern-Repo bleibt eigenständig ──
+  {
+    const scopeRoot = mkdtempSync(join(tmpdir(), "ok-scope-"));
+    try {
+      const sub = join(scopeRoot, "unterordner");
+      mkdirSync(sub, { recursive: true });
+      writeFileSync(join(scopeRoot, "aussen.txt"), "alt\n");
+      writeFileSync(join(scopeRoot, "app.ts"), "const eltern = 1;\n");
+      writeFileSync(join(sub, "innen.txt"), "alt\n");
+      writeFileSync(join(sub, "app.ts"), "const a = 1;\n");
+      execFileSync("git", ["init", "-q"], { cwd: scopeRoot });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: scopeRoot });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: scopeRoot });
+      execFileSync("git", ["add", "-A"], { cwd: scopeRoot });
+      execFileSync("git", ["commit", "-qm", "init"], { cwd: scopeRoot });
+      // Jetzt beide Ebenen ändern – der Unterordner darf nur seine sehen.
+      writeFileSync(join(scopeRoot, "aussen.txt"), "neu von aussen\n");
+      writeFileSync(join(sub, "innen.txt"), "neu innen\n");
+      writeFileSync(join(sub, "neu.txt"), "frisch\n");
+
+      const parentChanges = changedFiles(scopeRoot);
+      check(parentChanges.some((file) => file.path === "aussen.txt"), "Eltern-Repo zeigt seine eigene Änderung");
+      const subChanges = changedFiles(sub);
+      check(
+        subChanges.every((file) => !file.path.includes("aussen") && !file.path.includes("eltern")),
+        "Unterordner zeigt keine Dateien aus dem Eltern-Repo",
+      );
+      check(
+        subChanges.some((file) => file.path === "innen.txt") && subChanges.some((file) => file.path === "neu.txt"),
+        "Unterordner zeigt eigene Dateien relativ zu sich selbst",
+      );
+      const subDiff = workingDiff(sub);
+      check(!subDiff.includes("aussen.txt"), "Diff im Unterordner blendet Eltern-Dateien aus");
+      check(subDiff.includes("innen.txt"), "Diff im Unterordner enthält eigene Änderungen");
+      check(
+        fileStageStatuses(sub).every((entry) => !entry.path.includes("aussen")),
+        "Diff-Liste filtert Eltern-Dateien",
+      );
+
+      // Tools arbeiten exakt im Tab-Ordner, nie im Eltern-Repo.
+      const subRuntime = {
+        cwd: sub,
+        confirm: async () => "yes" as const,
+        notify: () => undefined,
+      } as unknown as ToolRuntime;
+      const subTools = createAgentTools("full", subRuntime);
+      const write = subTools.writeFile as unknown as {
+        execute: (input: { path: string; content: string }) => Promise<string>;
+      };
+      const read = subTools.readFile as unknown as { execute: (input: { path: string }) => Promise<string> };
+      await write.execute({ path: "nur-hier.txt", content: "lokal\n" });
+      check(
+        existsSync(join(sub, "nur-hier.txt")) && !existsSync(join(scopeRoot, "nur-hier.txt")),
+        "writeFile schreibt exakt ins Tab-cwd",
+      );
+      const outside = String(await read.execute({ path: "aussen.txt" }));
+      check(/gibt's nicht|Fehler/i.test(outside), "readFile greift nicht auf das Eltern-Repo zu");
+
+      // Projekt-Index bleibt im Tab-Ordner.
+      const subIndex = new ProjectIndex(sub);
+      check(!subIndex.files().includes("aussen.txt"), "Projekt-Index kennt keine Eltern-Dateien");
+      check(subIndex.files().includes("innen.txt"), "Projekt-Index findet Dateien im Tab-Ordner");
+    } finally {
+      rmSync(scopeRoot, { recursive: true, force: true });
+    }
+  }
+
   // 16) Prompt-Queue & Sub-Agents: Helfer, Rendering und Rollen-Toolsets.
   {
     const queue = [

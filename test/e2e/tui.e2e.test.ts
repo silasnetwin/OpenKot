@@ -943,4 +943,85 @@ try {
   await registry.close();
 }
 
+// l) Unterordner im Eltern-Repo: Sidebar zeigt nur eigene Dateien und die
+//    Werkzeuge arbeiten exakt im Tab-Ordner (nie im übergeordneten Repo).
+const scopeGit = resolveOnPath("git");
+if (scopeGit) {
+  const scopeMock = await startMockOllama();
+  const scope = launch(100, 30, {
+    ollamaMock: scopeMock.url,
+    extraPath: [dirname(scopeGit)],
+    prepare: (work) => {
+      const parent = join(work, "eltern");
+      const sub = join(parent, "unterordner");
+      mkdirSync(sub, { recursive: true });
+      writeFileSync(join(parent, "aussen.txt"), "alt\n");
+      writeFileSync(join(parent, "app.ts"), "const eltern = 1;\n");
+      writeFileSync(join(sub, "innen.txt"), "alt\n");
+      writeFileSync(join(sub, "app.ts"), "const a = 1;\n");
+      const git = (args: string[]): void => {
+        spawnSync(scopeGit, args, { cwd: parent, stdio: "ignore" });
+      };
+      git(["init", "-q"]);
+      git(["config", "user.name", "E2E Test"]);
+      git(["config", "user.email", "e2e@example.test"]);
+      git(["add", "-A"]);
+      git(["commit", "-qm", "init"]);
+      // Beide Ebenen ändern – nur der Unterordner darf seine sehen.
+      writeFileSync(join(parent, "aussen.txt"), "neu von aussen\n");
+      writeFileSync(join(sub, "innen.txt"), "neu innen\n");
+    },
+  });
+  try {
+    await scope.waitFor(() => scope.screen.text.includes("Frage, Aufgabe"), "Unterordner-Chat startet", 15_000);
+
+    // Neuer Ordner: Git-Repo wird standardmäßig gleich mit angelegt.
+    scope.send("/new\r");
+    await scope.waitFor(() => scope.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog öffnet", 8000);
+    scope.send("\x15"); // Ctrl+U leert den Pfad
+    scope.send(join(scope.work, "frisches-projekt") + "\r");
+    await scope.waitFor(
+      () => existsSync(join(scope.work, "frisches-projekt", ".git")),
+      "Neuer Ordner bekommt ein eigenes Git-Repo",
+      10_000,
+    );
+
+    // Unterordner eines Eltern-Repos als Tab öffnen.
+    scope.send("/new\r");
+    await scope.waitFor(() => scope.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog erneut", 8000);
+    scope.send("\x15");
+    scope.send(join(scope.work, "eltern", "unterordner") + "\r");
+    await scope.waitFor(() => scope.screen.text.includes("unterordner"), "Unterordner-Tab ist aktiv", 10_000);
+    // Erst eine Nachricht: die Sidebar mit ▸ ÄNDERUNGEN gibt es nur in der Chat-Ansicht.
+    scope.send("Hallo\r");
+    await scope.waitFor(() => scope.screen.text.includes("KONTEXT"), "Chat-Ansicht zeigt die Sidebar", 10_000);
+    await scope.waitFor(
+      () => scope.screen.text.includes("innen.txt"),
+      "Sidebar zeigt die Änderung des Unterordners",
+      10_000,
+    );
+    check(!scope.screen.text.includes("aussen.txt"), "Sidebar zeigt keine Dateien aus dem Eltern-Repo");
+
+    // editFile arbeitet im Unterordner – die Eltern-Datei bleibt unberührt.
+    scope.send("Bitte bearbeite app.ts\r");
+    await scope.waitFor(
+      () => readFileSync(join(scope.work, "eltern", "unterordner", "app.ts"), "utf8").includes("const a = 2;"),
+      "editFile arbeitet im Unterordner",
+      15_000,
+    );
+    check(
+      readFileSync(join(scope.work, "eltern", "app.ts"), "utf8").includes("const eltern = 1;"),
+      "Eltern-Datei bleibt unverändert",
+    );
+
+    scope.send("\x03");
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+    scope.send("\x03");
+    check((await scope.waitExit(5000)) === 0, "Unterordner-Durchlauf endet sauber");
+  } finally {
+    scope.cleanup();
+    await scopeMock.close();
+  }
+}
+
 console.log(`\n✓ ${checks} E2E-Checks bestanden`);

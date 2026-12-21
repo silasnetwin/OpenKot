@@ -827,10 +827,14 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
 const projectIndexes = new Map<string, ProjectIndex>();
 
 function projectIndexFor(root: string): ProjectIndex {
-  let index = projectIndexes.get(root);
+  // Exakt der Tab-Ordner (nie ein Eltern-Repo) und auf Windows
+  // schreibweisen-unabhängig gecacht – ein Ordner, ein Index.
+  const resolved = resolve(root);
+  const key = process.platform === "win32" ? resolved.toLowerCase() : resolved;
+  let index = projectIndexes.get(key);
   if (!index) {
-    index = new ProjectIndex(root);
-    projectIndexes.set(root, index);
+    index = new ProjectIndex(resolved);
+    projectIndexes.set(key, index);
   }
   return index;
 }

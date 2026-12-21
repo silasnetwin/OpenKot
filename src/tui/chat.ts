@@ -516,7 +516,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let hubPullController: AbortController | null = null;
   let hubResumeAfterConnect = false;
   /** Offener „Neuer Tab“-Prompt: Pfad, gewählte Suggestion und Validierungsfehler. */
-  let newTabPrompt: { value: string; index: number; error: string | null; initProfile: boolean } | null = null;
+  let newTabPrompt: { value: string; index: number; error: string | null; initProfile: boolean; initGit: boolean | null } | null = null;
   /** Offenes /init-Menü: Profil oder AGENTS.md im Projekt anlegen. */
   let initPrompt: { index: number; status: string | null } | null = null;
   /** Offenes Zugriffs-Popup (Klick auf den Pill oder Alt+A). */
@@ -5121,9 +5121,11 @@ Bei Konflikten gilt diese Datei.
   const renderNewTabPrompt = (width: number): string[] => {
     const boxWidth = Math.min(72, Math.max(48, width - 20));
     const inner = boxWidth - 2;
-    const prompt = newTabPrompt ?? { value: "", index: 0, error: null, initProfile: false };
+    const prompt = newTabPrompt ?? { value: "", index: 0, error: null, initProfile: false, initGit: null };
     const folder = resolveFolder(prompt.value);
     const exists = isDirectory(folder);
+    // Neue Ordner bekommen standardmäßig ein eigenes Git-Repo, bestehende nicht.
+    const gitChecked = prompt.initGit ?? !exists;
     const invalid = prompt.error ?? validateProjectFolder(folder);
     const suggestions = projectSuggestions().slice(0, 5);
     const rows: string[] = [
@@ -5142,6 +5144,12 @@ Bei Konflikten gilt diese Datei.
         ` ${prompt.initProfile ? brand.amber("[x]") : chalk.gray("[ ]")} .openkot/-Profil anlegen ${chalk.gray("(Ctrl+R)")}`,
         inner,
       ),
+      padAnsi(
+        ` ${gitChecked ? brand.amber("[x]") : chalk.gray("[ ]")} Git-Repo initialisieren ${chalk.gray("(Ctrl+G)")}${
+          prompt.initGit === null && !exists ? chalk.gray(" · neu") : ""
+        }`,
+        inner,
+      ),
       brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
       ...suggestions.map((suggestion, index) =>
         padAnsi(
@@ -5150,13 +5158,13 @@ Bei Konflikten gilt diese Datei.
         ),
       ),
       brand.hairline(` ${"─".repeat(Math.max(0, inner - 2))}`),
-      padAnsi(chalk.gray(" ↑↓ Vorschlag · Enter öffnet/erstellt · Ctrl+R Profil · Esc abbricht · ~ = Home"), inner),
+      padAnsi(chalk.gray(" ↑↓ Vorschlag · Enter öffnet/erstellt · Ctrl+R Profil · Ctrl+G Git · Esc abbricht · ~ = Home"), inner),
     ];
     return renderBox(" NEUER TAB · PROJEKT ", rows, boxWidth);
   };
 
   const openNewTabPrompt = (): void => {
-    newTabPrompt = { value: cwd, index: 0, error: null, initProfile: false };
+    newTabPrompt = { value: cwd, index: 0, error: null, initProfile: false, initGit: null };
     screen.setOverlay((width) => renderNewTabPrompt(width));
     screen.renderNow();
   };
@@ -5192,6 +5200,12 @@ Bei Konflikten gilt diese Datei.
       case "ctrl-r":
         prompt.initProfile = !prompt.initProfile;
         break;
+      case "ctrl-g": {
+        // Umschalter: Git-Repo beim Öffnen/Anlegen initialisieren.
+        const folderNow = resolveFolder(prompt.value || cwd);
+        prompt.initGit = !(prompt.initGit ?? !isDirectory(folderNow));
+        break;
+      }
       case "enter": {
         const folder = resolveFolder(prompt.value || cwd);
         const invalid = validateProjectFolder(folder);
@@ -5199,7 +5213,8 @@ Bei Konflikten gilt diese Datei.
           prompt.error = invalid;
           break;
         }
-        if (!isDirectory(folder)) {
+        const existed = isDirectory(folder);
+        if (!existed) {
           try {
             mkdirSync(folder, { recursive: true });
           } catch (error) {
@@ -5207,6 +5222,9 @@ Bei Konflikten gilt diese Datei.
             break;
           }
         }
+        // Neues Projekt gleich isolieren: eigenes .git statt Eltern-Repo.
+        const wantGit = prompt.initGit ?? !existed;
+        const gitInit = wantGit && !existsSync(join(folder, ".git")) ? runGit(["init"], folder) : null;
         // Der alte Tab startet neu – seinen Stand vorher sichern.
         maybeSyncContext(activeTab, "/new");
         const createProfile = prompt.initProfile;
@@ -5214,6 +5232,13 @@ Bei Konflikten gilt diese Datei.
         const tab = createTab(folder);
         tabs.push(tab);
         switchTab(tab);
+        if (gitInit) {
+          recorder.line(
+            gitInit.ok
+              ? kot(`Git-Repo angelegt: ${shortenHome(folder)}`)
+              : fail(`Git-Repo konnte nicht angelegt werden: ${gitInit.output.split("\n")[0]}`),
+          );
+        }
         if (createProfile) {
           const profile = createProjectProfile(folder);
           recorder.line(
