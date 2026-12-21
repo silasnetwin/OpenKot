@@ -303,6 +303,19 @@ function startMockOllama(): Promise<MockOllama> {
                 ].join("\n"),
           );
         }
+        // Datei schreiben: relativer Pfad wird gegen das Tab-cwd aufgelöst.
+        if (/schreibe|write/i.test(userText)) {
+          return answer(
+            sinceLastUser.includes("writeFile")
+              ? "Fertig: hello.txt ist geschrieben."
+              : [
+                  "Ich schreibe die Datei.",
+                  "```json",
+                  JSON.stringify([{ name: "writeFile", arguments: { path: "hello.txt", content: "hallo von tab 2\n" } }]),
+                  "```",
+                ].join("\n"),
+          );
+        }
         // Datei bearbeiten: Text-JSON-Tool-Call (wird vom Repair zu echten Calls).
         if (/bearbeite|edit/i.test(userText)) {
           return answer(
@@ -1021,6 +1034,72 @@ if (scopeGit) {
   } finally {
     scope.cleanup();
     await scopeMock.close();
+  }
+}
+
+// m) Zwei Tabs im selben Eltern-Repo: Tab 2 schreibt mit relativem Pfad exakt
+//    in den Unterordner – und die Sidebar zeigt keine Eltern-Dateien.
+const nestedGit = resolveOnPath("git");
+if (nestedGit) {
+  const nestedMock = await startMockOllama();
+  const nested = launch(100, 30, {
+    ollamaMock: nestedMock.url,
+    extraPath: [dirname(nestedGit)],
+    prepare: (work) => {
+      const parent = join(work, "eltern");
+      const child = join(parent, "kind");
+      mkdirSync(child, { recursive: true });
+      writeFileSync(join(parent, "aussen.txt"), "alt\n");
+      const git = (args: string[]): void => {
+        spawnSync(nestedGit, args, { cwd: parent, stdio: "ignore" });
+      };
+      git(["init", "-q"]);
+      git(["config", "user.name", "E2E Test"]);
+      git(["config", "user.email", "e2e@example.test"]);
+      git(["add", "-A"]);
+      git(["commit", "-qm", "init"]);
+      writeFileSync(join(parent, "aussen.txt"), "neu von aussen\n");
+    },
+  });
+  try {
+    await nested.waitFor(() => nested.screen.text.includes("Frage, Aufgabe"), "Zwei-Tab-Chat startet", 15_000);
+    // Tab 2 im Unterordner öffnen (Tab 1 läuft im Elternordner).
+    nested.send("/new\r");
+    await nested.waitFor(() => nested.screen.text.includes("NEUER TAB"), "Neuer-Tab-Dialog öffnet", 8000);
+    nested.send("\x15");
+    nested.send(join(nested.work, "eltern", "kind") + "\r");
+    await nested.waitFor(() => nested.screen.text.includes("kind"), "Unterordner-Tab ist aktiv", 10_000);
+
+    const promptCount = nestedMock.prompts().length;
+    nested.send("Bitte schreibe hello.txt\r");
+    await nested.waitFor(
+      () => existsSync(join(nested.work, "eltern", "kind", "hello.txt")),
+      "writeFile schreibt relativ in den Tab-Ordner",
+      15_000,
+    );
+    check(!existsSync(join(nested.work, "eltern", "hello.txt")), "writeFile legt nichts im Eltern-Ordner an");
+    await nested.waitFor(() => nestedMock.prompts().length > promptCount, "Modell wurde befragt", 8000);
+    const normalizedPrompts = nestedMock
+      .prompts()
+      .slice(promptCount)
+      .map((prompt) => prompt.replace(/\\\\/g, "\\"));
+    check(
+      normalizedPrompts.some((prompt) =>
+        prompt.includes(`Aktuelles Projektverzeichnis: ${join(nested.work, "eltern", "kind")}`),
+      ),
+      "System-Prompt nennt das Projektverzeichnis des aktiven Tabs",
+    );
+    await nested.waitFor(() => nested.screen.text.includes("KONTEXT"), "Chat-Ansicht zeigt die Sidebar", 10_000);
+    await nested.waitFor(() => nested.screen.text.includes("hello.txt"), "Sidebar zeigt die neue Datei", 10_000);
+    check(!nested.screen.text.includes("aussen.txt"), "Sidebar zeigt keine Dateien aus dem Eltern-Repo");
+
+    nested.send("\x03");
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 300));
+    nested.send("\x03");
+    check((await nested.waitExit(5000)) === 0, "Zwei-Tab-Durchlauf endet sauber");
+  } finally {
+    nested.cleanup();
+    await nestedMock.close();
   }
 }
 

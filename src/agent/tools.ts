@@ -93,7 +93,9 @@ const MAX_COMMAND_OUTPUT = 12_000;
 const IGNORED_DIRS = [".git", "node_modules", ".tools", "bin", "obj", "dist", "build"];
 
 /** Löst Pfade auf: relativ zum cwd, absolute Pfade bleiben, `~` wird zum Home. */
-function resolveInCwd(cwd: string, path: string): string {
+function resolvePath(cwd: string, path: string): string {
+  // Jeder relative Pfad wird zwingend gegen das cwd des aktiven Tabs aufgelöst –
+  // nie gegen process.cwd() oder ein Eltern-Repo.
   let raw = path.trim();
   if (raw === "~") raw = homedir();
   else if (raw.startsWith("~/") || raw.startsWith("~\\")) raw = resolve(homedir(), raw.slice(2));
@@ -156,7 +158,7 @@ interface PathResolution {
  * wird er gegen git ls-files abgeglichen (exakter Suffix, sonst Teilstring).
  */
 function resolveExistingPath(cwd: string, requested: string): PathResolution {
-  const direct = resolveInCwd(cwd, requested);
+  const direct = resolvePath(cwd, requested);
   if (existsSync(direct)) return { path: direct };
 
   const normalized = requested.replace(/\\/g, "/").replace(/^\.\//, "");
@@ -166,7 +168,7 @@ function resolveExistingPath(cwd: string, requested: string): PathResolution {
   const exact = files.filter((file) => file === normalized || file.endsWith(`/${normalized}`));
   const matches = exact.length > 0 ? exact : files.filter((file) => file.includes(normalized));
 
-  if (matches.length === 1) return { path: resolveInCwd(cwd, matches[0]) };
+  if (matches.length === 1) return { path: resolvePath(cwd, matches[0]) };
   if (matches.length > 1) {
     const shown = matches.slice(0, 10).join(", ");
     return {
@@ -348,7 +350,7 @@ function makeWriteFileTool(runtime: ToolRuntime) {
       content: z.string().describe("Kompletter neuer Inhalt"),
     }),
     execute: async ({ path, content }) => {
-      let abs = resolveInCwd(runtime.cwd, path);
+      let abs = resolvePath(runtime.cwd, path);
       if (!existsSync(abs)) {
         // Vielleicht war der Pfad unvollständig gemeint – aber niemals raten, wenn es mehrdeutig ist.
         const resolution = resolveExistingPath(runtime.cwd, path);
@@ -736,7 +738,7 @@ function searchWithRepoFiles(
   const results: string[] = [];
   for (const file of files) {
     if (isIgnoredPath(file)) continue;
-    const abs = resolveInCwd(runtime.cwd, file);
+    const abs = resolvePath(runtime.cwd, file);
     if (!abs.toLowerCase().startsWith(target.toLowerCase())) continue;
     const normalized = file.replace(/\\/g, "/");
     if (globRegex && !globRegex.test(normalized) && !globRegex.test(normalized.split("/").pop() ?? "")) continue;
@@ -768,7 +770,7 @@ function makeSearchCodeTool(runtime: ToolRuntime) {
       // Schema bewusst ohne Maximum (Provider-Schema-Checks wie Groq lehnen sonst ab);
       // die harte Grenze gilt nur intern.
       const limit = Math.min(200, Math.max(1, maxResults ?? 50));
-      const target = path ? resolveInCwd(runtime.cwd, path) : runtime.cwd;
+      const target = path ? resolvePath(runtime.cwd, path) : runtime.cwd;
       if (!existsSync(target)) {
         const resolution = resolveExistingPath(runtime.cwd, path ?? "");
         return `Fehler: ${resolution.message ?? `gibt's nicht: ${path}`}`;
@@ -1050,7 +1052,7 @@ function makeRunCommandTool(runtime: ToolRuntime) {
       timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout in s (default 120)"),
     }),
     execute: async ({ command, cwd: subdir, timeoutSeconds = 120 }) => {
-      const workdir = subdir ? resolveInCwd(runtime.cwd, subdir) : runtime.cwd;
+      const workdir = subdir ? resolvePath(runtime.cwd, subdir) : runtime.cwd;
       if (!existsSync(workdir)) return `Fehler: Verzeichnis gibt's nicht: ${subdir}`;
 
       runtime.notify(`${accent("$")} ${bold(command)}${subdir ? hint(`  (in ${subdir})`) : ""}`);

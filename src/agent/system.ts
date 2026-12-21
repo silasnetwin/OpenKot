@@ -98,7 +98,7 @@ export function baseSystemPrompt(
 - Beispiel: auf „hi“ → „Hallo. Woran arbeiten wir?“.`;
 
   return `Du bist openKot (ok) – ein extrem präziser Coding-Agent im Terminal.
-Arbeitsverzeichnis: ${cwd}
+Aktuelles Projektverzeichnis: ${cwd}
 Antworte auf Deutsch, per Du. Markdown ist erlaubt (Code in Fences).
 
 ${toneBlock}
