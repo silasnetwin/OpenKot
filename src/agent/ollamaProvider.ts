@@ -113,6 +113,20 @@ function toolResultText(output: ToolResultPromptPart["output"]): string {
   }
 }
 
+/** Tool-Argumente kommen im Provider-Format als JSON-String – Ollama will ein Objekt. */
+function toolArguments(input: unknown): Record<string, unknown> {
+  if (input && typeof input === "object") return input as Record<string, unknown>;
+  if (typeof input === "string") {
+    try {
+      const parsed = JSON.parse(input) as unknown;
+      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
 /** AI-SDK-Prompt → Ollama-Nachrichten (System, User/Bilder, Assistant/Tool-Calls, Tool-Results). */
 export function toOllamaMessages(prompt: LanguageModelV4Prompt): OllamaMessage[] {
   const out: OllamaMessage[] = [];
@@ -140,7 +154,7 @@ export function toOllamaMessages(prompt: LanguageModelV4Prompt): OllamaMessage[]
       for (const part of message.content) {
         if (part.type === "text") texts.push(part.text);
         else if (part.type === "tool-call") {
-          calls.push({ function: { name: part.toolName, arguments: (part.input ?? {}) as Record<string, unknown> } });
+          calls.push({ function: { name: part.toolName, arguments: toolArguments(part.input) } });
         }
         // Reasoning-Parts werden bewusst nicht zurückgeschickt – spart Tokens.
       }
@@ -362,20 +376,39 @@ export class OllamaChatModel implements LanguageModelV4 {
         controller.enqueue({ type: "stream-start", warnings: [] });
         let buffer = "";
         let textStarted = false;
+        let textId = "text-0";
+        let textBlocks = 0;
         let sawToolCalls = false;
         let toolCounter = 0;
         let finalChunk: OllamaChatChunk | undefined;
 
+        /**
+         * Textblöcke sauber trennen: Ein Tool-Call beendet den laufenden
+         * Textblock, danach beginnt ein neuer – nie zwei Segmente ohne
+         * text-start/text-end zusammenhängen.
+         */
+        const startText = (): void => {
+          if (textStarted) return;
+          textId = `text-${textBlocks++}`;
+          textStarted = true;
+          controller.enqueue({ type: "text-start", id: textId });
+        };
+
+        const endText = (): void => {
+          if (!textStarted) return;
+          controller.enqueue({ type: "text-end", id: textId });
+          textStarted = false;
+        };
+
         const emitText = (value: string): void => {
           if (!value) return;
-          if (!textStarted) {
-            controller.enqueue({ type: "text-start", id: "text-0" });
-            textStarted = true;
-          }
-          controller.enqueue({ type: "text-delta", id: "text-0", delta: value });
+          startText();
+          controller.enqueue({ type: "text-delta", id: textId, delta: value });
         };
 
         const emitToolCall = (name: string, args: string): void => {
+          // Tool-Call beginnt: Textblock abschließen (eigener Block danach).
+          endText();
           sawToolCalls = true;
           const id = `ollama-call-${toolCounter++}-${Date.now().toString(36)}`;
           controller.enqueue({ type: "tool-input-start", id, toolName: name });
@@ -444,6 +477,9 @@ export class OllamaChatModel implements LanguageModelV4 {
             drainPending(false);
           }
           for (const call of chunk.message?.tool_calls ?? []) {
+            // Vorher gestreamten Text vollständig ausgeben und den Block
+            // beenden – der Tool-Call beginnt einen neuen Abschnitt.
+            drainPending(true);
             emitToolCall(toolNameOf(call), toolArgsOf(call));
           }
           if (chunk.done) finalChunk = chunk;
@@ -463,7 +499,7 @@ export class OllamaChatModel implements LanguageModelV4 {
           }
           if (buffer.trim()) handleLine(buffer);
           drainPending(true);
-          if (textStarted) controller.enqueue({ type: "text-end", id: "text-0" });
+          endText();
           controller.enqueue({
             type: "finish",
             finishReason: finishReason(finalChunk?.done_reason, sawToolCalls),
@@ -471,6 +507,13 @@ export class OllamaChatModel implements LanguageModelV4 {
           });
           controller.close();
         } catch (error) {
+          // Offenen Textblock abschließen, damit der Fehler nicht als
+          // unvollständiger Stream-Teil hängen bleibt.
+          try {
+            endText();
+          } catch {
+            // Controller schon geschlossen – egal.
+          }
           if (options.abortSignal?.aborted) controller.error(error);
           else {
             controller.enqueue({ type: "error", error });

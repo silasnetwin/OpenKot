@@ -2027,7 +2027,8 @@ try {
         role: "assistant",
         content: [
           { type: "text", text: "Ich lese." },
-          { type: "tool-call", toolCallId: "c1", toolName: "readFile", input: { path: "a.ts" } },
+          { type: "tool-call", toolCallId: "c1", toolName: "readFile", input: '{"path":"a.ts"}' },
+          { type: "tool-call", toolCallId: "c2", toolName: "readFile", input: "kein-json" },
         ],
       },
       {
@@ -2038,6 +2039,14 @@ try {
     check(mapped[0].role === "system" && mapped[0].content === "System", "Ollama: System-Message bleibt System");
     check(mapped[1].images?.length === 1 && mapped[1].content.includes("Zeig das Bild"), "Ollama: Bild wird zu images[]");
     check(mapped[2].tool_calls?.[0]?.function.name === "readFile", "Ollama: Tool-Calls werden gemappt");
+    check(
+      JSON.stringify(mapped[2].tool_calls?.[0]?.function.arguments) === '{"path":"a.ts"}',
+      "Ollama: JSON-String-Argumente werden ein echtes Objekt",
+    );
+    check(
+      JSON.stringify(mapped[2].tool_calls?.[1]?.function.arguments) === "{}",
+      "Ollama: kaputte Argumente werden zu einem leeren Objekt",
+    );
     check(
       mapped[3].role === "tool" && mapped[3].content === "inhalt" && mapped[3].tool_name === "readFile",
       "Ollama: Tool-Ergebnis wird Tool-Message",
@@ -3246,6 +3255,50 @@ try {
       check(
         !parts.some((part) => part.type === "text-delta" && String(part.delta).includes("```")),
         "Streaming: Tool-Block bleibt aus dem sichtbaren Text",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // ── Ollama-Streaming: Textblöcke um Tool-Calls sauber getrennt ──────
+  {
+    const originalFetch = globalThis.fetch;
+    const streamBody =
+      [
+        JSON.stringify({ message: { content: "Vorher. " }, done: false }),
+        JSON.stringify({
+          message: { tool_calls: [{ function: { name: "readFile", arguments: { path: "a.ts" } } }] },
+          done: false,
+        }),
+        JSON.stringify({ message: { content: "Nachher." }, done: false }),
+        JSON.stringify({ done: true, done_reason: "stop" }),
+      ].join("\n") + "\n";
+    globalThis.fetch = (async () =>
+      new Response(streamBody, { status: 200, headers: { "content-type": "application/x-ndjson" } })) as typeof fetch;
+    try {
+      const model = createOllamaChatModel("qwen2.5-coder:7b", { baseURL: "http://127.0.0.1:11434" });
+      const result = await model.doStream({
+        prompt: [{ role: "user", content: [{ type: "text", text: "lies a.ts" }] }],
+      } as never);
+      const parts: Array<Record<string, unknown>> = [];
+      const reader = result.stream.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        parts.push(value as unknown as Record<string, unknown>);
+      }
+      const startIds = parts.filter((part) => part.type === "text-start").map((part) => part.id);
+      const endIds = parts.filter((part) => part.type === "text-end").map((part) => part.id);
+      check(startIds.join(",") === "text-0,text-1", "Streaming: nach dem Tool-Call beginnt ein neuer Textblock");
+      check(endIds.join(",") === "text-0,text-1", "Streaming: jeder Textblock wird geschlossen");
+      const before = parts.findIndex((part) => part.type === "text-delta" && String(part.delta).includes("Vorher"));
+      const call = parts.findIndex((part) => part.type === "tool-call");
+      const after = parts.findIndex((part) => part.type === "text-delta" && String(part.delta).includes("Nachher"));
+      check(before >= 0 && call > before && after > call, "Streaming: Reihenfolge Text, Tool, Text");
+      check(
+        parts.findIndex((part) => part.type === "text-end" && part.id === "text-0") < call,
+        "Streaming: Textblock endet vor dem Tool-Call",
       );
     } finally {
       globalThis.fetch = originalFetch;

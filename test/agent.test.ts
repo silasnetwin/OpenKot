@@ -468,6 +468,39 @@ try {
     check(session.history.length === 0, "clear leert den Verlauf");
   }
 
+  // 6b) Mehrstufiger Tool-Workflow: lesen, schreiben, Befehl, Antwort
+  {
+    const chainDir = mkdtempSync(join(tmpdir(), "ok-chain-"));
+    try {
+      writeFileSync(join(chainDir, "kette.ts"), "export const wert = 1;\n");
+      const runtime = {
+        cwd: chainDir,
+        confirm: async () => "yes" as const,
+        notify: () => undefined,
+      } as unknown as ToolRuntime;
+      const chainTools = createAgentTools("full", runtime);
+      const chainModel = new MockLanguageModelV4({
+        doStream: [
+          toolStream("readFile", { path: "kette.ts" }, "call-1"),
+          toolStream("writeFile", { path: "kette.ts", content: "export const wert = 2;\n" }, "call-2"),
+          toolStream("runCommand", { command: 'node -e "process.exit(0)"' }, "call-3"),
+          textStream("Kette fertig."),
+        ],
+      });
+      const chainSession = new AgentSession({ model: chainModel, system: "test", tools: chainTools });
+      const chainAnswer = await chainSession.runTurn("mach die Kette");
+      check(chainAnswer === "Kette fertig.", "Mehrstufiger Workflow endet mit der Modellantwort");
+      check(
+        readFileSync(join(chainDir, "kette.ts"), "utf8") === "export const wert = 2;\n",
+        "Mehrstufiger Workflow schreibt die Datei",
+      );
+      const toolResults = chainSession.history.filter((message) => message.role === "tool");
+      check(toolResults.length >= 3, "Alle Tool-Ergebnisse bleiben im Verlauf");
+    } finally {
+      rmSync(chainDir, { recursive: true, force: true });
+    }
+  }
+
   // 7) Diff-Renderer
   {
     const diff = renderDiff("x.txt", "a\nb\nc\n", "a\nB\nc\nd\n");
