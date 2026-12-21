@@ -63,6 +63,7 @@ import {
 } from "../src/agent/plan.js";
 import { createAgentTools, structureOutline, type ToolRuntime } from "../src/agent/tools.js";
 import { createEditFileGuard, EDIT_FILE_STOP_HINT } from "../src/agent/editGuard.js";
+import { clipboardCandidates, copyToClipboard, osc52Sequence } from "../src/lib/clipboard.js";
 import { MINI_MCP_SERVER_SCRIPT } from "./helpers/miniMcpServer.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
@@ -4082,6 +4083,54 @@ try {
       extractCommitMessage("\u001b[32mdocs: readme\u001b[0m") === "docs: readme",
       "ANSI-Codes werden aus der Commit-Message entfernt",
     );
+  }
+
+  // ── Zwischenablage: stdin bleibt Pipe, vollständiger Text, OSC-52-Fallback ──
+  {
+    const calls: Array<{ command: string; args: string[]; options: Record<string, unknown> }> = [];
+    const successSpawn = ((command: string, args: string[], options: Record<string, unknown>) => {
+      calls.push({ command, args, options });
+      return { status: 0, error: undefined, stdout: "", stderr: "" };
+    }) as never;
+    const text = "Hallo äöü ß\nZeile 2: const a = 1;";
+    check(copyToClipboard(text, { platform: "win32", spawnImpl: successSpawn, isTty: false }), "Kopieren meldet echten Erfolg");
+    check(/powershell(\.exe)?$/i.test(calls[0]?.command ?? ""), "Windows kopiert zuerst über PowerShell");
+    check(calls[0]?.options.input === text, "Der vollständige Text geht an den Prozess");
+    check(
+      JSON.stringify(calls[0]?.options.stdio) === JSON.stringify(["pipe", "pipe", "pipe"]),
+      "stdin bleibt ausdrücklich eine Pipe (procHook kann nichts auf ignore setzen)",
+    );
+    const script = Buffer.from(calls[0]?.args.at(-1) ?? "", "base64").toString("utf16le");
+    check(script.includes("Set-Clipboard") && script.includes("UTF8"), "PowerShell-Skript setzt UTF-8 und Set-Clipboard");
+
+    // Fehlschlag: OSC 52 als Fallback – nur wenn ein Terminal da ist.
+    const osc: string[] = [];
+    const failingSpawn = (() => ({ status: 1, error: undefined })) as never;
+    check(
+      copyToClipboard("ümlaut", {
+        platform: "win32",
+        spawnImpl: failingSpawn,
+        isTty: true,
+        writeOsc52: (sequence) => {
+          osc.push(sequence);
+          return true;
+        },
+      }),
+      "OSC-52-Fallback meldet Erfolg",
+    );
+    check(
+      osc[0] === `\x1b]52;c;${Buffer.from("ümlaut", "utf8").toString("base64")}\x07`,
+      "OSC 52 enthält den Text als Base64",
+    );
+    check(
+      !copyToClipboard("x", { platform: "win32", spawnImpl: failingSpawn, isTty: false }),
+      "Ohne Terminal und ohne Prozess gibt es einen ehrlichen Fehlerstatus",
+    );
+    check(
+      clipboardCandidates("darwin")[0][0] === "pbcopy" && clipboardCandidates("linux")[0][0] === "wl-copy",
+      "macOS und Linux nutzen ihre eigenen Werkzeuge",
+    );
+    check(osc52Sequence("ä").includes(Buffer.from("ä", "utf8").toString("base64")), "OSC 52 kodiert UTF-8 als Base64");
   }
 
   // ── Sessions: crash-sicheres Speichern (Temp-Datei + atomares Umbenennen) ──

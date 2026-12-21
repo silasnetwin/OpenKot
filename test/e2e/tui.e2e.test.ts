@@ -307,7 +307,7 @@ function startMockOllama(): Promise<MockOllama> {
         if (/bearbeite|edit/i.test(userText)) {
           return answer(
             sinceLastUser.includes("editFile")
-              ? "Fertig 🌭: app.ts ist bearbeitet."
+              ? "Fertig 🌭: app.ts ist bearbeitet – schön für äöü ß."
               : [
                   "Ich plane kurz und bearbeite dann die Datei. Fang an:",
                   "```json",
@@ -661,6 +661,36 @@ try {
   );
   // Auf das Ende des Verify-Laufs warten, bevor /undo den Turn abbaut.
   await new Promise((resolvePromise) => setTimeout(resolvePromise, 1200));
+
+  // [Kopieren]-Pill: der echte Nachrichtentext landet in der Zwischenablage.
+  if (process.platform === "win32") {
+    const copyRow = coding.screen.lines.findLastIndex((line) => line.includes("[Kopieren]"));
+    check(copyRow >= 0, "Antwort-Pills sind gerendert");
+    if (copyRow >= 0) {
+      const copyColumn = coding.screen.lines[copyRow].indexOf("Kopieren");
+      // Linksklick (SGR-Maus) mitten auf die Pill.
+      coding.send(`\x1b[<0;${copyColumn + 2};${copyRow + 1}M\x1b[<0;${copyColumn + 2};${copyRow + 1}m`);
+    }
+    await coding.waitFor(() => coding.screen.text.includes("✓ Kopiert"), "Kopieren wird bestätigt", 8000);
+    const powershell = join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32",
+      "WindowsPowerShell",
+      "v1.0",
+      "powershell.exe",
+    );
+    // Über eine UTF-8-Datei lesen: PowerShell-stdout würde Umlaute verfälschen.
+    const clipFile = join(coding.home, "clipboard.txt");
+    spawnSync(
+      powershell,
+      ["-NoProfile", "-NonInteractive", "-Command", `Get-Clipboard | Out-File -Encoding utf8 '${clipFile}'`],
+      { encoding: "utf8" },
+    );
+    const clipboardText = existsSync(clipFile) ? readFileSync(clipFile, "utf8") : "";
+    check(clipboardText.includes("app.ts ist bearbeitet"), "Kopierte Antwort liegt wirklich in der Zwischenablage");
+    check(clipboardText.includes("schön für äöü ß"), "Umlaute kommen verlustfrei an");
+  }
+
   coding.send("/undo\r");
   await coding.waitFor(() => coding.screen.text.includes("Dateiänderung"), "/undo fragt nach Datei-Rücksetzung", 8000);
   coding.send("\r");
