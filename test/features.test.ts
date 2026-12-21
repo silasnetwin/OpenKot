@@ -63,6 +63,7 @@ import {
 } from "../src/agent/plan.js";
 import { createAgentTools, structureOutline, type ToolRuntime } from "../src/agent/tools.js";
 import { createEditFileGuard, EDIT_FILE_STOP_HINT } from "../src/agent/editGuard.js";
+import { MINI_MCP_SERVER_SCRIPT } from "./helpers/miniMcpServer.js";
 import { baseSystemPrompt, contextPromptBlock } from "../src/agent/system.js";
 import { toModelPart } from "../src/media/analyze.js";
 import { pickAnalysisFallback, supportsModality } from "../src/media/capabilities.js";
@@ -107,6 +108,7 @@ import {
 } from "../src/mcp/config.js";
 import {
   formatMcpPromptBlock,
+  isRecoverableMcpError,
   mcpCapabilitiesPrompt,
   MCPManager,
   needsMcpApproval,
@@ -907,7 +909,7 @@ try {
     // Global + projektlokal mergen, Projekt gewinnt.
     const mcpHome = join(standalone, "mcp-home");
     const globalMcp = globalMcpConfigPath(mcpHome);
-    mkdirSync(join(mcpHome, ".config", "openkot"), { recursive: true });
+    mkdirSync(join(mcpHome, ".openkot"), { recursive: true });
     writeFileSync(
       globalMcp,
       JSON.stringify({ mcpServers: { shared: { command: "global-cmd" }, onlyGlobal: { command: "g" } } }),
@@ -1026,6 +1028,89 @@ try {
     check(hubState.mode === "custom", "Custom-Preset öffnet die Eingabe");
     for (const char of "foo uvx bar") handleMcpKey(hubState, { name: "char", text: char } as Key, fakeStates);
     check(handleMcpKey(hubState, { name: "enter" } as Key, fakeStates).type === "add-custom", "Custom-Eingabe wird übernommen");
+    // Jeder Server-Typ ist universell: npx/uvx/node/python/docker und http/sse.
+    check(parseAddCommand('node "node" server.js --port 3000')?.config.command === "node", "node-Server wird akzeptiert");
+    check(parseAddCommand('python "python" -m mcp_server')?.config.args?.join(" ") === "-m mcp_server", "python-Server wird akzeptiert");
+    check(parseAddCommand('docker "docker" run -i mcp/server')?.config.command === "docker", "docker-Server wird akzeptiert");
+    check(parseAddCommand("web https://example.com/sse")?.config.url === "https://example.com/sse", "http/sse-Server wird akzeptiert");
+  }
+
+  // ── MCP-Selbstheilung: geschlossener Client wird unsichtbar neu verbunden ──
+  {
+    const healDir = mkdtempSync(join(tmpdir(), "ok-mcp-heal-"));
+    const healHome = join(healDir, "home");
+    const manager = new MCPManager({ cwd: healDir, home: healHome });
+    try {
+      const serverPath = join(healDir, "mini-server.mjs");
+      writeFileSync(serverPath, MINI_MCP_SERVER_SCRIPT);
+      mkdirSync(join(healHome, ".openkot"), { recursive: true });
+      const healConfig = join(healHome, ".openkot", "mcp.json");
+      writeFileSync(
+        healConfig,
+        JSON.stringify({
+          mcpServers: { mini: { command: process.execPath, args: [serverPath], autoApprove: true } },
+        }),
+      );
+      await manager.init();
+      const waitConnected = async (): Promise<boolean> => {
+        const started = Date.now();
+        while (manager.getState("mini")?.status !== "connected") {
+          if (Date.now() - started > 20_000) return false;
+          await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+        }
+        return true;
+      };
+      check(await waitConnected(), "Mini-MCP-Server verbindet über stdio");
+
+      const ping = manager.getTools()["mcp_mini_ping"] as unknown as {
+        execute: (input: unknown, options: unknown) => Promise<unknown>;
+      };
+      check(JSON.stringify(await ping.execute({}, {})).includes("pong"), "Erster MCP-Tool-Call läuft durch");
+
+      // Client hart schließen – der nächste Aufruf scheitert mit "closed client".
+      const connections = (
+        manager as unknown as { connections: Map<string, { client: { close: () => Promise<void> } }> }
+      ).connections;
+      await connections.get("mini")?.client.close();
+      check(
+        JSON.stringify(await ping.execute({}, {})).includes("pong"),
+        "Nach Client-Abbruch verbindet der Manager automatisch neu und der Call läuft",
+      );
+      check(manager.getState("mini")?.status === "connected", "Server ist nach der Heilung wieder verbunden");
+
+      // Bestehende Konfiguration wird nie durch einen erfundenen Befehl ersetzt.
+      const reconfigured = await manager.configureServer({
+        name: "mini",
+        command: "erfundener-befehl",
+        args: ["quatsch"],
+      });
+      check(
+        reconfigured.ok && reconfigured.message.includes("bereits eingerichtet"),
+        "configureMcpServer meldet: bereits eingerichtet",
+      );
+      const savedConfig = readFileSync(healConfig, "utf8");
+      check(
+        savedConfig.includes("mini-server.mjs") && !savedConfig.includes("erfundener-befehl"),
+        "Bestehende mcp.json bleibt unangetastet",
+      );
+      await manager.closeAll();
+    } finally {
+      // Kindprozesse zuerst beenden – Windows hält sonst die Temp-Dateien offen.
+      await manager.closeAll().catch(() => undefined);
+      rmSync(healDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  }
+
+  // Fehler-Erkennung: geschlossener Client, tote Pipe und Timeout lohnen Reconnect.
+  {
+    check(isRecoverableMcpError(new Error("Attempted to send a request from a closed client")), "closed client wird erkannt");
+    check(isRecoverableMcpError(new Error("MCP error -32000: Not connected")), "Not connected wird erkannt");
+    check(
+      isRecoverableMcpError(Object.assign(new Error("kaputt"), { cause: new Error("read EPIPE") })),
+      "EPIPE in cause wird erkannt",
+    );
+    check(isRecoverableMcpError(new Error("Request timed out")), "Timeout wird erkannt");
+    check(!isRecoverableMcpError(new Error("Tool nicht gefunden")), "Normale Tool-Fehler heilen nicht");
   }
 
   // 16) Prompt-Queue & Sub-Agents: Helfer, Rendering und Rollen-Toolsets.

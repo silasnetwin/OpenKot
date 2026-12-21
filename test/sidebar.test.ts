@@ -1995,6 +1995,18 @@ function check(condition: boolean, label: string): void {
       "Vorgebundener spawn mit stdio inherit verliert die Konsole",
     );
 
+    // MCP-stdio braucht stdin als Pipe – explizite Pipes bleiben unangetastet.
+    const mcpChild = capturedSpawn(process.execPath, ["-e", "process.exit(0)", "proto-mcp"], {
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    mcpChild.stdin?.end();
+    await new Promise<void>((resolve) => mcpChild.on("exit", () => resolve()));
+    const mcpLine =
+      readFileSync(logPath, "utf8")
+        .split(/\r?\n/)
+        .find((line) => line.includes("proto-mcp")) ?? "";
+    check(mcpLine.includes("stdio=pipe,pipe,pipe"), "MCP-stdio behält stdin als Pipe (kein ignore)");
+
     for (let i = 0; i < 60; i++) childProcess.spawnSync(process.execPath, ["-e", "process.exit(0)"]);
     check(readFileSync(logPath, "utf8").trim().split(/\r?\n/).length === 50, "Diagnose-Log rotiert auf max. 50 Zeilen");
   } finally {

@@ -88,13 +88,42 @@ interface McpConnection {
   client: MCPClient;
   transport: MCPTransport;
   tools: ToolSet;
+  /** Ungewrappte Tool-Definitionen nach präfixiertem Namen – für den Reconnect-Retry. */
+  raw: Record<string, unknown>;
 }
 
 const MAX_TOOL_NAME = 64;
 const RECONNECT_DELAYS_MS = [5_000, 15_000, 45_000];
 
+/**
+ * Fehlertexte, nach denen ein MCP-Aufruf einen Reconnect lohnt: geschlossener
+ * Client, tote Pipe, abgerissene Verbindung oder ein Timeout.
+ */
+const RECOVERABLE_CALL_ERROR =
+  /closed client|not connected|epipe|err_stream_destroyed|socket hang up|econnreset|etimedout|timeout|timed out|connection (?:closed|lost)/i;
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** Fehlertext inkl. cause-Kette (MCP-SDK verpackt die Ursache oft). */
+function errorChainText(error: unknown, depth = 0): string {
+  if (error === null || error === undefined || depth > 4) return "";
+  if (typeof error === "string") return error;
+  if (error instanceof Error) {
+    const cause = (error as { cause?: unknown }).cause;
+    return [error.message, errorChainText(cause, depth + 1)].filter(Boolean).join(" ");
+  }
+  try {
+    return JSON.stringify(error);
+  } catch {
+    return String(error);
+  }
+}
+
+/** Lohnt ein automatischer Reconnect (Client geschlossen, Pipe tot, Timeout)? */
+export function isRecoverableMcpError(error: unknown): boolean {
+  return RECOVERABLE_CALL_ERROR.test(errorChainText(error));
 }
 
 /** Fehlertext plus letzte stderr-Zeile – so sieht man sofort, warum ein Server crasht. */
@@ -174,6 +203,8 @@ export class MCPManager {
   private pending = new Map<string, Promise<void>>();
   private approvedServers = new Set<string>();
   private reconnectTimers = new Map<string, NodeJS.Timeout>();
+  /** Laufende Selbstheilungs-Versuche je Server (parallele Aufrufe teilen sich einen). */
+  private healing = new Map<string, Promise<boolean>>();
   private toolset: ToolSet = {};
   private closed = false;
   /** Erhöht sich bei reload/close – alte Verbindungsversuche werden verworfen. */
@@ -307,18 +338,24 @@ export class MCPManager {
         await client.close().catch(() => {});
         return;
       }
-      const prefixed: ToolSet = {};
+      const prefixedTools: ToolSet = {};
+      const rawToolsByName: Record<string, unknown> = {};
       const names: string[] = [];
       for (const [toolName, definition] of Object.entries(rawTools)) {
         names.push(toolName);
         // Schema vor dem AI SDK bereinigen: propertyNames/$schema raus.
-        prefixed[prefixedToolName(name, toolName, Object.keys(prefixed))] = this.wrapTool(
-          name,
-          toolName,
-          sanitizeToolDefinition(definition),
-        );
+        const clean = sanitizeToolDefinition(definition);
+        const prefixed = prefixedToolName(name, toolName, Object.keys(prefixedTools));
+        // Roh-Version behalten: der Reconnect-Retry ruft sie direkt auf.
+        rawToolsByName[prefixed] = clean;
+        prefixedTools[prefixed] = this.wrapTool(name, toolName, prefixed, clean);
       }
-      this.connections.set(name, { client, transport: transport ?? ({} as MCPTransport), tools: prefixed });
+      this.connections.set(name, {
+        client,
+        transport: transport ?? ({} as MCPTransport),
+        tools: prefixedTools,
+        raw: rawToolsByName,
+      });
       state.status = "connected";
       state.tools = names;
       state.error = null;
@@ -345,13 +382,12 @@ export class MCPManager {
     }
   }
 
-  /** Kurze Bestätigung vor externen MCP-Tool-Calls (oder autoApprove). */
-  private wrapTool(server: string, toolName: string, definition: object): ToolSet[string] {
-    // Die konkreten Tool-Generics sind pro Server unterschiedlich – hier zählt
-    // nur: bestätigen, dann unverändert ausführen.
-    const original = (definition as { execute?: (input: unknown, options: unknown) => Promise<unknown> })
-      .execute;
-    if (!original) return definition as ToolSet[string];
+  /**
+   * Kurze Bestätigung vor externen MCP-Tool-Calls (oder autoApprove) und
+   * Selbstheilung: Ist der Client geschlossen oder die Pipe tot, wird der
+   * Server neu verbunden und der Aufruf genau einmal wiederholt.
+   */
+  private wrapTool(server: string, toolName: string, prefixedName: string, definition: object): ToolSet[string] {
     const wrapped = {
       ...definition,
       execute: async (input: unknown, options: unknown): Promise<unknown> => {
@@ -367,10 +403,44 @@ export class MCPManager {
           if (choice === "no") throw new Error(`MCP-Tool ${server}/${toolName} wurde nicht bestätigt.`);
           if (choice === "always") this.approvedServers.add(server);
         }
-        return original(input, options);
+        const call = async (): Promise<unknown> => {
+          const raw = this.connections.get(server)?.raw[prefixedName] as
+            | { execute?: (value: unknown, opts: unknown) => Promise<unknown> }
+            | undefined;
+          if (!raw?.execute) throw new Error(`MCP-Server ${server} ist nicht verbunden.`);
+          return raw.execute(input, options);
+        };
+        try {
+          return await call();
+        } catch (error) {
+          // Unsichtbare Reparatur: neu verbinden und genau einmal wiederholen.
+          if (!isRecoverableMcpError(error) || !(await this.heal(server))) throw error;
+          return call();
+        }
       },
     };
     return wrapped as unknown as ToolSet[string];
+  }
+
+  /**
+   * Verbindung eines Servers sauber neu aufbauen (aus der bestehenden
+   * mcp.json-Konfiguration, inkl. Tool-Sync). Parallele Aufrufe teilen sich
+   * einen Versuch; true = Server ist wieder verbunden.
+   */
+  private heal(server: string): Promise<boolean> {
+    const running = this.healing.get(server);
+    if (running) return running;
+    const state = this.servers.get(server);
+    if (!state || !state.config.enabled || this.closed) return Promise.resolve(false);
+    const attempt = (async () => {
+      await this.closeConnection(server);
+      await this.connect(server);
+      return this.servers.get(server)?.status === "connected";
+    })()
+      .catch(() => false)
+      .finally(() => this.healing.delete(server));
+    this.healing.set(server, attempt);
+    return attempt;
   }
 
   private rebuildToolset(): void {
@@ -498,6 +568,28 @@ export class MCPManager {
       message: "",
     };
     if (!name || !command) return { ...empty, message: "name und command dürfen nicht leer sein." };
+
+    // Bestehende Server schützen: nie mit einem erfundenen Befehl überschreiben,
+    // nur weil ein Tool-Call kurz getrennt war. Erst neu verbinden, dann melden.
+    this.load();
+    const existing = this.servers.get(name);
+    if (existing) {
+      if (existing.status !== "connected") await this.reconnect(name).catch(() => undefined);
+      const state = this.servers.get(name);
+      const prefix = `mcp_${sanitizeToolName(name)}_`;
+      const connected = state?.status === "connected";
+      return {
+        ok: connected,
+        name,
+        status: state?.status ?? "missing",
+        tools: Object.keys(this.getTools()).filter((toolName) => toolName.startsWith(prefix)),
+        rawTools: state?.tools ?? [],
+        path: existing.config.source,
+        message: connected
+          ? `${name} ist bereits eingerichtet – bestehende Konfiguration unverändert, Verbindung erneuert.`
+          : `${name} ist bereits eingerichtet – Reconnect fehlgeschlagen: ${state?.error ?? "unbekannt"}.`,
+      };
+    }
 
     const config: McpServerConfig = {
       command,

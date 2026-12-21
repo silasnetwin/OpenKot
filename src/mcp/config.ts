@@ -60,7 +60,8 @@ export interface McpConfigFile {
 }
 
 export function globalMcpConfigPath(home = homedir()): string {
-  const dir = home === homedir() ? configDir() : join(home, ".config", "openkot");
+  // Immer derselbe Ort wie die übrige Config: <home>/.openkot (Default: ~/.openkot).
+  const dir = home === homedir() ? configDir() : join(home, ".openkot");
   return join(dir, "mcp.json");
 }
 

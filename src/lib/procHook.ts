@@ -168,6 +168,9 @@ export function installProcessHook(options: ProcHookOptions = {}): void {
       const allowTty = process.env.OPENKOT_ALLOW_TTY === "1" || interactiveCall;
       // Auf dieser Ebene ist stdio oft noch der rohe String "inherit"
       // (getValidStdio läuft erst im Original-spawn) – auch den ersetzen.
+      // Wichtig: explizite "pipe"-Einträge bleiben unangetastet. MCP-stdio
+      // braucht stdin als Pipe (sonst endet der Server nach dem ersten Paket) –
+      // ersetzt werden nur geerbte Handles.
       if (!allowTty && options.stdio === "inherit") {
         options.stdio = ["ignore", "pipe", "pipe"];
       } else if (!allowTty && Array.isArray(options.stdio)) {

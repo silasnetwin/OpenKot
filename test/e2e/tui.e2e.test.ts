@@ -6,6 +6,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ChildProcess } from "node:child_process";
 import { spawn, resolveOnPath, spawnSync } from "../../src/lib/proc.js";
+import { MINI_MCP_SERVER_SCRIPT } from "../helpers/miniMcpServer.js";
 import { VirtualScreen } from "./virtualScreen.js";
 
 /**
@@ -80,14 +81,16 @@ function launch(
     );
   }
   if (options.mcp) {
-    // Mini-stdio-Server: bleibt am Leben, damit kein Reconnect-Sturm entsteht.
+    // Echter Mini-MCP-Server über stdio: Handshake, Tools und stabile Pipes.
+    const serverPath = join(home, ".openkot", "mini-mcp.mjs");
+    writeFileSync(serverPath, MINI_MCP_SERVER_SCRIPT);
     writeFileSync(
       join(home, ".openkot", "mcp.json"),
       JSON.stringify({
         mcpServers: {
           "e2e-test": {
             command: process.execPath,
-            args: ["-e", "process.stdin.resume()"],
+            args: [serverPath],
             enabled: true,
           },
         },
@@ -484,9 +487,15 @@ try {
   const logPath = join(harness.home, ".openkot", "spawn-debug.log");
   const logLines = (): string[] =>
     existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split(/\r?\n/).filter(Boolean) : [];
-  const mcpLines = (): number => logLines().filter((line) => line.includes("stdin.resume")).length;
+  const mcpLines = (): number => logLines().filter((line) => line.includes("mini-mcp.mjs")).length;
   // MCP-Server wird EINMAL beim Start verbunden, nicht bei jedem Turn.
   await harness.waitFor(() => mcpLines() >= 1, "MCP-Server wird beim Start gestartet", 8000);
+  // Echter Handshake über stdio-Pipes: der Server erscheint verbunden im Hub.
+  harness.send("/mcp\r");
+  await harness.waitFor(() => harness.screen.text.includes("MCP-HUB"), "/mcp öffnet den Hub", 8000);
+  await harness.waitFor(() => harness.screen.text.includes("1/1 verbunden"), "MCP-Server ist im Hub verbunden", 10_000);
+  harness.send("\x1b");
+  await harness.waitFor(() => !harness.screen.text.includes("MCP-HUB"), "MCP-Hub schließt", 8000);
   const mcpBefore = mcpLines();
   const beforeTurn = logLines().length;
   harness.send("Prüfe kurz das Projekt\r");
