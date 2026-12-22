@@ -34,6 +34,27 @@ if (resizeFile) {
   timer.unref();
 }
 
+// Stiller Resize (Windows Terminal beim Maximieren): Größe ändern, aber
+// bewusst KEIN resize-Event feuern – die App muss das per Watchdog merken.
+const silentResizeFile = process.env.OPENKOT_E2E_SILENT_RESIZE_FILE;
+if (silentResizeFile) {
+  let lastSilent = "";
+  const silentTimer = setInterval(() => {
+    try {
+      const value = fs.readFileSync(silentResizeFile, "utf8").trim();
+      if (!value || value === lastSilent) return;
+      lastSilent = value;
+      const [nextColumns, nextRows] = value.split("x").map(Number);
+      if (!nextColumns || !nextRows) return;
+      process.stdout.columns = nextColumns;
+      process.stdout.rows = nextRows;
+    } catch {
+      // Datei noch nicht da – nächster Tick.
+    }
+  }, 25);
+  silentTimer.unref();
+}
+
 // Unbehandelte Promise-Fehler sammeln: Der E2E-Test prüft die Datei am Ende.
 const rejectionFile = process.env.OPENKOT_E2E_REJECTION_FILE;
 if (rejectionFile) {

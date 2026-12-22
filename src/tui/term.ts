@@ -30,6 +30,41 @@ const MOUSE_TAIL_TIMEOUT_MS = 15;
 /** Ist die Vollbild-TUI gerade im Alternate Screen? */
 let altScreenActive = false;
 
+export interface TerminalSize {
+  columns: number;
+  rows: number;
+}
+
+/**
+ * Aktive Größenabfrage des Terminals. Windows Terminal / ConPTY meldet das
+ * Maximieren oder Ziehen am Fensterrand oft gar nicht (oder erst nach der
+ * Fenster-Animation) über ein `resize`-Event – `process.stdout.columns/rows`
+ * bleiben dann auf dem alten Stand hängen. `getWindowSize()` fragt die echte
+ * Win32-Konsole bei jedem Aufruf frisch ab und ist deshalb die primäre Quelle;
+ * ohne TTY (Tests, Pipe) fällt alles auf columns/rows bzw. 80x24 zurück.
+ */
+export function readTerminalSize(stream: NodeJS.WriteStream = process.stdout): TerminalSize {
+  let columns = 0;
+  let rows = 0;
+  try {
+    const measured = stream.getWindowSize?.();
+    if (Array.isArray(measured) && measured.length >= 2) {
+      columns = Number(measured[0]);
+      rows = Number(measured[1]);
+    }
+  } catch {
+    // Konsole kann während des Resizes kurz nicht abfragbar sein – Fallback unten.
+  }
+  if (!(columns > 0) || !(rows > 0)) {
+    columns = stream.columns ?? 0;
+    rows = stream.rows ?? 0;
+  }
+  return {
+    columns: Number.isFinite(columns) && columns > 0 ? Math.floor(columns) : 80,
+    rows: Number.isFinite(rows) && rows > 0 ? Math.floor(rows) : 24,
+  };
+}
+
 /** Für den Console-Guard: schreibt die TUI gerade im Vollbild? */
 export function isAltScreenActive(): boolean {
   return altScreenActive;
@@ -227,9 +262,7 @@ export class Terminal {
   }
 
   size(): { columns: number; rows: number } {
-    const columns = process.stdout.columns && process.stdout.columns > 0 ? process.stdout.columns : 80;
-    const rows = process.stdout.rows && process.stdout.rows > 0 ? process.stdout.rows : 24;
-    return { columns, rows };
+    return readTerminalSize(process.stdout);
   }
 
   /** Hat sich die Größe seit dem letzten Aufruf geändert? */

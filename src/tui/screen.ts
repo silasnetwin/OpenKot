@@ -1163,9 +1163,7 @@ export class Screen {
       return this.cardLine(` ${this.styledLineText(line)}${ghost}`, leftWidth);
     });
 
-    const busyHint = this.busy
-      ? `${brand.amber(this.nextSpinnerFrame())} ${chalk.gray("openKot arbeitet…  ·  Enter reiht ein  ·  Alt+Enter sofort  ·  Esc/Ctrl+C bricht ab")}`
-      : null;
+    const busyHint = this.busy ? this.busyHintLine(Math.max(1, leftWidth - 1)) : null;
     const hintText = this.inputHint ?? busyHint;
     // Zugriff und Arbeitsmodus als klickbare Pills direkt unter der Eingabebox.
     const permissionText = renderPermissionPill(this.permissionMode);
@@ -1185,6 +1183,29 @@ export class Screen {
       { row: rows.length + 2, start: permissionStart, end: permissionStart + visibleWidth(permissionText) },
       { row: rows.length + 2, start: modeStart, end: modeStart + visibleWidth(modeText) },
     );
+  }
+
+  /**
+   * Busy-Hinweis in der längsten Variante, die noch in die Zeile passt:
+   * Segmente werden als Ganzes weggelassen bzw. durch Kurzformen ersetzt –
+   * nie mitten im Wort abgeschnitten (kein „Esc/Ctrl+C bric").
+   */
+  private busyHintLine(width: number): string {
+    const spinner = brand.amber(this.nextSpinnerFrame());
+    const head = `${spinner} ${chalk.gray("openKot arbeitet…")}`;
+    const variants = [
+      "Enter reiht ein  ·  Alt+Enter sofort  ·  Esc/Ctrl+C bricht ab",
+      "Enter reiht ein  ·  Esc/Ctrl+C bricht ab",
+      "Enter reiht ein  ·  Esc bricht ab",
+      "Esc bricht ab",
+    ];
+    for (const variant of variants) {
+      const line = `${head}  ·  ${chalk.gray(variant)}`;
+      if (visibleWidth(line) <= width) return line;
+    }
+    if (visibleWidth(head) <= width) return head;
+    const compact = `${spinner} ${chalk.gray("arbeitet…")}`;
+    return visibleWidth(compact) <= width ? compact : spinner;
   }
 
   /**

@@ -295,7 +295,7 @@ import { renderMemoryBox, type MemoryViewState } from "./memoryView.js";
 import { createShipView, renderShipBox, type ShipViewState } from "./shipView.js";
 import { renderSoulBox, type SoulViewState } from "./soulView.js";
 import { contextLimit, formatDuration, formatTokens, SessionStats } from "./stats.js";
-import { Terminal, wheelDirection, type Key } from "./term.js";
+import { Terminal, readTerminalSize, wheelDirection, type Key } from "./term.js";
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
@@ -641,6 +641,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   let changesTimer: NodeJS.Timeout | null = null;
   let changesInterval: NodeJS.Timeout | null = null;
   let servicesInterval: NodeJS.Timeout | null = null;
+  /** Watchdog für stille Größenänderungen (Windows Terminal ohne resize-Event). */
+  let sizeWatchdog: NodeJS.Timeout | null = null;
   let history: string[] = [];  let historyIndex = -1;
   let historyDraft = "";
   /** Doppeltes Esc (leere Eingabe) öffnet die Nachrichten-Auswahl. */
@@ -7252,21 +7254,41 @@ Bei Konflikten gilt diese Datei.
   const disposeConsoleGuard = installConsoleGuard();
   // Bei jeder Größenänderung neu layouten – doppelt entprellt, weil Windows
   // Terminal beim Maximieren mehrere Events feuert und die neuen Werte oft
-  // erst nach dem ersten Event bereitstehen.
-  const offResize = term.onResizeEvent(() => {
+  // erst nach dem ersten Event bereitstehen. `screen.resetView()` verwirft den
+  // kompletten Frame-Puffer (2J/3J/H) und ruft compose() mit der neuen Breite/
+  // Höhe auf – Tab-Leiste, Chat, Sidebar und Footer rechnen sich also
+  // vollständig neu, statt nur den alten Buffer neu zu flushen.
+  let lastKnownSize = readTerminalSize();
+  const reflowAfterResize = (): void => {
+    if (exiting) return;
+    lastKnownSize = readTerminalSize();
     if (resizeTimer) clearTimeout(resizeTimer);
     if (resizeLateTimer) clearTimeout(resizeLateTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
-      // Alt-Screen/Maus/Raw Mode stellt Terminal.onResize bereits wieder her –
-      // hier nur das Layout mit den neuen Maßen neu zeichnen.
+      // Erst nach der Fenster-Animation sind die finalen Maße da.
+      lastKnownSize = readTerminalSize();
       screen.resetView();
-    }, 30);
+    }, 40);
     resizeLateTimer = setTimeout(() => {
       resizeLateTimer = null;
+      lastKnownSize = readTerminalSize();
       screen.resetView();
-    }, 120);
-  });
+    }, 150);
+  };
+  const offResize = term.onResizeEvent(reflowAfterResize);
+  // Watchdog: Windows Terminal / ConPTY feuert beim Maximieren oder
+  // Verkleinern oft gar kein resize-Event – dann bleibt die TUI in der alten
+  // Größe oben links hängen. Alle 120 ms aktiv nachfragen (unref: hält den
+  // Prozess nicht offen) und bei Änderung das komplette Layout neu bauen.
+  sizeWatchdog = setInterval(() => {
+    if (exiting) return;
+    const size = readTerminalSize();
+    if (size.columns === lastKnownSize.columns && size.rows === lastKnownSize.rows) return;
+    lastKnownSize = size;
+    reflowAfterResize();
+  }, 120);
+  sizeWatchdog.unref?.();
   // Änderungen nur gedrosselt auffrischen (10-s-Cache in git.ts) – jeder
   // git-Aufruf ist unter Windows ein potenzielles Konsolenfenster.
   changesInterval = setInterval(() => {
@@ -7736,6 +7758,7 @@ Bei Konflikten gilt diese Datei.
   } finally {
     // 1) Alle Timer, Intervals und Input-Handles stoppen.
     offResize();
+    if (sizeWatchdog) clearInterval(sizeWatchdog);
     if (changesInterval) clearInterval(changesInterval);
     if (servicesInterval) clearInterval(servicesInterval);
     if (changesTimer) clearTimeout(changesTimer);

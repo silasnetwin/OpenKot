@@ -62,6 +62,9 @@ function launch(
   options.prepare?.(work);
   const resizeFile = join(home, "resize.txt");
   writeFileSync(resizeFile, "");
+  // Stiller Resize: nur columns/rows ändern, kein resize-Event (Windows Terminal).
+  const silentResizeFile = join(home, "silent-resize.txt");
+  writeFileSync(silentResizeFile, "");
   mkdirSync(join(home, ".openkot"), { recursive: true });
   // Dummy-Provider: kein Netzwerk beim Start, kein Setup-Assistent.
   // Ollama zeigt auf einen toten Port, damit /ollama deterministisch testet.
@@ -108,6 +111,7 @@ function launch(
   env.OPENKOT_E2E_COLUMNS = String(columns);
   env.OPENKOT_E2E_ROWS = String(rows);
   env.OPENKOT_E2E_RESIZE_FILE = resizeFile;
+  env.OPENKOT_E2E_SILENT_RESIZE_FILE = silentResizeFile;
   // Ollama deterministisch ins Leere zeigen (kein echter Server im Test) –
   // außer ein Mock-Server wurde gestartet.
   env.OLLAMA_BASE_URL = options.ollamaMock ?? "http://127.0.0.1:9";
@@ -421,6 +425,42 @@ try {
   }
   check(harness.output().includes("\x1b[2J\x1b[3J\x1b[H"), "Resize leert Bildschirm und Scrollback");
   check(harness.output().includes("\x1b[45;1H"), "Nach dem Resize wird auch die neue unterste Zeile (45) beschrieben");
+
+  // b2) Stiller Resize wie beim Maximieren unter Windows Terminal: columns/rows
+  //     ändern sich OHNE resize-Event – der Watchdog muss das Layout trotzdem
+  //     innerhalb eines Ticks komplett auf die neue Größe ziehen. Mehrere
+  //     Wechsel direkt hintereinander und ein kurzes Zeitlimit stellen sicher,
+  //     dass nicht ein zufälliger Hintergrund-Refresh den Test besteht.
+  {
+    const silentResize = async (columns: number, rows: number): Promise<void> => {
+      harness.screen.resize(columns, rows);
+      writeFileSync(join(harness.home, "silent-resize.txt"), `${columns}x${rows}`);
+      const before = harness.output().length;
+      await harness.waitFor(
+        () =>
+          harness.screen.text.includes("Frage, Aufgabe") &&
+          harness.screen.lines.every((line) => line.length === columns),
+        `Stiller Resize ${columns}x${rows} wird ohne Event übernommen`,
+        1500,
+      );
+      check(
+        harness.output().slice(before).includes(`\x1b[${rows};1H`),
+        `Stiller Resize ${columns}x${rows}: unterste Zeile wird neu beschrieben`,
+      );
+      check(
+        harness.output().slice(before).includes("\x1b[2J\x1b[3J\x1b[H"),
+        `Stiller Resize ${columns}x${rows}: Bildschirm wird vor dem Reflow geleert`,
+      );
+    };
+    for (const [columns, rows] of [
+      [100, 30],
+      [80, 24],
+      [120, 32],
+      [80, 24],
+    ] as const) {
+      await silentResize(columns, rows);
+    }
+  }
 
   // c) Tasten- und Modal-Flows.
   harness.send("/help\r");

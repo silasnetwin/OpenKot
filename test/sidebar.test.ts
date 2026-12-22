@@ -109,7 +109,7 @@ import {
 } from "../src/tui/stats.js";
 import { renderSidebarPanel, renderStatsReport, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { isTabBarRow, renderTabBar, tabHitAt, TAB_BAR_HEIGHT } from "../src/tui/tabs.js";
-import { installTerminalGuards, restoreTerminal, Terminal } from "../src/tui/term.js";
+import { installTerminalGuards, readTerminalSize, restoreTerminal, Terminal } from "../src/tui/term.js";
 import { applyTheme } from "../src/ui/themes.js";
 import { backgroundShellError, isShellCommand, resolveOnPath } from "../src/lib/proc.js";
 import { clearClipboardCache, readClipboardCached } from "../src/media/clipboard.js";
@@ -391,6 +391,28 @@ function check(condition: boolean, label: string): void {
   check(planRow > 0, "Pill wechselt auf ▸ Plan Mode");
   check(screen.modeAt(planRows[planRow].indexOf("Plan Mode"), planRow), "Plan-Mode-Pill ist klickbar");
   check(!screen.modeAt(0, planRow), "Neben dem Pill trifft nichts");
+}
+
+// 7b3) Streaming-Hinweis: bei Platzmangel ganze Segmente weglassen statt mitten im Wort kürzen.
+{
+  const fakeTerm = (columns: number, rowCount: number) =>
+    ({ size: () => ({ columns, rows: rowCount }), takeResized: () => false }) as unknown as Terminal;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" });
+  const hintAt = (columns: number): string => {
+    const screen = new Screen(fakeTerm(columns, 24), stats, { title: "Busy", folder: "C:\\demo" });
+    screen.writeLine("Hallo");
+    screen.setBusy(true);
+    const rows = screen.compose().map((line) => stripAnsi(line));
+    return rows.find((row) => row.includes("openKot arbeitet")) ?? "";
+  };
+  const wide = hintAt(120);
+  check(wide.includes("Esc/Ctrl+C bricht ab"), "Breiter Hinweis zeigt den vollen Abbruch-Hinweis");
+  const medium = hintAt(60);
+  check(medium.includes("openKot arbeitet"), "Hinweis bleibt bei mittlerer Breite lesbar");
+  check(medium.includes("Esc bricht ab") && !medium.includes("Esc/Ctrl+C bric"), "Esc-Hinweis wird kompakt statt halb abgeschnitten");
+  const narrow = hintAt(30);
+  check(narrow.includes("openKot arbeitet…"), "Schmaler Hinweis zeigt das kurze Ende sauber");
+  check(!narrow.includes("Esc"), "Ohne Platz fällt der Esc-Hinweis ganz weg statt halb zu erscheinen");
 }
 
 // 7c) Overlay: schwebt zentriert über dem Layout; Modals sind blickdicht.
@@ -1949,6 +1971,28 @@ function check(condition: boolean, label: string): void {
   const marker = chatSource.indexOf("Mehrzeiliges Einfügen bleibt mehrzeilig");
   const snippet = marker >= 0 ? chatSource.slice(marker, marker + 500) : "";
   check(snippet.length > 0 && !snippet.includes("pasteFromClipboard"), "Bracketed Paste liest die Zwischenablage nicht extra");
+}
+
+// 21b) Aktive Größenabfrage: getWindowSize schlägt veraltete columns/rows.
+{
+  const fakeStream = (windowSize: unknown, columns: number, rows: number): NodeJS.WriteStream =>
+    ({
+      getWindowSize: windowSize === undefined ? undefined : () => windowSize,
+      columns,
+      rows,
+    }) as unknown as NodeJS.WriteStream;
+  const fresh = readTerminalSize(fakeStream([140, 42], 80, 24));
+  check(fresh.columns === 140 && fresh.rows === 42, "getWindowSize gewinnt gegen veraltete columns/rows");
+  const fallback = readTerminalSize(fakeStream(undefined, 90, 25));
+  check(fallback.columns === 90 && fallback.rows === 25, "Ohne getWindowSize zählen columns/rows");
+  const broken = readTerminalSize({
+    getWindowSize: () => {
+      throw new Error("Konsole kurz nicht abfragbar");
+    },
+    columns: 0,
+    rows: 0,
+  } as unknown as NodeJS.WriteStream);
+  check(broken.columns === 80 && broken.rows === 24, "Kaputte/leere Werte fallen auf 80x24 zurück");
 }
 
 // 22) Resize: voller Diff-Reset und Neuzeichnen auf der neuen Breite.
