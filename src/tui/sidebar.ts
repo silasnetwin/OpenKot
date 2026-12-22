@@ -296,7 +296,10 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
               ? chalk.green("●")
               : chalk.red("●");
       const detail = service.detail ? chalk.gray(` ${service.detail}`) : "";
-      servicesBlock.push(` ${dot} ${brand.white(service.name)}${detail}`);
+      // Auf die Panelbreite kürzen: lange Details (MCP-Server, Endpunkte) dürfen
+      // die Sidebar nicht überlaufen.
+      const label = truncateAnsi(`${brand.white(service.name)}${detail}`, Math.max(4, inner - 3));
+      servicesBlock.push(` ${dot} ${label}`);
     }
   }
 

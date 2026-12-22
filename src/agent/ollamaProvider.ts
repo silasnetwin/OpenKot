@@ -19,6 +19,7 @@ import {
   optimizeLocalModel,
 } from "./localModelOptimizer.js";
 import { extractTextToolCalls, stripTextToolCalls } from "./localToolRepair.js";
+import { resolveWorkingOllamaUrl } from "./ollamaEndpoint.js";
 import { smallestOllamaModels, stopOllamaModels } from "./ollamaManager.js";
 
 /** Text eines VRAM-/OOM-Fehlers von llama-server (auch abgestürzter Model-Runner). */
@@ -214,19 +215,26 @@ export class OllamaChatModel implements LanguageModelV4 {
   readonly specificationVersion = "v4" as const;
   readonly provider = "ollama";
   readonly supportedUrls: Record<string, RegExp[]> = {};
+  /** Aktuell genutzter Endpunkt – wird nach einem Verbindungsfehler auf IPv4/IPv6 umgestellt. */
+  private activeBaseURL: string;
 
   constructor(
     readonly modelId: string,
     readonly settings: OllamaChatSettings,
-  ) {}
+  ) {
+    this.activeBaseURL = settings.baseURL;
+  }
 
   /** Kopie mit anderen Laufzeit-Optionen (z. B. Sub-Agent: num_ctx 8192, think aus). */
   withSettings(overrides: Partial<OllamaChatSettings>): OllamaChatModel {
-    return new OllamaChatModel(this.modelId, { ...this.settings, ...overrides });
+    const next = new OllamaChatModel(this.modelId, { ...this.settings, ...overrides });
+    // Ein schon gefundener Endpunkt bleibt auch für die Kopie gültig.
+    next.activeBaseURL = this.activeBaseURL;
+    return next;
   }
 
   private chatUrl(): string {
-    return `${this.settings.baseURL.replace(/\/+$/, "")}/api/chat`;
+    return `${this.activeBaseURL.replace(/\/+$/, "")}/api/chat`;
   }
 
   private buildBody(options: LanguageModelV4CallOptions, stream: boolean): Record<string, unknown> {
@@ -276,21 +284,31 @@ export class OllamaChatModel implements LanguageModelV4 {
 
   /** sendet den Request; bei einem alten Ollama ohne `think` wird einmal ohne retryt. */
   private async request(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
-    const url = this.chatUrl();
     const send = (withThink: boolean, payload: Record<string, unknown> = body): Promise<Response> =>
-      fetch(url, {
+      fetch(this.chatUrl(), {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(withThink ? { ...payload, think: this.settings.think } : payload),
         signal,
       });
 
-    let useThink = this.settings.think !== undefined && !thinkUnsupported.has(url);
-    let response = await send(useThink);
+    let useThink = this.settings.think !== undefined && !thinkUnsupported.has(this.chatUrl());
+    let response: Response;
+    try {
+      response = await send(useThink);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // Windows: Ollama lauscht je nach Setup nur auf IPv4 oder IPv6. Einmal den
+      // tatsächlich erreichbaren Endpunkt suchen und denselben Request wiederholen.
+      const working = await resolveWorkingOllamaUrl(this.activeBaseURL);
+      if (!working || working === this.activeBaseURL.replace(/\/+$/, "")) throw error;
+      this.activeBaseURL = working;
+      response = await send(useThink);
+    }
     if (useThink && response.status === 400) {
       const text = await response.text().catch(() => "");
       if (/think|reasoning/i.test(text)) {
-        thinkUnsupported.add(url);
+        thinkUnsupported.add(this.chatUrl());
         useThink = false;
         response = await send(false);
       } else {
@@ -303,7 +321,7 @@ export class OllamaChatModel implements LanguageModelV4 {
         const currentCtx = Number((body.options as Record<string, unknown> | undefined)?.num_ctx ?? 0);
         if (currentCtx !== REDUCED_NUM_CTX) {
           // 1) Hängende/andere Modelle aus dem VRAM werfen (keep_alive: 0).
-          await stopOllamaModels(this.settings.baseURL).catch(() => []);
+          await stopOllamaModels(this.activeBaseURL).catch(() => []);
           // 2) Derselbe Request mit kleinerem Kontext (weniger KV-Cache).
           const slim: Record<string, unknown> = {
             ...body,
@@ -317,7 +335,7 @@ export class OllamaChatModel implements LanguageModelV4 {
           }
         }
         // 3) Auch 8192 reicht nicht: sofort abbrechen, mit konkreten Alternativen.
-        const smaller = await smallestOllamaModels(this.settings.baseURL).catch(() => []);
+        const smaller = await smallestOllamaModels(this.activeBaseURL).catch(() => []);
         const extra = smaller.length > 0 ? ` Kleiner lokal verfügbar: ${smaller.join(", ")}.` : "";
         throw new Error(`${OLLAMA_VRAM_HINT}${extra}`);
       }

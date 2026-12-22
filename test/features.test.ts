@@ -91,7 +91,7 @@ import { renderQueueBox } from "../src/tui/queueView.js";
 import { detectHarnesses, HARNESSES, harnessArgs } from "../src/agent/harness.js";
 import { currentMention, expandAttachments, fuzzyMatchFiles, fuzzyMatchScore } from "../src/agent/smartContext.js";
 import { executeShip, parseShipPlan } from "../src/commands/ship.js";
-import { hasEnoughDiskSpace, ollamaInstallPlan, resolveOllamaBinary } from "../src/lib/autoSetup.js";
+import { hasEnoughDiskSpace, isOllamaBindError, OLLAMA_PORT_BLOCKED_HINT, ollamaInstallPlan, resolveOllamaBinary, waitForOllamaAfterBind } from "../src/lib/autoSetup.js";
 import {
   ensureDefaultMcpConfig,
   findUvxBinary,
@@ -206,6 +206,12 @@ import {
   switchOllamaModel,
   warmOllamaModel,
 } from "../src/agent/ollamaManager.js";
+import {
+  cachedOllamaUrl,
+  normalizeOllamaHost,
+  resetOllamaUrlCache,
+  resolveWorkingOllamaUrl,
+} from "../src/agent/ollama.js";
 import {
   clearModelOptimizerCache,
   codingSampling,
@@ -708,6 +714,94 @@ try {
     check(pulling.includes("47%") && pulling.includes("▰") && pulling.includes("▱"), "Pull zeigt Balken und Prozent");
     check(pulling.includes("noch 5 Min"), "Pull zeigt die Restzeit");
     check(setupWizardKey(wizard, { name: "escape" } as Key) === "abort", "Esc bricht den Download ab");
+  }
+
+  // 13b) Ollama-Endpunkt: IPv4/IPv6/OLLAMA_HOST und der belegte Port.
+  {
+    const probeFetch =
+      (reachable: (url: string) => boolean) =>
+      async (input: string): Promise<{ ok: boolean; status: number; text: () => Promise<string> }> => {
+        if (!reachable(input)) throw new Error("ECONNREFUSED");
+        return { ok: true, status: 200, text: async () => "Ollama is running" };
+      };
+
+    check(normalizeOllamaHost("0.0.0.0:11434") === "http://127.0.0.1:11434", "OLLAMA_HOST 0.0.0.0 wird zu 127.0.0.1");
+    check(normalizeOllamaHost("http://0.0.0.0:11434") === "http://127.0.0.1:11434", "Auch mit Schema wird 0.0.0.0 umgeschrieben");
+    check(normalizeOllamaHost("[::1]:11434") === "http://[::1]:11434", "IPv6 bleibt geklammert");
+    check(normalizeOllamaHost("localhost") === "http://localhost:11434", "Nackter Host bekommt Schema und Port");
+
+    resetOllamaUrlCache();
+    const ipv4 = await resolveWorkingOllamaUrl("http://localhost:11434", {
+      env: {},
+      timeoutMs: 200,
+      fetchImpl: probeFetch((url) => url.startsWith("http://127.0.0.1:11434")),
+    });
+    check(ipv4 === "http://127.0.0.1:11434", "IPv4-Fallback, wenn localhost nicht antwortet");
+    check(cachedOllamaUrl() === "http://127.0.0.1:11434", "Der funktionierende Endpunkt bleibt für die Session gemerkt");
+
+    resetOllamaUrlCache();
+    const ipv6 = await resolveWorkingOllamaUrl("http://localhost:11434", {
+      env: {},
+      timeoutMs: 200,
+      fetchImpl: probeFetch((url) => url.startsWith("http://[::1]:11434")),
+    });
+    check(ipv6 === "http://[::1]:11434", "IPv6 [::1] wird erkannt, wenn Ollama nur dort lauscht");
+
+    resetOllamaUrlCache();
+    const rooted = await resolveWorkingOllamaUrl("http://localhost:11434", {
+      env: {},
+      timeoutMs: 200,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/tags")) return { ok: false, status: 404, text: async () => "" };
+        return { ok: true, status: 200, text: async () => "Ollama is running" };
+      },
+    });
+    check(rooted === "http://localhost:11434", "Wurzel-Antwort 'Ollama is running' zählt als erreichbar");
+
+    resetOllamaUrlCache();
+    const fromEnv = await resolveWorkingOllamaUrl("http://localhost:11434", {
+      env: { OLLAMA_HOST: "0.0.0.0:11434" },
+      timeoutMs: 200,
+      fetchImpl: probeFetch((url) => url.startsWith("http://127.0.0.1:11434")),
+    });
+    check(fromEnv === "http://127.0.0.1:11434", "OLLAMA_HOST=0.0.0.0 wird normalisiert und zuerst geprobt");
+    resetOllamaUrlCache();
+
+    check(
+      isOllamaBindError(
+        "Error: listen tcp 127.0.0.1:11434: bind: Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+      ),
+      "Windows-bind-Fehler wird erkannt",
+    );
+    check(!isOllamaBindError("Ollama is running"), "Normale Ollama-Ausgabe gilt nicht als bind-Fehler");
+
+    let clock = 0;
+    let attempts = 0;
+    const recovered = await waitForOllamaAfterBind({
+      baseURL: "http://localhost:11434",
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      resolveUrl: async () => (++attempts >= 3 ? "http://[::1]:11434" : null),
+    });
+    check(recovered === "http://[::1]:11434", "Nach bind-Fehler wird auf das startende Backend gewartet");
+
+    clock = 0;
+    const stillBlocked = await waitForOllamaAfterBind({
+      baseURL: "http://localhost:11434",
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+      },
+      resolveUrl: async () => null,
+    });
+    check(stillBlocked === null && clock >= 8000, "Ohne Antwort endet der Warte-Pfad nach 8 Sekunden");
+    check(
+      OLLAMA_PORT_BLOCKED_HINT.includes("Port 11434 ist belegt") && OLLAMA_PORT_BLOCKED_HINT.includes("Task-Manager"),
+      "Die Diagnose nennt Port und konkrete Tipps",
+    );
+    resetOllamaUrlCache();
   }
 
   // 14) CONTEXT.md: Pfad-Auflösung, Template, Merge & Chat-Sync.

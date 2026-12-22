@@ -1,64 +1,113 @@
+import { closeSync, openSync, readFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { spawn } from "../lib/proc.js";
 import { ollamaBaseURL, type CkConfig } from "./config.js";
-/** Kurzer Probe-Timeout, damit ein hängender Port den Start nicht ausbremst. */
-const PROBE_TIMEOUT_MS = 800;
-/** So lange warten wir nach dem Start von `ollama serve` auf den Port. */
-const START_TIMEOUT_MS = 3000;
-const POLL_INTERVAL_MS = 250;
+import {
+  OLLAMA_PORT_BLOCKED_HINT,
+  isLocalOllamaUrl,
+  isOllamaBindError,
+  resolveWorkingOllamaUrl,
+} from "./ollamaEndpoint.js";
+
+// Zentraler Endpunkt-Helfer für alle Ollama-Aufrufe (Provider, Manager, Setup, Sidebar).
+export {
+  cachedOllamaUrl,
+  normalizeOllamaHost,
+  resetOllamaUrlCache,
+  resolveWorkingOllamaUrl,
+} from "./ollamaEndpoint.js";
+
+/** So lange warten wir nach dem Start von `ollama serve` auf einen antwortenden Port. */
+const START_TIMEOUT_MS = 10_000;
+/** Nach einem bind-Konflikt: so lange kann das Tray-Backend noch hochfahren. */
+const BIND_WAIT_MS = 8000;
+const POLL_INTERVAL_MS = 500;
 
 export type OllamaStatus = "running" | "started" | "unavailable" | "remote";
 
-function isLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "0.0.0.0";
-}
+let lastServeIssue: string | null = null;
 
-async function isReachable(baseURL: string): Promise<boolean> {
-  try {
-    const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-    return response.ok;
-  } catch {
-    return false;
-  }
+/** Letzte konkrete Ollama-Startdiagnose (z. B. belegter Port) – null, wenn keine. */
+export function ollamaServeIssue(): string | null {
+  return lastServeIssue;
 }
 
 /**
  * Stellt sicher, dass ein lokaler Ollama-Server erreichbar ist:
- * kurze Prüfung auf /api/tags, sonst `ollama serve` detached starten
- * und bis zu 3 Sekunden auf den Port warten. Remote-URLs bleiben unangetastet.
+ * Multi-Host-Probe (IPv4, IPv6, OLLAMA_HOST), sonst `ollama serve` detached
+ * starten und bis zu 10 Sekunden auf den Port warten. Ist der Port zwar belegt,
+ * aber das Backend braucht noch, wird nach dem bind-Fehler bis zu 8 Sekunden
+ * weiter gepollt. Remote-URLs bleiben unangetastet.
  */
 export async function ensureOllamaRunning(config: CkConfig): Promise<OllamaStatus> {
   if (config.provider !== "ollama") return "running";
 
   const baseURL = ollamaBaseURL(config);
-  let url: URL;
   try {
-    url = new URL(baseURL);
+    new URL(baseURL);
   } catch {
     return "unavailable";
   }
-  if (!isLocalHost(url.hostname)) return "remote";
-  if (await isReachable(baseURL)) return "running";
+  if (!isLocalOllamaUrl(baseURL)) return "remote";
+  if (await resolveWorkingOllamaUrl(baseURL)) return "running";
 
-  let spawnFailed = false;
+  lastServeIssue = null;
+  const logPath = join(tmpdir(), `openkot-ollama-serve-${process.pid}-${Date.now().toString(36)}.log`);
+  let logFd: number | null = null;
   try {
-    const child = spawn("ollama", ["serve"], { detached: true, stdio: "ignore", windowsHide: true });
+    logFd = openSync(logPath, "w");
+    const child = spawn("ollama", ["serve"], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      windowsHide: true,
+    });
     child.once("error", () => {
-      // z. B. ENOENT – ollama ist gar nicht installiert.
-      spawnFailed = true;
+      // z. B. ENOENT – ollama ist gar nicht installiert; das Warten meldet es.
     });
     child.unref();
   } catch {
     return "unavailable";
+  } finally {
+    if (logFd !== null) {
+      try {
+        closeSync(logFd);
+      } catch {
+        // Schon geschlossen – egal.
+      }
+    }
   }
 
-  const deadline = Date.now() + START_TIMEOUT_MS;
-  while (Date.now() < deadline) {
-    if (spawnFailed) return "unavailable";
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    if (await isReachable(baseURL)) return "started";
+  const readLog = (): string => {
+    try {
+      return readFileSync(logPath, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    let bindSince: number | null = null;
+    while (Date.now() < deadline) {
+      if (await resolveWorkingOllamaUrl(baseURL, { timeoutMs: 1000 })) {
+        return bindSince === null ? "started" : "running";
+      }
+      if (bindSince === null && isOllamaBindError(readLog())) bindSince = Date.now();
+      if (bindSince !== null && Date.now() - bindSince >= BIND_WAIT_MS) {
+        lastServeIssue = OLLAMA_PORT_BLOCKED_HINT;
+        return "unavailable";
+      }
+      await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+    }
+    if (isOllamaBindError(readLog())) lastServeIssue = OLLAMA_PORT_BLOCKED_HINT;
+    return "unavailable";
+  } finally {
+    try {
+      unlinkSync(logPath);
+    } catch {
+      // Windows hält die Datei, solange der Server schreibt – Temp räumt auf.
+    }
   }
-  return "unavailable";
 }
 
 // ── Ollama-API für den Model-Hub ────────────────────────────────────────

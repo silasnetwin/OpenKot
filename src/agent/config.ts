@@ -11,6 +11,7 @@ import { invalidateFileCache, readTextCached } from "../lib/fileCache.js";
 import { getUiOutput, hint } from "../lib/ui.js";
 import type { ThemeName } from "../ui/themes.js";
 import { createOllamaChatModel } from "./ollamaProvider.js";
+import { cachedOllamaUrl, isLocalOllamaUrl, normalizeOllamaHost } from "./ollamaEndpoint.js";
 import {
   isRateLimitError,
   isRetryableGroqError,
@@ -555,7 +556,13 @@ export function envApiKey(provider: ProviderName): string | undefined {
 export function ollamaBaseURL(config: CkConfig): string {
   const raw =
     process.env.OLLAMA_BASE_URL ?? process.env.OLLAMA_HOST ?? config.providers.ollama?.baseURL ?? DEFAULT_OLLAMA_URL;
-  return raw.replace(/\/+$/, "");
+  // 0.0.0.0 & Co. sind Bind-Adressen: als Ziel wird daraus 127.0.0.1,
+  // nackte Hosts bekommen Schema und Ollama-Port.
+  const configured = normalizeOllamaHost(raw) ?? DEFAULT_OLLAMA_URL;
+  // Der in dieser Session gefundene Endpunkt (IPv4 oder IPv6) gewinnt bei
+  // lokalen Zielen – sonst zeigt z. B. localhost weiter auf die falsche Familie.
+  const cached = cachedOllamaUrl();
+  return cached && isLocalOllamaUrl(configured) ? cached : configured;
 }
 
 /**

@@ -6,6 +6,7 @@
  */
 
 import { parseParameterSizeLabel } from "./localModelOptimizer.js";
+import { cachedOllamaUrl, isLocalOllamaUrl } from "./ollamaEndpoint.js";
 
 export type FetchLike = (
   input: string,
@@ -36,7 +37,11 @@ export interface OllamaModelDetails {
 const DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434";
 
 function apiBase(baseURL?: string): string {
-  return (baseURL ?? DEFAULT_OLLAMA_URL).replace(/\/+$/, "");
+  const configured = baseURL?.replace(/\/+$/, "");
+  const cached = cachedOllamaUrl();
+  // Für lokale Ziele gilt der in dieser Session gefundene Endpunkt (IPv4 oder IPv6).
+  if (cached && (!configured || isLocalOllamaUrl(configured))) return cached;
+  return configured ?? cached ?? DEFAULT_OLLAMA_URL;
 }
 
 function fetchOf(fetchImpl?: FetchLike): FetchLike {

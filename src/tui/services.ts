@@ -1,5 +1,6 @@
 import { spawnSync, resolveOnPath } from "../lib/proc.js";
 import { ollamaBaseURL, type CkConfig } from "../agent/config.js";
+import { resolveWorkingOllamaUrl } from "../agent/ollama.js";
 import { detectHarnesses } from "../agent/harness.js";
 import { currentBranch, isInsideGitRepo } from "../lib/git.js";
 
@@ -12,14 +13,11 @@ export interface ServiceStatus {
 }
 
 async function checkOllama(config: CkConfig): Promise<ServiceStatus> {
-  try {
-    const response = await fetch(`${ollamaBaseURL(config)}/api/tags`, { signal: AbortSignal.timeout(700) });
-    return response.ok
-      ? { name: "Ollama", ok: true, detail: "Connected" }
-      : { name: "Ollama", ok: false, detail: "offline" };
-  } catch {
-    return { name: "Ollama", ok: false, detail: "offline" };
-  }
+  // Multi-Host statt fester localhost-Probe: IPv4, IPv6 und OLLAMA_HOST.
+  const working = await resolveWorkingOllamaUrl(ollamaBaseURL(config), { timeoutMs: 1500 });
+  return working
+    ? { name: "Ollama", ok: true, detail: "verbunden" }
+    : { name: "Ollama", ok: false, detail: "Dienst aus" };
 }
 
 export { checkOllama };

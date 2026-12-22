@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Bugfix v0.66.11: EACCES/EPERM auf gesperrte Windows-Ordner (AppData\Local, z. B. WindowsApps) im Setup & Hardware-Scan abfangen, Ollama-PATH zur Laufzeit ergänzen und winget-Fallback über den offiziellen Windows-Installer
+- Bugfix v0.66.12: Ollama wird unter Windows 11 trotz laufendem Dienst als „aus“ erkannt (IPv4/IPv6/OLLAMA_HOST) – Multi-Host-Probe, Session-Endpunkt und 8-Sekunden-Warte-Pfad bei belegtem Port 11434
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -261,6 +261,12 @@
 - Pfad-Checks in proc.ts (PATH-Suche), mcp/config.ts (uvx), clipboard.ts, installIcon.ts, opencodeImport.ts und ffmpeg.ts nutzen jetzt sichere Existenz-Checks statt roher stat/readdir-Aufrufe
 - Laufzeit-Abhängigkeit @ai-sdk/provider (type-only Import in ollamaProvider.ts) direkt in package.json dependencies eingetragen; install.ps1/install.sh prüfen nach npm install, ob alle Laufzeit-Pakete in node_modules liegen
 - Regressionstest in test/features.test.ts: simuliert EACCES auf C:\Users\morit\AppData\Local\WindowsApps und prüft, dass safeFs, resolveOllamaBinary, freeDiskBytes und findUvxBinary sauber weiterlaufen
+- v0.66.12-Bugfix (externer Nutzer, Windows 11): Ollama lief doppelt im Task-Manager und hielt Port 11434, openKot meldete trotzdem „Ollama antwortet nicht“ – neuer zentraler Helfer resolveWorkingOllamaUrl in src/agent/ollamaEndpoint.ts probt OLLAMA_HOST/OLLAMA_BASE_URL, die konfigurierte URL, IPv4 (127.0.0.1) und IPv6 ([::1]) parallel mit 2,5 s Timeout und merkt sich den ersten Treffer für die Session
+- OLLAMA_HOST wird normalisiert: 0.0.0.0 (Bind-Adresse) → 127.0.0.1, nackte Hosts bekommen Schema und Port 11434, ungeklammerte IPv6 wird zu [host]:11434; ein ausdrücklich gesetzter Fremd-Port (z. B. 127.0.0.1:9 im E2E-Test) wird respektiert
+- ollamaBaseURL (config.ts) nutzt den Session-Endpunkt bei lokalen Zielen; ollamaProvider, ollamaManager, hardwareScan/probeOllama, services.ts (DIENSTE der Sidebar) und autoSetup nutzen denselben Resolver
+- Belegter Port: `ollama serve` schreibt sein Log in eine Temp-Datei; bind-Fehler (Windows: „Only one usage of each socket address“, Linux/macOS: „address already in use“) werden erkannt, danach pollt openKot bis zu 8 s weiter (alle 500 ms), ob das Tray-Backend doch noch antwortet – erst dann kommt die deutsche Diagnose mit Taskleisten-/Task-Manager-Tipp
+- OllamaChatModel wiederholt einen Request nach Verbindungsfehler einmal auf dem gefundenen Endpunkt; die DIENSTE-Zeilen der Sidebar werden auf Panelbreite gekürzt
+- Regressionstests in test/features.test.ts: IPv4-Fallback, IPv6-[::1]-Erkennung, Wurzel-Antwort „Ollama is running“, OLLAMA_HOST=0.0.0.0-Normalisierung/Session-Merker sowie bind-Erkennung und der 8-Sekunden-Warte-Pfad (Erfolg und Timeout)
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
@@ -282,3 +288,4 @@
 - src/agent/ollamaProvider.ts, src/agent/config.ts, src/agent/subAgent.ts, src/agent/system.ts, src/tui/chat.ts, src/tui/sidebar.ts, src/tui/stats.ts, src/tui/slash.ts, test/features.test.ts
 - src/tui/consoleGuard.ts, src/tui/term.ts, src/mcp/schema.ts, src/mcp/manager.ts, src/tui/sidebar.ts, test/features.test.ts
 - src/lib/safeFs.ts, src/lib/autoSetup.ts, src/lib/hardwareScan.ts, src/mcp/config.ts, src/lib/proc.ts, install.ps1, install.sh, test/features.test.ts
+- src/agent/ollamaEndpoint.ts, src/agent/ollama.ts, src/agent/ollamaProvider.ts, src/agent/ollamaManager.ts, src/agent/config.ts, src/lib/autoSetup.ts, src/lib/hardwareScan.ts, src/tui/services.ts, src/tui/sidebar.ts, src/tui/setup.ts, test/features.test.ts

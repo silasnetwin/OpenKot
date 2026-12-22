@@ -3,6 +3,7 @@ import type { StatsFs } from "node:fs";
 import os from "node:os";
 import { homedir } from "node:os";
 import { DEFAULT_OLLAMA_URL } from "../agent/config.js";
+import { resolveWorkingOllamaUrl } from "../agent/ollamaEndpoint.js";
 import { safeStatfs } from "./safeFs.js";
 
 /**
@@ -203,23 +204,28 @@ function linuxGpu(): GpuInfo | null {
   return gpus.length > 0 ? pickPrimaryGpu(gpus) : null;
 }
 
-/** Kurzer Ollama-Probe: läuft der Dienst und welche Modelle liegen bereit? */
+/** Kurzer Ollama-Probe: läuft der Dienst (auf irgendeinem lokalen Host) und welche Modelle liegen bereit? */
 export async function probeOllama(
   baseURL = DEFAULT_OLLAMA_URL,
-  timeoutMs = 900,
-): Promise<{ running: boolean; models: string[] }> {
+  timeoutMs = 2500,
+): Promise<{ running: boolean; models: string[]; baseURL: string }> {
+  const configured = baseURL.replace(/\/+$/, "");
+  // IPv4, IPv6 und OLLAMA_HOST abklopfen – Windows bindet je nach Setup anders.
+  const working = await resolveWorkingOllamaUrl(configured, { timeoutMs });
+  if (!working) return { running: false, models: [], baseURL: configured };
   try {
-    const response = await fetch(`${baseURL.replace(/\/+$/, "")}/api/tags`, {
-      signal: AbortSignal.timeout(timeoutMs),
+    const response = await fetch(`${working}/api/tags`, {
+      signal: AbortSignal.timeout(Math.max(timeoutMs, 1000)),
     });
-    if (!response.ok) return { running: false, models: [] };
+    if (!response.ok) return { running: true, models: [], baseURL: working };
     const json = (await response.json()) as { models?: Array<{ name?: unknown; model?: unknown }> };
     const models = (json.models ?? [])
       .map((entry) => (typeof entry.name === "string" ? entry.name : typeof entry.model === "string" ? entry.model : ""))
       .filter((name) => name.length > 0);
-    return { running: true, models };
+    return { running: true, models, baseURL: working };
   } catch {
-    return { running: false, models: [] };
+    // Der Endpunkt hat gerade noch geantwortet – Dienst läuft, Liste bleibt leer.
+    return { running: true, models: [], baseURL: working };
   }
 }
 
@@ -275,7 +281,7 @@ export async function scanHardware(baseURL = DEFAULT_OLLAMA_URL): Promise<Hardwa
       installed,
       running: ollamaProbe.running,
       models: ollamaProbe.models,
-      baseURL: baseURL.replace(/\/+$/, ""),
+      baseURL: ollamaProbe.baseURL,
     },
     appleSilicon,
   };

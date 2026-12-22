@@ -1,10 +1,18 @@
 import { spawn, spawnSync, resolveOnPath } from "./proc.js";
-import { unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pullOllamaModel } from "../agent/ollama.js";
-import { probeOllama } from "./hardwareScan.js";
+import {
+  OLLAMA_PORT_BLOCKED_HINT,
+  isOllamaBindError,
+  resolveWorkingOllamaUrl,
+  waitForOllamaAfterBind,
+} from "../agent/ollamaEndpoint.js";
 import { safeExists, safeIsDirectory } from "./safeFs.js";
+
+// Der Warte-Pfad bei belegtem Port wird hier mitgetestet:
+export { OLLAMA_PORT_BLOCKED_HINT, isOllamaBindError, waitForOllamaAfterBind };
 
 /**
  * Vollautomatische Ollama-Einrichtung: installieren (falls nötig), Dienst
@@ -267,7 +275,7 @@ export async function installOllama(
   ensureOllamaOnPath(platform);
 }
 
-/** Wartet, bis der Ollama-Port antwortet (nach Installation/Start großzügig). */
+/** Wartet, bis ein Ollama-Endpunkt antwortet (nach Installation/Start großzügig). */
 export async function waitForOllama(
   baseURL: string,
   timeoutMs = 30_000,
@@ -276,37 +284,86 @@ export async function waitForOllama(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw abortError();
-    const probe = await probeOllama(baseURL, 500);
-    if (probe.running) return true;
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    if (await resolveWorkingOllamaUrl(baseURL, { timeoutMs: 1000 })) return true;
+    await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return false;
 }
 
-/** Startet `ollama serve` detached (falls nicht schon erreichbar) und wartet auf den Port. */
+/**
+ * Startet `ollama serve` detached (falls nicht schon erreichbar) und wartet auf
+ * den Port. Ist der Port schon von der Ollama-Tray-App belegt, wird nach dem
+ * bind-Fehler bis zu 8 Sekunden weiter gepollt, statt sofort abzubrechen.
+ */
 export async function startOllamaServer(
   baseURL: string,
   signal?: AbortSignal,
   timeoutMs = 30_000,
 ): Promise<boolean> {
-  if ((await probeOllama(baseURL, 500)).running) return false;
+  if (await resolveWorkingOllamaUrl(baseURL)) return false;
   const binary = resolveOllamaBinary();
+  const logPath = join(tmpdir(), `openkot-ollama-serve-${process.pid}-${Date.now().toString(36)}.log`);
+  let logFd: number | null = null;
   try {
-    const child = spawn(binary, ["serve"], { detached: true, stdio: "ignore", windowsHide: true });
+    logFd = openSync(logPath, "w");
+    const child = spawn(binary, ["serve"], {
+      detached: true,
+      stdio: ["ignore", logFd, logFd],
+      windowsHide: true,
+    });
     child.once("error", () => {
       // Fehlt die Binary, scheitert das Warten unten mit einer klaren Meldung.
     });
     child.unref();
   } catch {
     // Warten entscheidet, ob es trotzdem klappt.
+  } finally {
+    if (logFd !== null) {
+      try {
+        closeSync(logFd);
+      } catch {
+        // Schon geschlossen – egal.
+      }
+    }
   }
-  const ready = await waitForOllama(baseURL, timeoutMs, signal);
-  if (!ready) {
-    throw new Error(
-      "Ollama antwortet nicht auf Port 11434. Starte es manuell mit `ollama serve` und versuche es erneut.",
-    );
+
+  const readLog = (): string => {
+    try {
+      return readFileSync(logPath, "utf8");
+    } catch {
+      return "";
+    }
+  };
+  try {
+    const deadline = Date.now() + timeoutMs;
+    let bindSince: number | null = null;
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw abortError();
+      if (await resolveWorkingOllamaUrl(baseURL, { timeoutMs: 1000 })) return true;
+      if (bindSince === null && isOllamaBindError(readLog())) bindSince = Date.now();
+      if (bindSince !== null) {
+        // Port gehört oft schon der Tray-App: ihrem Backend 8 s Zeit geben.
+        const url = await waitForOllamaAfterBind({
+          baseURL,
+          signal,
+          timeoutMs: Math.max(0, 8000 - (Date.now() - bindSince)),
+          resolveUrl: (url) => resolveWorkingOllamaUrl(url, { timeoutMs: 1000 }),
+        });
+        if (url) return true;
+        throw new Error(OLLAMA_PORT_BLOCKED_HINT);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+  } finally {
+    try {
+      unlinkSync(logPath);
+    } catch {
+      // Windows hält die Datei, solange der Server schreibt – Temp räumt auf.
+    }
   }
-  return true;
+  throw new Error(
+    "Ollama antwortet nicht auf Port 11434. Starte es manuell mit `ollama serve` und versuche es erneut.",
+  );
 }
 
 export interface PullSnapshot {
@@ -369,6 +426,8 @@ export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetup
 
   onStep?.({ kind: "start", index: index++, total, message: "Starte den Ollama-Dienst …" });
   const startedServer = await startOllamaServer(baseURL, signal);
+  // Der gefundene Endpunkt (IPv4 oder IPv6) gilt für alle weiteren Aufrufe.
+  const activeBaseURL = (await resolveWorkingOllamaUrl(baseURL)) ?? baseURL;
 
   onStep?.({ kind: "pull", index: index++, total, message: `Lade ${model} …` });
   const layers = new Map<string, { completed: number; total: number }>();
@@ -377,7 +436,7 @@ export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetup
   let lastAt = 0;
 
   await pullOllamaModel(
-    baseURL,
+    activeBaseURL,
     model,
     (progress) => {
       let completed = 0;
@@ -425,5 +484,5 @@ export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetup
   );
 
   onStep?.({ kind: "done", index: total, total, message: `${model} ist bereit.` });
-  return { model, baseURL, installedOllama: !wasInstalled, startedServer };
+  return { model, baseURL: activeBaseURL, installedOllama: !wasInstalled, startedServer };
 }

@@ -8,7 +8,7 @@ import {
   type CkConfig,
   type ProviderName,
 } from "../agent/config.js";
-import { ensureOllamaRunning } from "../agent/ollama.js";
+import { ensureOllamaRunning, ollamaServeIssue } from "../agent/ollama.js";
 import { hasEnoughDiskSpace, runAutoSetup } from "../lib/autoSetup.js";
 import { formatGB, probeOllama, recommendModel, scanHardware } from "../lib/hardwareScan.js";
 import { connectProvider } from "./connect.js";
@@ -23,7 +23,10 @@ export async function prepareOllama(config: CkConfig, announce = true): Promise<
     log.info("Ollama lief nicht – `ollama serve` läuft jetzt im Hintergrund.");
   } else if (status === "unavailable") {
     log.warn("Ollama ist nicht erreichbar und konnte nicht gestartet werden.");
-    log.info("Starte es manuell mit `ollama serve` oder prüfe die URL mit `ok config`.");
+    log.info(
+      ollamaServeIssue() ??
+        "Starte es manuell mit `ollama serve` oder prüfe die URL mit `ok config`.",
+    );
   }
 }
 
@@ -64,7 +67,7 @@ export async function needsFirstRunSetup(config: CkConfig): Promise<boolean> {
   if (config.provider === "opencode" && isFreeOpenCodeModel(config.model)) return false;
   const cloudProviders: ProviderName[] = ["openai", "anthropic", "google", "groq", "openrouter", "opencode", "custom"];
   if (cloudProviders.some((provider) => Boolean(apiKeyFor(config, provider)))) return false;
-  const probe = await probeOllama(ollamaBaseURL(config), 700);
+  const probe = await probeOllama(ollamaBaseURL(config));
   return !probe.running || probe.models.length === 0;
 }
 
