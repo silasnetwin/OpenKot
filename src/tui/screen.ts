@@ -1675,7 +1675,13 @@ export class Screen {
     // wenn parallel neue Stream-Zeilen dazukommen.
     const scrollOffset = this.effectiveScrollOffset();
     const topBar = renderTopBar(
-      { title: this.title, branch: this.branch, status: this.status, scrolledBack: scrollOffset },
+      {
+        title: this.title,
+        branch: this.branch,
+        // Live-Sekunden des laufenden Tools bzw. der Bestätigungs-Hinweis.
+        status: this.stats.liveStatus(),
+        scrolledBack: scrollOffset,
+      },
       leftWidth,
     );
     const log = this.visibleLog(leftWidth, chatHeight, scrollOffset);

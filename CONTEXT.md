@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Bugfix v0.66.13: Modell-Download zeigte bei Burst-Chunks von Ollama unrealistische Spitzen (261 MB/s bei 10 MB/s Leitung) – gleitende 3-Sekunden-Rate mit EMA, monotone Layer-Summe und plausible Restzeit in Setup, Hub und Ollama-Pull
+- Bugfix v0.66.14: `npx serve .` (dauerhaft laufender Webserver) blockierte runCommand und ließ die TUI „einfrieren" – Server/Watcher starten jetzt automatisch im Hintergrund mit 2,5-s-Ausgabefenster, normale Befehle haben 25 s Timeout, stdin wird sofort geschlossen
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -271,6 +271,13 @@
 - Neuer PullRateMeter in src/agent/ollama.ts: aggregierte Bytes über alle Layer werden monoton geklemmt (Layer-Wechsel zählt nie rückwärts), die Rate läuft über ein gleitendes 3-Sekunden-Fenster und wird mit der Gesamtrate (kleinere gewinnt) plus leichter EMA (Alpha 0,25) geglättet; in den ersten 1,5 s wird bewusst keine Rate gemeldet
 - Restzeit kommt aus geglätteter Rate und Restgröße (MB/s bzw. noch X Sek/Min./Std), nie aus einem einzelnen Burst; autoSetup (Setup-Assistent), chat.ts/Model-Hub und modelHub.ts nutzen dieselbe Logik
 - Model-Hub zeigt jetzt zusätzlich geglättete MB/s und Restzeit in der Fortschrittszeile; Einheitentest simuliert 10 MB/s mit 200-MB-Bursts in 50 ms (Spitze ~46 MB/s statt 4000), Layer-Rückwärtsmeldung und Aufwärmphase
+- v0.66.14-Bugfix (externer Nutzer morizz.mdg, Windows 11): `npx serve .` blockierte den Turn endlos (26 Minuten „stuck"), weil runCommand auf das Ende eines nie endenden Webservers wartete
+- isLongRunningCommand in src/lib/proc.ts erkennt Server/Watcher (serve, http-server, live-server, npm run dev/start/serve/watch, vite ohne build/optimize, next/nuxt dev, astro/remix/ng/svelte-kit dev, python -m http.server, uvicorn/gunicorn, php -S, tsc --watch, webpack/esbuild/rollup/tailwind --watch, nodemon, dotnet watch)
+- Server starten über spawnBackground entkoppelt (POSIX eigene Prozessgruppe, immer unref, ohne Fenster) und runCommand wartet höchstens 2,5 s auf URL/erste Ausgabe – Log unter ~/.openkot/servers/server-<zeit>-<pid>.log, Rückgabe mit PID, URL, Logpfad, ersten Zeilen und „Server läuft im Hintergrund weiter"
+- Normale runCommand-Befehle: Standard-Timeout 25 s (timeoutSeconds bis 600), stdin sofort geschlossen (npx „Ok to proceed? (y)", pause, y/n hängen nie), npx/pnpx/bunx bekommen npm_config_yes=true; Esc bricht über den Abort-Signal-Pfad ab und killProcessTree beendet den Prozessbaum (Windows taskkill /T, POSIX Prozessgruppe)
+- Timeout liefert die bisherige Ausgabe mit und löst sofort auf – der Turn wartet nie auf ein hängendes close-Event
+- Sidebar/Fortschritt: SessionStats trackt toolStartedAt und pendingConfirm; unter ▸ FORTSCHRITT stehen Live-Sekunden (`▸ runCommand · 4s`, darunter `Esc zum Abbrechen`) und bei wartender Freigabe hervorgehoben `▸ Wartet auf Bestätigung (J/N)`; die obere Leiste zeigt dieselben Sekunden, askConfirm setzt und löscht den Hinweis
+- Tests: Server-Erkennung inkl. Negativfälle (npm test, vite build, node --version), Hintergrund-Rückkehr in unter 6 s mit URL über Fake-Binaries und ein echtes npm-dev-Skript, npm_config_yes=true plus geschlossenes stdin (Fake-npx mit set /p), Sidebar-Zeilen mit fixer Uhr; v0.66.14
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten

@@ -1,8 +1,18 @@
-import { spawn } from "../lib/proc.js";
+import { isLongRunningCommand, killProcessTree, spawn, spawnBackground } from "../lib/proc.js";
 import { diffLines } from "diff";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tool, type ToolSet } from "ai";
 import { z } from "zod";
 import { gitOutput, isInsideGitRepo, listRepoFiles } from "../lib/git.js";
@@ -31,8 +41,11 @@ export interface ToolRuntime {
   onPermissionEscalate?(): void;
   /** Memory-Modus der Session – project-only/global-only erzwingen den Scope. */
   memoryScopeMode?: "hybrid" | "project-only" | "global-only";
-  /** Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session" an. */
-  confirm(message: string, options?: { allowAlways?: boolean }): Promise<ConfirmChoice>;
+  /**
+   * Fragt den Nutzer; allowAlways bietet zusätzlich "Alle in dieser Session"
+   * an, tool benennt das wartende Werkzeug für die Sidebar (z. B. runCommand).
+   */
+  confirm(message: string, options?: { allowAlways?: boolean; tool?: string }): Promise<ConfirmChoice>;
   /** Ausgabe, die der Nutzer sehen soll (Diff, Status …). */
   notify(message: string): void;
   /** Wird nach jedem erfolgreichen Schreiben gerufen (für Undo). */
@@ -89,6 +102,10 @@ const MAX_EXPLICIT_CHUNK_LINES = 400;
 const MAX_OUTLINE_ENTRIES = 28;
 const MAX_GIT_OUTPUT = 80_000;
 const MAX_COMMAND_OUTPUT = 12_000;
+/** Standard-Timeout für normale Befehle: nie wieder unbegrenzt warten. */
+const COMMAND_TIMEOUT_SECONDS = 25;
+/** Max. Wartezeit, bis ein Server seine erste Ausgabe/URL gezeigt hat. */
+const SERVER_READY_MS = 2500;
 
 const IGNORED_DIRS = [".git", "node_modules", ".tools", "bin", "obj", "dist", "build"];
 
@@ -1041,17 +1058,132 @@ function makeEditFileTool(runtime: ToolRuntime) {
   });
 }
 
+/** Große Tool-Ausgaben einheitlich kappen – die letzten Zeilen zählen. */
+function capCommandOutput(raw: string): string {
+  return raw.length > MAX_COMMAND_OUTPUT ? `${raw.slice(-MAX_COMMAND_OUTPUT)}\n… (Ausgabe gekürzt)` : raw;
+}
+
+/** Shell für einen Nutzer-Befehl – unter Windows cmd.exe, sonst /bin/sh. */
+function shellFor(command: string): [string, string[]] {
+  return process.platform === "win32"
+    ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command]]
+    : ["/bin/sh", ["-c", command]];
+}
+
+/**
+ * Env für Shell-Befehle: npx & Co. bekommen npm_config_yes=true, damit sie
+ * nie interaktiv „Ok to proceed? (y)" fragen.
+ */
+function commandEnv(command: string): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  if (/\b(?:npx|pnpx|bunx)\b/i.test(command)) env.npm_config_yes = "true";
+  return env;
+}
+
+/** Erste URL aus der Server-Ausgabe (http://localhost:3000 …), ohne Satzzeichen. */
+function extractServerUrl(output: string): string | null {
+  const match = output.match(/https?:\/\/[^\s"'<>]+/i);
+  return match ? match[0].replace(/[.,;:)\]}]+$/, "") : null;
+}
+
+interface CommandResult {
+  code: number | null;
+  output: string;
+  timedOut: boolean;
+  aborted: boolean;
+}
+
+/**
+ * Startet einen Server/Watcher entkoppelt im Hintergrund und liefert sofort
+ * die ersten Ausgabezeilen samt URL zurück. Die Ausgabe landet in einer
+ * Logdatei (keine offenen Pipes), damit der Server auch nach dem Turn und
+ * nach dem Beenden von openKot weiterläuft.
+ */
+async function startBackgroundServer(command: string, cwd: string, home: string): Promise<string> {
+  const logDir = join(home, ".openkot", "servers");
+  mkdirSync(logDir, { recursive: true });
+  const logPath = join(logDir, `server-${Date.now()}-${process.pid}.log`);
+  const child = (() => {
+    const fd = openSync(logPath, "a");
+    try {
+      const [shellFile, shellArgs] = shellFor(command);
+      return spawnBackground(shellFile, shellArgs, {
+        cwd,
+        stdio: ["ignore", fd, fd],
+        env: commandEnv(command),
+      });
+    } finally {
+      closeSync(fd);
+    }
+  })();
+
+  let output = "";
+  let exited = false;
+  let exitCode: number | null = null;
+  let spawnError: Error | null = null;
+  const readLog = (): void => {
+    try {
+      output = readFileSync(logPath, "utf8");
+    } catch {
+      // Die Logdatei kann im ersten Moment noch fehlen.
+    }
+  };
+
+  // Höchstens 2,5 s warten: sobald eine URL auftaucht, geht es sofort weiter.
+  await new Promise<void>((resolvePromise) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearInterval(poll);
+      clearTimeout(deadline);
+      resolvePromise();
+    };
+    const poll = setInterval(() => {
+      readLog();
+      if (extractServerUrl(output)) finish();
+    }, 100);
+    const deadline = setTimeout(finish, SERVER_READY_MS);
+    child.once("exit", (code) => {
+      exited = true;
+      exitCode = code;
+      readLog();
+      finish();
+    });
+    child.once("error", (error) => {
+      spawnError = error;
+      finish();
+    });
+  });
+
+  readLog();
+  if (spawnError) return `Fehler: Server konnte nicht gestartet werden: ${errorText(spawnError)}`;
+  const lines = capCommandOutput(
+    output.trim().split(/\r?\n/).filter(Boolean).slice(-12).join("\n"),
+  );
+  if (exited) {
+    return `Exit-Code: ${exitCode ?? 1} (der Befehl lief nicht dauerhaft)\n${lines || "(keine Ausgabe)"}`;
+  }
+  const url = extractServerUrl(output);
+  return [
+    `Server läuft im Hintergrund weiter (PID ${child.pid ?? "?"}).`,
+    url ? `URL: ${url}` : "URL: noch nicht gemeldet.",
+    `Log: ${logPath}`,
+    lines ? `Erste Ausgabe:\n${lines}` : "Noch keine Ausgabe – der Server startet vielleicht noch.",
+  ].join("\n");
+}
+
 function makeRunCommandTool(runtime: ToolRuntime) {
   let alwaysAllow = false;
   return tool({
     description:
-      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Zum Öffnen lokal: Windows code <datei> oder start \"\" \"<datei>\", macOS open, Linux xdg-open; explorer.exe nur für Ordner.",
+      "Führt einen Shell-Befehl nach Erlaubnis aus (Builds, Tests, git). Server/Watcher (npm run dev, npx serve, python -m http.server, tsc --watch …) laufen automatisch im Hintergrund weiter, statt den Turn zu blockieren. Normale Befehle haben 25 s Timeout (timeoutSeconds erhöht ihn). Zum Öffnen lokal: Windows code <datei> oder start \"\" \"<datei>\", macOS open, Linux xdg-open; explorer.exe nur für Ordner.",
     inputSchema: z.object({
       command: z.string().describe("Befehl, z. B. 'npm test'"),
       cwd: z.string().optional().describe("Unterverzeichnis"),
-      timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout in s (default 120)"),
+      timeoutSeconds: z.number().int().min(1).max(600).optional().describe("Timeout in s (Standard 25)"),
     }),
-    execute: async ({ command, cwd: subdir, timeoutSeconds = 120 }) => {
+    execute: async ({ command, cwd: subdir, timeoutSeconds = COMMAND_TIMEOUT_SECONDS }, { abortSignal }) => {
       const workdir = subdir ? resolvePath(runtime.cwd, subdir) : runtime.cwd;
       if (!existsSync(workdir)) return `Fehler: Verzeichnis gibt's nicht: ${subdir}`;
 
@@ -1064,7 +1196,7 @@ function makeRunCommandTool(runtime: ToolRuntime) {
           catastrophic
             ? `Achtung, dieser Befehl kann Daten löschen oder zerstören: ${command}`
             : "Diesen Befehl ausführen?",
-          { allowAlways: !catastrophic },
+          { allowAlways: !catastrophic, tool: "runCommand" },
         );
         if (choice === "no") return "Abgelehnt: Der Nutzer hat den Befehl nicht erlaubt.";
         if (choice === "always") {
@@ -1076,44 +1208,76 @@ function makeRunCommandTool(runtime: ToolRuntime) {
 
       const spinner = startSpinner(hint(`$ ${command}`));
       try {
-        const result = await new Promise<{ code: number | null; output: string; timedOut: boolean }>(
-          (resolvePromise) => {
-            // Explizite Shell statt der Shell-Option – unter Windows cmd.exe
-            // mit windowsHide (kein aufblitzendes Konsolenfenster).
-            const [shellFile, shellArgs] =
-              process.platform === "win32"
-                ? [process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", command]]
-                : ["/bin/sh", ["-c", command]];
-            const child = spawn(shellFile, shellArgs, {
-              cwd: workdir,
-              stdio: ["ignore", "pipe", "pipe"],
-            });
-            let stdout = "";
-            let stderr = "";
-            let timedOut = false;
-            const timer = setTimeout(() => {
-              timedOut = true;
-              child.kill();
-            }, timeoutSeconds * 1000);
+        // Server/Watcher: entkoppelt starten, kurz auf die URL warten, fertig.
+        if (isLongRunningCommand(command)) {
+          const report = await startBackgroundServer(command, workdir, runtime.home ?? homedir());
+          runtime.notify(`${accent("▸")} ${bold("Server im Hintergrund")} ${hint("– der Turn läuft weiter")}`);
+          return report;
+        }
+        if (abortSignal?.aborted) return "Abgebrochen: Der Befehl wurde nicht gestartet.";
 
-            child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
-            child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
-            child.on("error", (error) => {
-              clearTimeout(timer);
-              resolvePromise({ code: 1, output: errorText(error), timedOut });
-            });
-            child.on("close", (code) => {
-              clearTimeout(timer);
-              resolvePromise({ code, output: [stdout, stderr].filter(Boolean).join("\n"), timedOut });
-            });
-          },
-        );
+        const result = await new Promise<CommandResult>((resolvePromise) => {
+          const [shellFile, shellArgs] = shellFor(command);
+          const child = spawn(shellFile, shellArgs, {
+            cwd: workdir,
+            // stdin bleibt eine Pipe, wird aber sofort geschlossen – so können
+            // npx, pause oder y/n-Prompts nie endlos auf eine Antwort warten.
+            stdio: ["pipe", "pipe", "pipe"],
+            env: commandEnv(command),
+          });
+          child.stdin?.end();
 
-        if (result.timedOut) return `Timeout nach ${timeoutSeconds}s – Befehl wurde beendet.`;
+          let stdout = "";
+          let stderr = "";
+          let timedOut = false;
+          let aborted = false;
+          let settled = false;
+          let timer: NodeJS.Timeout | null = null;
+          const finish = (code: number | null, error: string | null = null): void => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            abortSignal?.removeEventListener("abort", onAbort);
+            resolvePromise({
+              code,
+              output: [stdout, stderr, error].filter(Boolean).join("\n"),
+              timedOut,
+              aborted,
+            });
+          };
+          const onAbort = (): void => {
+            aborted = true;
+            killProcessTree(child);
+            // Nie auf das close-Event warten: der Turn ist sofort abgebrochen.
+            finish(null);
+          };
+          abortSignal?.addEventListener("abort", onAbort, { once: true });
+          if (abortSignal?.aborted) onAbort();
+          timer = setTimeout(() => {
+            timedOut = true;
+            killProcessTree(child);
+            // Harte Obergrenze: mit der bisherigen Ausgabe auflösen.
+            finish(null);
+          }, timeoutSeconds * 1000);
+
+          child.stdout?.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+          child.stderr?.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+          child.on("error", (error) => finish(1, errorText(error)));
+          child.on("close", (code) => finish(code));
+        });
+
+        if (result.aborted) {
+          const partial = result.output.trim();
+          return `Abgebrochen: Der Befehl wurde beendet.${partial ? `\n${capCommandOutput(partial)}` : ""}`;
+        }
+        if (result.timedOut) {
+          const partial = result.output.trim();
+          return `Timeout nach ${timeoutSeconds}s – Befehl wurde beendet (timeoutSeconds erhöht das Limit).${
+            partial ? `\n${capCommandOutput(partial)}` : ""
+          }`;
+        }
         const exitCode = result.code ?? 1;
-        const raw = result.output.trim();
-        const output = raw.length > MAX_COMMAND_OUTPUT ? `${raw.slice(-MAX_COMMAND_OUTPUT)}\n… (Ausgabe gekürzt)` : raw;
-        return `Exit-Code: ${exitCode}\n${output || "(keine Ausgabe)"}`;
+        return `Exit-Code: ${exitCode}\n${capCommandOutput(result.output.trim()) || "(keine Ausgabe)"}`;
       } finally {
         spinner.stop();
         // Kindprozesse können den Terminal-Modus verstellen – Maus-Tracking zurückholen.

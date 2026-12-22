@@ -168,24 +168,39 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
   }
   speedBlock.push(rule(width));
 
-  // ── Fortschritt: Step-Balken des laufenden Turns (nur während der Arbeit)
+  // ── Fortschritt: Step-Balken, laufendes Tool und Bestätigungs-Warteschlange
   const progressBlock: string[] = [];
-  if (stats.isTurnActive && stats.step > 0) {
-    const total = Math.max(stats.stepBudget, stats.step);
-    const stepText = `${stats.step}/${total}`;
-    const taskText = truncateAnsi(
-      `Schritt${stats.currentTask ? ` · ${stats.currentTask}` : ""}`,
-      Math.max(6, inner - 14),
-    );
-    // Balkenbreite so wählen, dass Step-Zahl und Aufgabe in die Zeile passen.
-    const cells = Math.max(4, inner - visibleWidth(stepText) - visibleWidth(taskText) - 4);
+  const liveTool = stats.liveToolLine();
+  if (stats.isTurnActive && (stats.step > 0 || liveTool)) {
     progressBlock.push(sectionLabel(" ▸ FORTSCHRITT"));
-    progressBlock.push(
-      padAnsi(
-        ` ${brand.amber(progressBar(stats.step, total, cells))} ${bold(brand.white(stepText))} ${chalk.gray(taskText)}`,
-        width,
-      ),
-    );
+    if (stats.pendingConfirm) {
+      // Unübersehbar: das Tool hängt gerade an der Ja/Nein-Bestätigung.
+      progressBlock.push(
+        padAnsi(` ${brand.amber("▸")} ${chalk.bold(brand.amber("Wartet auf Bestätigung (J/N)"))}`, width),
+      );
+    } else if (liveTool) {
+      progressBlock.push(
+        padAnsi(
+          ` ${brand.amber("▸")} ${bold(brand.white(truncateAnsi(liveTool, Math.max(8, inner - 3))))}`,
+          width,
+        ),
+      );
+      // Abbruch-Hinweis in eigener Zeile: bleibt auch bei 38 Spalten lesbar.
+      progressBlock.push(padAnsi(`   ${chalk.gray("Esc zum Abbrechen")}`, width));
+    }
+    if (stats.step > 0) {
+      const total = Math.max(stats.stepBudget, stats.step);
+      const stepText = `${stats.step}/${total}`;
+      const taskText = truncateAnsi("Schritt", Math.max(6, inner - 14));
+      // Balkenbreite so wählen, dass Step-Zahl und Aufgabe in die Zeile passen.
+      const cells = Math.max(4, inner - visibleWidth(stepText) - visibleWidth(taskText) - 4);
+      progressBlock.push(
+        padAnsi(
+          ` ${brand.amber(progressBar(stats.step, total, cells))} ${bold(brand.white(stepText))} ${chalk.gray(taskText)}`,
+          width,
+        ),
+      );
+    }
     progressBlock.push(rule(width));
   }
 

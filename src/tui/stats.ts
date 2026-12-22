@@ -19,6 +19,7 @@ export type AgentStatus =
   | "Streamt…"
   | "Bricht ab…"
   | "Abgebrochen"
+  | "Wartet auf Bestätigung (J/N)"
   | `Tool: ${string}`;
 
 /** Gängige Kontextfenster – nur eine Schätzung, wenn der Provider nichts meldet. */
@@ -197,6 +198,10 @@ export class SessionStats {
   step = 0;
   stepBudget = 0;
   currentTask: string | null = null;
+  /** Startzeit des laufenden Tools – Basis für die Live-Sekunden. */
+  toolStartedAt: number | null = null;
+  /** Ein Tool wartet gerade auf die Bestätigung des Nutzers (J/N). */
+  pendingConfirm: string | null = null;
 
   /** Letzter bzw. laufender Turn. */
   turnStartedAt: number | null = null;
@@ -254,6 +259,9 @@ export class SessionStats {
     this.costBaseOutput = 0;
     this.costBaseCached = 0;
     this.turnStartedAt = null;
+    this.currentTask = null;
+    this.toolStartedAt = null;
+    this.pendingConfirm = null;
     this.firstTokenAt = null;
     this.lastTurnDurationMs = 0;
     this.turnChars = 0;
@@ -304,6 +312,8 @@ export class SessionStats {
     this.step = 0;
     this.stepBudget = stepBudget;
     this.currentTask = null;
+    this.toolStartedAt = null;
+    this.pendingConfirm = null;
     this.firstTokenAt = null;
     this.turnChars = 0;
     this.turnEstimatedOutput = 0;
@@ -351,14 +361,51 @@ export class SessionStats {
     this.turnToolCalls++;
     this.toolCalls++;
     this.currentTask = name;
+    this.toolStartedAt = this.now();
+    this.pendingConfirm = null;
     this.status = `Tool: ${name}`;
   }
 
   noteToolEnd(): void {
     if (this.turnStartedAt !== null) {
       this.currentTask = null;
+      this.toolStartedAt = null;
+      this.pendingConfirm = null;
       this.status = "Denkt nach…";
     }
+  }
+
+  /** Ein Tool wartet auf die Bestätigung (J/N) – die Sidebar hebt das hervor. */
+  noteConfirmWait(tool?: string): void {
+    this.pendingConfirm = tool ?? "Bestätigung";
+  }
+
+  noteConfirmDone(): void {
+    this.pendingConfirm = null;
+  }
+
+  /** Sekunden seit dem Start des laufenden Tools (null = kein Tool aktiv). */
+  toolSeconds(): number | null {
+    if (this.toolStartedAt === null) return null;
+    return Math.max(0, Math.round((this.now() - this.toolStartedAt) / 1000));
+  }
+
+  /** Live-Zeile für die Sidebar: Bestätigung oder laufendes Tool mit Sekunden. */
+  liveToolLine(): string | null {
+    if (this.pendingConfirm) return "Wartet auf Bestätigung (J/N)";
+    if (!this.currentTask) return null;
+    const seconds = this.toolSeconds();
+    return `${this.currentTask}${seconds === null ? "" : ` · ${seconds}s`}`;
+  }
+
+  /** Status der oberen Leiste inklusive Live-Sekunden. */
+  liveStatus(): AgentStatus {
+    if (this.pendingConfirm) return "Wartet auf Bestätigung (J/N)";
+    const seconds = this.toolSeconds();
+    if (this.status.startsWith("Tool:") && seconds !== null) {
+      return `Tool: ${this.status.slice("Tool:".length).trim()} · ${seconds}s`;
+    }
+    return this.status;
   }
 
   noteUsage(usage: StepUsage): void {
@@ -405,6 +452,8 @@ export class SessionStats {
 
     this.turnStartedAt = null;
     this.currentTask = null;
+    this.toolStartedAt = null;
+    this.pendingConfirm = null;
     this.status = "Bereit";
   }
 
@@ -412,6 +461,8 @@ export class SessionStats {
     if (this.turnStartedAt === null) return;
     this.turnStartedAt = null;
     this.currentTask = null;
+    this.toolStartedAt = null;
+    this.pendingConfirm = null;
     this.status = "Abgebrochen";
   }
 

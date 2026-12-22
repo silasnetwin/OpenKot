@@ -695,7 +695,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   interface ConfirmRequest {
     tab: ChatTab;
     message: string;
-    options: { allowAlways?: boolean };
+    options: { allowAlways?: boolean; tool?: string };
     resolve: (choice: ConfirmChoice) => void;
   }
   const confirmQueue: ConfirmRequest[] = [];
@@ -731,11 +731,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     // Der Tab, der fragt, bekommt den Fokus – auch wenn er im Hintergrund lief.
     if (request.tab !== activeTab) switchTab(request.tab);
     confirmResolver = request.resolve;
+    // Sidebar hebt hervor, dass ein Tool auf Ja/Nein wartet.
+    request.tab.stats.noteConfirmWait(request.options.tool);
     screen.setConfirm({ message: request.message, allowAlways: request.options.allowAlways ?? false });
     screen.renderNow();
   };
 
-  const askConfirm = (tab: ChatTab, message: string, options: { allowAlways?: boolean } = {}): Promise<ConfirmChoice> =>
+  const askConfirm = (
+    tab: ChatTab,
+    message: string,
+    options: { allowAlways?: boolean; tool?: string } = {},
+  ): Promise<ConfirmChoice> =>
     new Promise((resolvePromise) => {
       confirmQueue.push({ tab, message, options, resolve: resolvePromise });
       showNextConfirm();
@@ -744,6 +750,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
   const resolveConfirm = (choice: ConfirmChoice): void => {
     const request = confirmQueue.shift();
     confirmResolver = null;
+    request?.tab.stats.noteConfirmDone();
     screen.setConfirm(null);
     request?.resolve(choice);
     screen.renderNow();

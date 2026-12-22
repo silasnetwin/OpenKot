@@ -24,6 +24,7 @@ import {
   type ToolRuntime,
 } from "../src/agent/tools.js";
 import { projectSlug } from "../src/agent/config.js";
+import { isLongRunningCommand } from "../src/lib/proc.js";
 
 const usage = {
   inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
@@ -439,6 +440,115 @@ try {
     );
     await runWithTool(guardedTools, "runCommand", { command: "node --version" });
     check(guardConfirms === 1, "Harmlose Befehle laufen im Vollzugriff ohne Rückfrage");
+  }
+
+  // 4c) runCommand: Server/Watcher laufen im Hintergrund statt den Turn zu blockieren.
+  {
+    check(isLongRunningCommand("npx serve ."), "npx serve . gilt als Hintergrund-Server");
+    check(isLongRunningCommand("npm run dev"), "npm run dev gilt als Hintergrund-Server");
+    check(isLongRunningCommand("python -m http.server 8000"), "python -m http.server gilt als Hintergrund-Server");
+    check(isLongRunningCommand("vite"), "vite gilt als Hintergrund-Server");
+    check(isLongRunningCommand("tsc --watch"), "tsc --watch gilt als Hintergrund-Server");
+    check(!isLongRunningCommand("npm test"), "npm test ist kein Hintergrund-Server");
+    check(!isLongRunningCommand("vite build"), "vite build ist kein Hintergrund-Server");
+    check(!isLongRunningCommand("node --version"), "node --version ist kein Hintergrund-Server");
+
+    // Fake-Server auf dem PATH: Die Skripte geben sofort eine URL aus und
+    // laufen danach noch 8 s weiter – genau wie ein echter Dev-Server.
+    const binDir = join(dir, "fake-bin");
+    mkdirSync(binDir, { recursive: true });
+    const fake = (name: string, body: string): void => {
+      if (process.platform === "win32") {
+        writeFileSync(join(binDir, `${name}.cmd`), body, "utf8");
+      } else {
+        writeFileSync(join(binDir, name), body, { encoding: "utf8", mode: 0o755 });
+      }
+    };
+    fake(
+      "npx",
+      process.platform === "win32"
+        ? [
+            "@echo off",
+            'if "%1"=="serve" (',
+            "  echo Accepting connections at http://localhost:3456",
+            "  ping -n 9 127.0.0.1 >nul",
+            "  exit /b 0",
+            ")",
+            "echo npm_config_yes=%npm_config_yes%",
+            "set /p antwort=Weiter?",
+            "echo antwort:%antwort%",
+            "",
+          ].join("\r\n")
+        : [
+            "#!/bin/sh",
+            'if [ "$1" = "serve" ]; then',
+            '  echo "Accepting connections at http://localhost:3456"',
+            "  sleep 8",
+            "  exit 0",
+            "fi",
+            'echo "npm_config_yes=$npm_config_yes"',
+            'printf "Weiter?"',
+            'antwort=""; read antwort || antwort=""',
+            'echo "antwort:$antwort"',
+            "",
+          ].join("\n"),
+    );
+    fake(
+      "python",
+      process.platform === "win32"
+        ? ["@echo off", "echo Serving HTTP on 0.0.0.0 port 8765", "ping -n 9 127.0.0.1 >nul", ""].join("\r\n")
+        : ["#!/bin/sh", 'echo "Serving HTTP on 0.0.0.0 port 8765"', "sleep 8", ""].join("\n"),
+    );
+
+    const originalPath = process.env.PATH ?? "";
+    process.env.PATH = `${binDir}${process.platform === "win32" ? ";" : ":"}${originalPath}`;
+    try {
+      // Eigener Projektordner + Home: Die Hintergrund-Server halten ihr cwd
+      // unter Windows gesperrt – der Haupt-Testordner bleibt so aufräumbar.
+      const serverHome = mkdtempSync(join(tmpdir(), "ck-server-"));
+      const serverProject = mkdtempSync(join(tmpdir(), "ck-serve-"));
+      const serverTools = createAgentTools("full", { ...runtime, cwd: serverProject, home: serverHome });
+      choice = "yes";
+
+      const serveStart = Date.now();
+      const serve = await runWithTool(serverTools, "runCommand", { command: "npx serve ." });
+      const serveMs = Date.now() - serveStart;
+      check(serve.prompt.includes("Server läuft im Hintergrund weiter"), "npx serve blockiert den Turn nicht");
+      check(serve.prompt.includes("http://localhost:3456"), "npx serve meldet die URL");
+      check(serveMs < 6000, `npx serve kehrt schnell zurück (${serveMs} ms)`);
+
+      const pythonStart = Date.now();
+      const python = await runWithTool(serverTools, "runCommand", { command: "python -m http.server" });
+      check(python.prompt.includes("port 8765"), "python -m http.server wird im Hintergrund gestartet");
+      check(Date.now() - pythonStart < 6000, "python -m http.server blockiert nicht");
+
+      // npm run dev: echtes npm mit einem dev-Skript, das einen Server simuliert.
+      const webapp = join(serverProject, "webapp");
+      mkdirSync(webapp, { recursive: true });
+      writeFileSync(
+        join(webapp, "package.json"),
+        JSON.stringify({ name: "webapp", version: "1.0.0", scripts: { dev: "node dev-server.mjs" } }),
+        "utf8",
+      );
+      writeFileSync(
+        join(webapp, "dev-server.mjs"),
+        'console.log("Local: http://localhost:5173/");\nsetTimeout(() => process.exit(0), 8000);\n',
+        "utf8",
+      );
+      const npmStart = Date.now();
+      const npmRun = await runWithTool(serverTools, "runCommand", { command: "npm run dev", cwd: "webapp" });
+      check(npmRun.prompt.includes("http://localhost:5173"), "npm run dev meldet die Dev-Server-URL");
+      check(Date.now() - npmStart < 6000, "npm run dev blockiert nicht");
+
+      // (b) npx bekommt npm_config_yes und stdin ist sofort zu – kein Hängen an (y).
+      const npxStart = Date.now();
+      const npx = await runWithTool(serverTools, "runCommand", { command: "npx --version" });
+      check(npx.prompt.includes("npm_config_yes=true"), "npx bekommt npm_config_yes=true");
+      check(npx.prompt.includes("antwort:"), "stdin ist geschlossen – npx wartet nicht auf eine Eingabe");
+      check(Date.now() - npxStart < 10_000, "npx --version kehrt ohne Eingabe zurück");
+    } finally {
+      process.env.PATH = originalPath;
+    }
   }
 
   // 5) gitInfo

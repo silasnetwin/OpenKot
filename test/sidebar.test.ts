@@ -173,6 +173,28 @@ function check(condition: boolean, label: string): void {
   check(!afterText.includes("FORTSCHRITT"), "Nach dem Turn verschwindet der Fortschritt wieder");
 }
 
+// 2b) Fortschritt: Live-Sekunden und Bestätigungs-Hinweis.
+{
+  let now = 0;
+  const stats = new SessionStats({ provider: "ollama", model: "qwen2.5-coder" }, () => now);
+  stats.beginTurn(15);
+  stats.noteStep(1);
+  stats.noteToolStart("runCommand");
+  now = 4000;
+  const toolText = renderSidebarPanel({ stats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n");
+  check(toolText.includes("runCommand") && toolText.includes("4s"), "Fortschritt zeigt die Sekunden des laufenden Tools");
+  check(toolText.includes("Esc zum Abbrechen"), "Fortschritt nennt den Abbruch-Hinweis");
+  stats.noteConfirmWait("runCommand");
+  const confirmText = renderSidebarPanel({ stats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n");
+  check(confirmText.includes("Wartet auf Bestätigung (J/N)"), "Bestätigung wird in der Sidebar hervorgehoben");
+  check(stats.liveStatus() === "Wartet auf Bestätigung (J/N)", "Status zeigt die wartende Bestätigung");
+  stats.noteConfirmDone();
+  stats.noteToolEnd();
+  stats.endTurn();
+  const doneText = renderSidebarPanel({ stats, title: "Chat", services: [] }, SIDEBAR_WIDTH).join("\n");
+  check(!doneText.includes("Wartet auf Bestätigung"), "Nach der Bestätigung verschwindet der Hinweis");
+}
+
 // 3) Kontext-Balken & Sparkline.
 {
   check(contextBar(0, 10) === "▫▫▫▫▫▫▫▫▫▫", "Balken 0%");
