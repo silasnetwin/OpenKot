@@ -465,7 +465,12 @@ function check(condition: boolean, label: string): void {
     written.every((chunk) => chunk.startsWith("\x1b[?2026h") && chunk.endsWith("\x1b[?2026l")),
     "Jeder Frame ist ein einzelner synchronisierter Write",
   );
-  check(written.length === 2, "Unveränderter Redraw schreibt gar nichts, Titelwechsel genau einen Frame");
+  check(written.length === 3, "Jeder Redraw schreibt einen vollständigen Frame (kein Teil-Write)");
+  check(
+    written.every((chunk) => chunk.includes("\x1b[H") && chunk.includes("\x1b[20;1H")),
+    "Jeder Frame adressiert absolut von Zeile 1 bis zur untersten Zeile",
+  );
+  check(written.every((chunk) => !chunk.includes("\n")), "Kein Frame enthält einen Zeilenumbruch");
 }
 
 // 7d) Command-Palette: Filter, Auswahl-Highlight und exakte Boxbreite.

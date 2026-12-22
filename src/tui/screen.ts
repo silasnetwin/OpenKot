@@ -261,9 +261,8 @@ export class Screen {
   /** Optionaler blickdichter Hintergrund hinter dem Overlay. */
   private overlayBackground: string | null = null;
   private tabBar: { labels: string[]; active: number } | null = null;
-  // Flush-Zustand: nur echte Änderungen schreiben.
+  // Flush-Zustand: Titel und Cursor-Sichtbarkeit nur bei Änderung senden.
   private lastTitle = "";
-  private lastCursor: { row: number; col: number } | null = null;
   private lastCursorShown = false;
   /** Klickbare Schnellstart-Hints im zentrierten Empty-State. */
   private emptyHits: Array<{ action: EmptyAction; row: number; start: number; end: number }> = [];
@@ -1859,9 +1858,12 @@ export class Screen {
   }
 
   /**
-   * Schreibt alle Änderungen eines Frames als EINEN String in genau einem
-   * process.stdout.write – inklusive Synchronized-Output-Klammer. Unveränderte
-   * Zeilen, Titel und Cursorzustand erzeugen keine Ausgabe.
+   * Schreibt einen kompletten Frame als EINEN String in genau einem
+   * process.stdout.write – inklusive Synchronized-Output-Klammer. Jede
+   * Render-Runde (Streaming-Tick, Spinner, Resize) malt den ganzen Viewport
+   * von Zeile 1 bis rows neu: nur so kann ein verschobener Bildschirm nie
+   * dauerhaft kaputt bleiben und es gibt keine Teil-Writes mit relativem
+   * Cursor. Nach der letzten Zeile folgt garantiert kein Zeilenumbruch.
    */
   private flush(frame: string[]): void {
     const { columns, rows } = this.term.size();
@@ -1882,31 +1884,30 @@ export class Screen {
 
     if (this.frame === null) {
       // Voll-Reset inkl. Scrollback (3J): keine alten Shell-Zeilen unter der TUI.
-      out += "\x1b[2J\x1b[3J\x1b[H";
-      // Nach dem Cursor-Home muss die Cursorposition neu gesetzt werden.
-      this.lastCursor = null;
+      out += "\x1b[2J\x1b[3J";
     }
-    // Nur tatsächlich geänderte Zeilen neu schreiben (Zeilen-Cache = this.frame).
-    // Jede Zeile wird deckend auf volle Breite gemalt – kein Durchscheinen.
-    for (const { row, line } of diffFrame(this.frame, next)) {
-      out += `\x1b[${row + 1};1H${this.paintRow(line, width)}`;
+    // Explizit nach Hause: bricht ein eventuell noch offenes Auto-Wrap des
+    // Terminals ab, bevor die erste Zeile absolut positioniert wird.
+    out += "\x1b[H";
+    // Jede Zeile absolut adressiert und deckend auf volle Breite gemalt –
+    // kein Durchscheinen, keine relative Cursor-Bewegung.
+    for (let row = 0; row < height; row++) {
+      out += `\x1b[${row + 1};1H${this.paintRow(next[row], width)}`;
     }
 
-    // Cursor: in der Eingabe-Card sichtbar, sonst versteckt – nur bei Änderung.
+    // Cursor: in der Eingabe-Card sichtbar, sonst versteckt. Nach dem
+    // Voll-Repaint steht er immer am Zeilenende – deshalb bei jedem Frame neu
+    // setzen, nicht nur bei Änderung.
     const cursor = !this.confirmState && this.cursorPosition ? this.cursorPosition : null;
     const shown = cursor !== null;
-    const moved =
-      cursor !== null && (this.lastCursor?.row !== cursor.row || this.lastCursor?.col !== cursor.col);
-    if (cursor && (moved || (shown && !this.lastCursorShown))) {
-      out += `\x1b[${cursor.row + 1};${cursor.col}H`;
-    }
+    if (cursor) out += `\x1b[${cursor.row + 1};${cursor.col}H`;
     if (shown !== this.lastCursorShown) {
       out += shown ? "\x1b[?25h" : "\x1b[?25l";
     }
-    this.lastCursor = cursor;
     this.lastCursorShown = shown;
 
-    if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
+    // Kein \n nach der letzten Zeile: das Terminal darf nie nach oben scrollen.
+    process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
     this.frame = next;
     this.lastFlushAt = Date.now();
   }
@@ -1924,11 +1925,23 @@ export class Screen {
    * cmd.exe-/PowerShell-Zeile offen.
    */
   private paintRow(line: string, width: number): string {
-    const padded = padAnsi(truncateAnsi(line, width), width);
+    const padded = padAnsi(truncateAnsi(this.sanitizeRow(line), width), width);
     const open = this.backgroundOpen();
     if (!open) return padded;
     const body = padded.replace(/\x1b\[(?:0|49)m/g, (reset) => `${reset}${open}`);
     return `${open}${body}\x1b[0m`;
+  }
+
+  /**
+   * Entfernt rohe Steuerzeichen aus einer Frame-Zeile: \n, \r und \t würden
+   * sonst das Cursor-Raster verschieben bzw. breiter als gezählt werden. Nur
+   * ESC bleibt erhalten – es gehört zu den ANSI-Styles des Inhalts.
+   */
+  private sanitizeRow(line: string): string {
+    return line
+      .replace(/\t/g, " ")
+      .replace(/\x1b(?![\[@-_])/g, " ")
+      .replace(/[\x00-\x08\x0a-\x1a\x1c-\x1f\x7f]/g, " ");
   }
 
   /**
@@ -1938,7 +1951,6 @@ export class Screen {
    */
   resetView(): void {
     this.frame = null;
-    this.lastCursor = null;
     this.lastCursorShown = false;
     this.lastTitle = "";
     this.renderNow();
@@ -1982,7 +1994,6 @@ export class Screen {
     this.lastCols = columns;
     this.lastRows = rows;
     this.frame = null;
-    this.lastCursor = null;
     this.lastCursorShown = false;
     this.lastTitle = "";
     return true;
@@ -2040,7 +2051,6 @@ export class Screen {
       this.term.resume();
       // Nach suspend/resume hat das Terminal Cursor & Titel selbst angefasst.
       this.frame = null;
-      this.lastCursor = null;
       this.lastCursorShown = false;
       this.lastTitle = "";
       this.renderNow();

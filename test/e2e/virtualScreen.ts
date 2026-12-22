@@ -3,18 +3,37 @@
  * (\x1b[row;colH), Clears (\x1b[2J / \x1b[3J / \x1b[K), Zeilenumbrüche und
  * Text aus, damit Tests das tatsächlich gerenderte Terminalbild prüfen können.
  * SGR-Farben und OSC-Titel werden ignoriert.
+ *
+ * Standardmäßig klemmt der Buffer am unteren Rand (wie ein stark vereinfachtes
+ * Terminal). Mit `emulateScroll` verhält er sich wie ein echtes Terminal:
+ * Schreiben am unteren Rand schiebt den Inhalt nach oben – so fällt auf, wenn
+ * die TUI versehentlich scrollt.
  */
+export interface VirtualScreenOptions {
+  /**
+   * Echtes Terminal-Verhalten: Zeilenumbrüche und Auto-Wrap am unteren Rand
+   * scrollen den Inhalt nach oben statt ihn zu klemmen. `resize` behält dabei
+   * den vorhandenen Inhalt (crop/pad) wie ein reales Terminal.
+   */
+  emulateScroll?: boolean;
+}
+
 export class VirtualScreen {
   private cells: string[][];
   private row = 0;
   private col = 0;
   /** Zeichen, die rechts außerhalb der Terminalbreite geschrieben wurden. */
   overflow = 0;
+  /** Wie oft der Bildschirminhalt nach oben gescrollt ist (nur mit emulateScroll). */
+  scrolls = 0;
+  readonly emulateScroll: boolean;
 
   constructor(
     public columns: number,
     public rows: number,
+    options: VirtualScreenOptions = {},
   ) {
+    this.emulateScroll = options.emulateScroll ?? false;
     this.cells = this.blank();
   }
 
@@ -23,9 +42,20 @@ export class VirtualScreen {
   }
 
   resize(columns: number, rows: number): void {
+    if (this.emulateScroll) {
+      // Reales Terminal: Inhalt bleibt, wird links oben angezeigt und gecroppt/aufgefüllt.
+      const next = Array.from({ length: rows }, (_, index) => {
+        const old = this.cells[index] ?? [];
+        const line = old.slice(0, columns);
+        while (line.length < columns) line.push(" ");
+        return line;
+      });
+      this.cells = next;
+    } else {
+      this.cells = this.blank();
+    }
     this.columns = columns;
     this.rows = rows;
-    this.cells = this.blank();
     this.row = 0;
     this.col = 0;
   }
@@ -50,12 +80,30 @@ export class VirtualScreen {
     return this.lines.join("\n");
   }
 
-  private writeChar(char: string): void {
-    if (this.row < 0 || this.row >= this.rows) return;
-    if (this.col >= this.columns) {
-      this.overflow++;
+  /** Eine Zeile nach oben schieben (unterste Zeile wird leer). */
+  private scrollUp(): void {
+    this.scrolls++;
+    this.cells.shift();
+    this.cells.push(Array<string>(this.columns).fill(" "));
+  }
+
+  /** Zeilenwechsel am unteren Rand: echtes Terminal scrollt, der Testbuffer klemmt. */
+  private newline(): void {
+    if (this.row >= this.rows - 1) {
+      if (this.emulateScroll) this.scrollUp();
       return;
     }
+    this.row++;
+  }
+
+  private writeChar(char: string): void {
+    if (this.col >= this.columns) {
+      this.overflow++;
+      if (!this.emulateScroll) return;
+      this.col = 0;
+      this.newline();
+    }
+    if (this.row < 0 || this.row >= this.rows) return;
     if (this.col >= 0) this.cells[this.row][this.col] = char;
     this.col++;
   }
@@ -93,7 +141,8 @@ export class VirtualScreen {
       if (char === "\r") {
         this.col = 0;
       } else if (char === "\n") {
-        this.row = Math.min(this.rows - 1, this.row + 1);
+        if (this.emulateScroll) this.col = 0;
+        this.newline();
       } else if (char === "\b") {
         this.col = Math.max(0, this.col - 1);
       } else if (char >= " ") {
