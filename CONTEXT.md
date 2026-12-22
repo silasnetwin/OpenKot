@@ -2,6 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
+- v0.67.0: Neue Denktiefe `/effort` (Schnell, Ausgewogen, Gründlich, Maximum) für lokale Ollama-Modelle und Cloud-Provider – gespeichert als `effort` in `~/.openkot/config.json`, Standard `medium`.
 - Bugfix v0.66.14: `npx serve .` (dauerhaft laufender Webserver) blockierte runCommand und ließ die TUI „einfrieren" – Server/Watcher starten jetzt automatisch im Hintergrund mit 2,5-s-Ausgabefenster, normale Befehle haben 25 s Timeout, stdin wird sofort geschlossen
 
 ## Erledigte Schritte & Änderungen
@@ -218,6 +219,8 @@
 - Tab-cwd durchgezogen: System-Prompt heißt jetzt ausdrücklich „Aktuelles Projektverzeichnis: <tab.cwd>" (pro Turn frisch aus turnTab.cwd gebaut), der lokale Pfad-Helfer in tools.ts heißt resolvePath und löst jeden relativen Pfad zwingend gegen runtime.cwd auf. E2E mit zwei Tabs (Eltern-Repo + Unterordner): writeFile mit relativem Pfad hello.txt landet exakt in eltern/kind/hello.txt und nicht in eltern/hello.txt, der System-Prompt nennt den Kind-Pfad, die Sidebar zeigt hello.txt, aber keine Eltern-Datei; v0.66.9
 - Bug-Audit Ollama-Provider (zwei echte Fehler behoben): (1) Assistant-Tool-Calls im Prompt wurden mit rohem JSON-String als arguments an Ollama gegeben – jetzt wird der String zu einem Objekt geparst (kaputtes JSON wird {}). (2) Der Stream führte Text vor und nach einem Tool-Call unter derselben text-0-Part – jetzt wird der Textblock vor jedem Tool-Call geschlossen (text-end) und danach als neuer Block (text-1 …) geöffnet; zurückgehaltener Puffer wird vor nativen Tool-Calls vollständig ausgegeben. Neue Tests: String-Argumente, kaputte Argumente, Text/Tool/Text-Reihenfolge; dazu ein mehrstufiger Agent-Workflow (readFile → writeFile → runCommand → Antwort) mit vollständigen Tool-Ergebnissen im Verlauf. MCP-Kern (Selbstheilung, configure-Schutz, stdin-Pipe), Tool-Pfade, Checkpoints, Abort-Listener und Timer wurden geprüft – dort kein weiterer Fehler gefunden. Landingpage-Fall: Die Engine löscht nie selbst Dateien; Löschungen stammen ausschließlich von expliziten deleteFile-/runCommand-Aufrufen des Modells, die alten Stände liegen in Git und den Checkpoints (/rewind). v0.66.10
 
+- v0.67.0: Denktiefe `/effort` – vier Stufen `low`/`medium`/`high`/`max` als `effort` in `~/.openkot/config.json` (Standard `medium`). `/effort <stufe>` schaltet direkt mit Bestätigung „✓ Denktiefe gesetzt: Gründlich (high)", `/effort` ohne Argument öffnet eine kompakte Auswahlkarte (Ziffern 1–4, Pfeile, Enter, Maus; effortView.ts). Registriert im Slash-Menü, in `Ctrl+K`, `/help` und `Ctrl+P` → Modell & KI-Anbieter. Die Sidebar zeigt die Stufe nur, wenn sie von `medium` abweicht. Lokal: `low` = `think: false` + 8k `num_ctx`, `medium` = Optimizer-Standard, `high`/`max` = `think: true` bei Reasoning-Modellen (Qwen3, DeepSeek-R1, gpt-oss) und `num_ctx` bis 32k (effortNumCtx/supportsThinkingModel in localModelOptimizer.ts, effectiveOllamaThink in ollamaProvider.ts). Cloud: `providerOptions` mit OpenAI `reasoningEffort`, Anthropic `thinking`-Budget (8192/16384, `low` aus) und Google `thinkingConfig.thinkingBudget` (0/4096/12288/24576); die Engine reicht sie an `streamText` durch. Der System-Prompt ergänzt die passende Denktiefe-Anweisung. Tests: Unit (Config-Helfer, Optimizer, Provider-Body think/num_ctx, Engine providerOptions, Karte, Einstellungen, Sidebar) und E2E (`/effort low|high|max`, Auswahlkarte per Ziffer und Pfeilen); README um Stufe und Command-Tabelle ergänzt.
+
 ## Wichtige Architektur- & Design-Entscheidungen
 - Checkpoints speichern pro Turn die erste Vorher-Version jeder Datei; Revert läuft von neuen Checkpoints zu alten, damit Mehrfach-Änderungen exakt auf den ältesten Stand zurückgehen
 - Checkpoints sind an die Session-ID gebunden (Turn-IDs starten pro Lauf neu) – keine Verwechslung zwischen Läufen, alte Backups bleiben löschbar
@@ -279,6 +282,11 @@
 - Sidebar/Fortschritt: SessionStats trackt toolStartedAt und pendingConfirm; unter ▸ FORTSCHRITT stehen Live-Sekunden (`▸ runCommand · 4s`, darunter `Esc zum Abbrechen`) und bei wartender Freigabe hervorgehoben `▸ Wartet auf Bestätigung (J/N)`; die obere Leiste zeigt dieselben Sekunden, askConfirm setzt und löscht den Hinweis
 - Tests: Server-Erkennung inkl. Negativfälle (npm test, vite build, node --version), Hintergrund-Rückkehr in unter 6 s mit URL über Fake-Binaries und ein echtes npm-dev-Skript, npm_config_yes=true plus geschlossenes stdin (Fake-npx mit set /p), Sidebar-Zeilen mit fixer Uhr; v0.66.14
 
+- Denktiefe liegt global in der Config (ein Wert für alle Tabs) und wird beim Wechsel sofort auf Modell, System-Prompt und Sidebar angewendet – wie /think.
+- Ollama: die Denktiefe skaliert das Kontextfenster innerhalb 8k–32k; bei Nicht-Reasoning-Modellen bleibt think aus, auch bei maximum (supportsThinkingModel prüft die Familie).
+- Cloud-Denktiefe läuft als providerOptions durch die Engine (OpenAI/Anthropic/Google lesen ihre eigenen Schlüssel), nicht als Modell-Wrapper – so bleibt der Provider-Aufruf transparent.
+- Die /effort-Auswahlkarte ist eine eigene Overlay-View (effortView.ts) mit reiner Render-/Hit-Test-Logik wie das Zugriffs-Popup; chat.ts führt die Wahl aus.
+
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten
 - Optional: MCP-Ressourcen/Prompts (listResources, getPrompt) im Hub anzeigen
@@ -287,6 +295,7 @@
 - Optional: echte Wellenform aus Audiodaten und ComfyUI-Workflow-Support
 
 ## Relevante Dateien
+- src/agent/config.ts, src/agent/localModelOptimizer.ts, src/agent/ollamaProvider.ts, src/agent/engine.ts, src/agent/system.ts, src/tui/effortView.ts, src/tui/settingsView.ts, src/tui/chat.ts, src/tui/sidebar.ts, src/tui/stats.ts, src/tui/completion.ts, src/tui/slashMenu.ts, src/tui/slash.ts, src/tui/palette.ts, test/features.test.ts, test/e2e/tui.e2e.test.ts
 - src/agent/contextFile.ts, src/agent/contextSync.ts, src/agent/system.ts, src/agent/tools.ts, src/tui/chat.ts, src/tui/contextView.ts, test/features.test.ts
 - src/mcp/config.ts, src/mcp/manager.ts, src/mcp/presets.ts, src/tui/mcpView.ts, src/tui/chat.ts, src/agent/engine.ts, test/features.test.ts
 - src/agent/subAgent.ts, src/agent/tools.ts, src/agent/engine.ts, src/tui/queueBar.ts, src/tui/queueView.ts, src/tui/chat.ts, src/tui/screen.ts, src/tui/sidebar.ts, src/tui/term.ts, test/agent.test.ts, test/features.test.ts

@@ -1,4 +1,4 @@
-import type { ProviderName } from "../agent/config.js";
+import type { EffortLevel, ProviderName } from "../agent/config.js";
 
 export interface ModelInfo {
   provider: ProviderName;
@@ -177,9 +177,17 @@ export class SessionStats {
   /** Thinking-Modus der Sitzung (global aus der Config) – nur Anzeige. */
   think = false;
 
+  /** Denktiefe der Sitzung (global aus der Config) – nur Anzeige. */
+  effort: EffortLevel = "medium";
+
   /** /think: Modus umschalten (gilt für alle Tabs). */
   setThink(enabled: boolean): void {
     this.think = enabled;
+  }
+
+  /** /effort: Denktiefe umschalten (gilt für alle Tabs). */
+  setEffort(level: EffortLevel): void {
+    this.effort = level;
   }
 
   /** Sitzung gesamt. */

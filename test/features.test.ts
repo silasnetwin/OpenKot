@@ -82,6 +82,7 @@ import { createMediaViewState, handleMediaKey, renderMediaBox } from "../src/tui
 import { formatSubAgentResult, isSubAgentRole, subAgentSystemPrompt, toolsForRole } from "../src/agent/subAgent.js";
 import {
   createOllamaChatModel,
+  effectiveOllamaThink,
   OllamaChatModel,
   toOllamaMessages,
   withOllamaSettings,
@@ -220,10 +221,12 @@ import {
   compactToolDescription,
   detectModelFamily,
   detectParameterSize,
+  effortNumCtx,
   optimizeLocalModel,
   recommendedNumCtx,
   rememberModelDetails,
   rememberVramBytes,
+  supportsThinkingModel,
 } from "../src/agent/localModelOptimizer.js";
 import {
   editFileContextHelp,
@@ -255,6 +258,18 @@ import { SessionStats, taskBar } from "../src/tui/stats.js";
 import { renderFooterBar, renderSidebarPanel, renderTopBar, SIDEBAR_WIDTH } from "../src/tui/sidebar.js";
 import { applyHardwareScan, createSetupWizardState, renderSetupWizard, setupWizardKey } from "../src/tui/setupWizard.js";
 import type { CkConfig } from "../src/agent/config.js";
+import {
+  effortLabel,
+  effortLevel,
+  effortProviderOptions,
+  parseEffortLevel,
+  reasoningCapableModel,
+} from "../src/agent/config.js";
+import {
+  createEffortMenu,
+  effortMenuHitTest,
+  renderEffortMenu,
+} from "../src/tui/effortView.js";
 import { KeyStream, parseKeySequence, wheelDirection, type Key, type Terminal } from "../src/tui/term.js";
 import { activeThemeName, applyTheme, THEMES, THEME_NAMES } from "../src/ui/themes.js";
 import {
@@ -3897,6 +3912,7 @@ try {
       plannerModel: "",
       coderModel: "",
       updateCheck: true,
+      effort: "medium",
       localModels: ["qwen3.5:9b", "llama3.2:3b"],
       cloudModels: [{ provider: "openai", model: "gpt-4o-mini" }],
     };
@@ -3955,6 +3971,17 @@ try {
         (row) => row.id === "dual-planner" && row.value === "gemini-2.5-flash",
       ),
       "Smart-Dual zeigt das gewählte Planer-Modell",
+    );
+    const effortRows = settingsRows("model", values).filter((row) => row.id.startsWith("effort-"));
+    check(effortRows.length === 4, "Einstellungen bieten alle vier Denktiefen");
+    check(effortRows.find((row) => row.id === "effort-medium")?.current === true, "Ausgewogen ist standardmäßig aktiv");
+    const effortState = createSettingsState("model");
+    effortState.row = settingsRows("model", values).findIndex((row) => row.id === "effort-max");
+    check(
+      activateSettingsRow(effortState, values).some(
+        (action) => action.type === "apply" && (action as { patch: SettingsPatch }).patch.effort === "max",
+      ),
+      "Denktiefe-Zeile setzt die Stufe",
     );
 
     const lines = renderSettingsBox({ state: createSettingsState("theme"), values, width: 120 });
@@ -4470,6 +4497,149 @@ try {
     } finally {
       rmSync(sessionDir, { recursive: true, force: true });
     }
+  }
+
+  // ── Denktiefe (/effort): Config, Optimizer, Provider, Engine, Auswahlkarte ──
+  {
+    // Grundlagen: Standard medium, deutsche Namen und Ziffern.
+    check(effortLevel({ provider: "ollama", model: "x", providers: {} }) === "medium", "Denktiefe ist standardmäßig ausgewogen");
+    check(effortLevel({ provider: "ollama", model: "x", providers: {}, effort: "max" }) === "max", "Gespeicherte Denktiefe wird gelesen");
+    check(parseEffortLevel("gründlich") === "high", "Deutscher Name wird erkannt");
+    check(parseEffortLevel("3") === "high", "Ziffer 3 wählt Gründlich");
+    check(parseEffortLevel("maximum") === "max", "Maximum wird erkannt");
+    check(parseEffortLevel("quatsch") === null, "Unbekannter Wert wird abgelehnt");
+    check(effortLabel("max") === "Maximum (max)", "Etikett nennt deutschen Namen und Stufe");
+
+    // Lokaler Optimizer: Thinking-Fähigkeit und Kontextfenster je Stufe.
+    check(supportsThinkingModel("qwen3:8b"), "Qwen3 kann denken");
+    check(!supportsThinkingModel("qwen2.5-coder:7b"), "Qwen2.5-Coder denkt nicht");
+    check(supportsThinkingModel("deepseek-r1:8b"), "DeepSeek-R1 kann denken");
+    check(supportsThinkingModel("gpt-oss:20b"), "gpt-oss kann denken");
+    check(effortNumCtx(16_384, "low") === 8_192, "Schnell bleibt bei 8k Kontext");
+    check(effortNumCtx(16_384, "medium") === 16_384, "Ausgewogen behält den Optimizer-Wert");
+    check(effortNumCtx(16_384, "high") === 24_576, "Gründlich erhöht den Kontext");
+    check(effortNumCtx(16_384, "max") === 32_768, "Maximum deckelt bei 32k");
+
+    // Cloud-Provider-Optionen.
+    const base = { provider: "openai" as const, model: "gpt-5", providers: {} };
+    check(reasoningCapableModel("gpt-5") && !reasoningCapableModel("gpt-4o-mini"), "Reasoning-Modelle werden erkannt");
+    check(
+      JSON.stringify(effortProviderOptions({ ...base, effort: "high" })) === '{"openai":{"reasoningEffort":"high"}}',
+      "OpenAI bekommt reasoningEffort high",
+    );
+    check(
+      JSON.stringify(effortProviderOptions({ ...base, effort: "max" })) === '{"openai":{"reasoningEffort":"high"}}',
+      "OpenAI deckelt Maximum auf high",
+    );
+    check(
+      effortProviderOptions({ ...base, model: "gpt-4o-mini", effort: "high" }) === undefined,
+      "Nicht-Reasoning-Modell bekommt keine Effort-Option",
+    );
+    check(
+      JSON.stringify(effortProviderOptions({ provider: "anthropic", model: "claude-sonnet-4-5", providers: {}, effort: "max" })) ===
+        '{"anthropic":{"thinking":{"type":"enabled","budgetTokens":16384}}}',
+      "Anthropic Maximum nutzt 16384 Thinking-Budget",
+    );
+    check(
+      JSON.stringify(effortProviderOptions({ provider: "anthropic", model: "claude-sonnet-4-5", providers: {}, effort: "low" })) ===
+        '{"anthropic":{"thinking":{"type":"disabled"}}}',
+      "Anthropic Schnell deaktiviert Thinking",
+    );
+    const googleBudgets: Record<string, number> = {};
+    for (const level of ["low", "medium", "high", "max"] as const) {
+      const options = effortProviderOptions({ provider: "google", model: "gemini-2.5-flash", providers: {}, effort: level });
+      googleBudgets[level] = (options?.google as { thinkingConfig: { thinkingBudget: number } }).thinkingConfig.thinkingBudget;
+    }
+    check(
+      googleBudgets.low === 0 && googleBudgets.medium === 4096 && googleBudgets.high === 12288 && googleBudgets.max === 24576,
+      "Google-Budget passt zu allen vier Stufen",
+    );
+
+    // Ollama-Provider: think und num_ctx wirklich im Request.
+    const originalFetch = globalThis.fetch;
+    const bodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = (async (_url: unknown, init?: { body?: unknown }) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return new Response(JSON.stringify({ message: { content: "ok" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }) as typeof fetch;
+    try {
+      clearModelOptimizerCache();
+      const prompt = [{ role: "user" as const, content: [{ type: "text" as const, text: "hi" }] }];
+      const fast = createOllamaChatModel("qwen3:8b", {
+        baseURL: "http://127.0.0.1:11434",
+        numCtx: 16_384,
+        effort: "low",
+        think: true,
+      });
+      await fast.doGenerate({ prompt } as never);
+      check(bodies.at(-1)?.think === false, "Schnell erzwingt think=false");
+      check((bodies.at(-1)?.options as Record<string, unknown>).num_ctx === 8_192, "Schnell nutzt 8k-Kontext");
+
+      const deep = createOllamaChatModel("qwen3:8b", {
+        baseURL: "http://127.0.0.1:11434",
+        numCtx: 16_384,
+        effort: "max",
+      });
+      await deep.doGenerate({ prompt } as never);
+      check(bodies.at(-1)?.think === true, "Maximum aktiviert Thinking bei Qwen3");
+      check((bodies.at(-1)?.options as Record<string, unknown>).num_ctx === 32_768, "Maximum erhöht den Kontext");
+      check(
+        effectiveOllamaThink("qwen2.5-coder:7b", { effort: "max" }) === undefined,
+        "Nicht-Reasoning-Modell bleibt ohne think",
+      );
+      check(
+        effectiveOllamaThink("qwen2.5-coder:7b", { effort: "low", think: true }) === false,
+        "Schnell schaltet think auch bei Nicht-Reasoning aus",
+      );
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // Engine: providerOptions kommen bis zum Modell-Aufruf durch.
+    const captured: Array<Record<string, unknown>> = [];
+    const effortModel = new MockLanguageModelV4({
+      doStream: async (options) => {
+        captured.push(options as unknown as Record<string, unknown>);
+        return textStream("ok");
+      },
+    });
+    const effortSession = new AgentSession({ model: effortModel, system: "test" });
+    await effortSession.runTurn("hallo", {
+      providerOptions: { openai: { reasoningEffort: "high" } },
+    });
+    check(
+      JSON.stringify(captured).includes('"reasoningEffort":"high"'),
+      "Engine reicht providerOptions an das Modell weiter",
+    );
+
+    // Auswahlkarte: Stufen, Markierung und Maus-Hitboxen.
+    const menu = createEffortMenu("high", 10, 5);
+    check(menu.index === 2, "Auswahlkarte startet auf der aktiven Stufe");
+    const menuText = stripAnsi(renderEffortMenu(menu, "high", 100).join("\n"));
+    check(
+      menuText.includes("DENKTIEFE") && menuText.includes("Gründlich (high)") && menuText.includes("Maximum (max)"),
+      "Auswahlkarte zeigt alle Stufen mit deutschen Namen",
+    );
+    check(menuText.includes("schnellste Reaktion"), "Auswahlkarte erklärt die Stufen in Alltagssprache");
+    check(effortMenuHitTest(11, 6, 100, menu) === 0, "Klick auf die erste Stufe trifft");
+    check(effortMenuHitTest(11, 8, 100, menu) === 1, "Klick auf die zweite Stufe trifft");
+    check(effortMenuHitTest(1, 6, 100, menu) === null, "Klick außerhalb trifft nichts");
+
+    // Sidebar: Denktiefe nur sichtbar, wenn sie vom Standard abweicht.
+    const highStats = new SessionStats({ provider: "ollama", model: "qwen3:8b" });
+    highStats.setEffort("high");
+    const highSidebar = stripAnsi(
+      renderSidebarPanel({ stats: highStats, title: "Test", services: [] }, 38, 40).join("\n"),
+    );
+    check(highSidebar.includes("Denktiefe") && highSidebar.includes("gründlich"), "Sidebar zeigt die abweichende Denktiefe");
+    const mediumStats = new SessionStats({ provider: "ollama", model: "qwen3:8b" });
+    const mediumSidebar = stripAnsi(
+      renderSidebarPanel({ stats: mediumStats, title: "Test", services: [] }, 38, 40).join("\n"),
+    );
+    check(!mediumSidebar.includes("Denktiefe"), "Sidebar bleibt bei Ausgewogen still");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

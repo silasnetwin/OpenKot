@@ -1,6 +1,7 @@
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogle } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
+import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import type { LanguageModel } from "ai";
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -73,6 +74,8 @@ export interface CkConfig {
   media?: MediaSettings;
   /** Thinking-Modus für Reasoning-Modelle (qwen3.5 …): true = tief, false/undefined = schnell. */
   think?: boolean;
+  /** Denktiefe: low (schnell), medium (Standard), high (gründlich), max (Maximum). */
+  effort?: EffortLevel;
   /** Kontextfenster für Ollama im Haupt-Chat (Default 32768; Sub-Agents immer 8192). */
   ollamaNumCtx?: number;
   /**
@@ -164,6 +167,110 @@ export function themeName(config: CkConfig): string | undefined {
 /** Thinking aktiv? Default ist bewusst AUS (schnelle Tool-Calls). */
 export function thinkEnabled(config: CkConfig): boolean {
   return config.think === true;
+}
+
+/** Denktiefe-Stufen von schnell bis Maximum. */
+export const EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
+export type EffortLevel = (typeof EFFORT_LEVELS)[number];
+
+export interface EffortInfo {
+  /** Deutscher Name für die UI. */
+  label: string;
+  /** Kurzform für Sidebar/Statuszeile. */
+  short: string;
+  /** Ein Satz Alltagssprache. */
+  description: string;
+}
+
+/** Eine Quelle für Beschriftung und Erklärung – TUI, Hilfe und Tests nutzen sie gemeinsam. */
+export const EFFORT_INFO: Record<EffortLevel, EffortInfo> = {
+  low: {
+    label: "Schnell",
+    short: "schnell",
+    description: "kurze Antworten, minimale Denktiefe, schnellste Reaktion",
+  },
+  medium: {
+    label: "Ausgewogen",
+    short: "ausgewogen",
+    description: "Standard für normale Aufgaben",
+  },
+  high: {
+    label: "Gründlich",
+    short: "gründlich",
+    description: "tieferes Nachdenken für komplexe Architektur & Debugging",
+  },
+  max: {
+    label: "Maximum",
+    short: "maximum",
+    description: "maximale Denktiefe & ausführliche Analyse für große Aufgaben",
+  },
+};
+
+export function isEffortLevel(value: unknown): value is EffortLevel {
+  return typeof value === "string" && (EFFORT_LEVELS as readonly string[]).includes(value);
+}
+
+/** Denktiefe aus der Config – Standard ist "medium" (ausgewogen). */
+export function effortLevel(config: CkConfig): EffortLevel {
+  return isEffortLevel(config.effort) ? config.effort : "medium";
+}
+
+/** "/effort gründlich", "/effort 3" oder "max" → Stufe (null = unbekannt). */
+export function parseEffortLevel(value: string): EffortLevel | null {
+  const text = value.trim().toLowerCase();
+  if (!text) return null;
+  if (isEffortLevel(text)) return text;
+  const index = Number.parseInt(text, 10);
+  if (Number.isInteger(index) && index >= 1 && index <= EFFORT_LEVELS.length) {
+    return EFFORT_LEVELS[index - 1];
+  }
+  if (["schnell", "fast", "kurz", "niedrig"].includes(text)) return "low";
+  if (["ausgewogen", "normal", "standard", "mittel"].includes(text)) return "medium";
+  if (["gründlich", "gruendlich", "hoch", "tief", "genau"].includes(text)) return "high";
+  if (["maximum", "maximal", "alles"].includes(text)) return "max";
+  return null;
+}
+
+/** Deutsches Etikett mit technischem Kürzel, z. B. "Gründlich (high)". */
+export function effortLabel(level: EffortLevel): string {
+  return `${EFFORT_INFO[level].label} (${level})`;
+}
+
+/** Modelle, die Reasoning-Effort wirklich verstehen (OpenAI & kompatible). */
+export function reasoningCapableModel(model: string): boolean {
+  return /(^|[/:_-])(o[1-4]|gpt-5|gpt-oss|deepseek-r1|qwen3|qwq|reasoning)([/:_-]|$)/i.test(model.trim());
+}
+
+/** OpenAI-Effort ist dreistufig – "max" nutzt die höchste vorhandene Stufe. */
+function openAiReasoningEffort(level: EffortLevel): "low" | "medium" | "high" {
+  return level === "max" ? "high" : level;
+}
+
+/**
+ * Provider-Optionen der Denktiefe für Cloud-Modelle (Vercel AI SDK):
+ * OpenAI → reasoningEffort, Anthropic → thinking-Budget,
+ * Google → thinkingConfig.thinkingBudget. Lokale Ollama-Modelle regeln das
+ * über num_ctx/think im Provider selbst.
+ */
+export function effortProviderOptions(config: CkConfig): SharedV4ProviderOptions | undefined {
+  const effort = effortLevel(config);
+  const model = process.env.CK_MODEL ?? config.model;
+  switch (config.provider) {
+    case "openai":
+      if (!reasoningCapableModel(model)) return undefined;
+      return { openai: { reasoningEffort: openAiReasoningEffort(effort) } };
+    case "anthropic":
+      if (effort === "low") return { anthropic: { thinking: { type: "disabled" } } };
+      if (effort === "high") return { anthropic: { thinking: { type: "enabled", budgetTokens: 8192 } } };
+      if (effort === "max") return { anthropic: { thinking: { type: "enabled", budgetTokens: 16384 } } };
+      return undefined;
+    case "google": {
+      const budgets: Record<EffortLevel, number> = { low: 0, medium: 4096, high: 12288, max: 24576 };
+      return { google: { thinkingConfig: { thinkingBudget: budgets[effort] } } };
+    }
+    default:
+      return undefined;
+  }
 }
 
 /** Arbeitsmodus, für den ein Modell gewählt werden kann (Smart-Dual). */
@@ -494,6 +601,9 @@ function readStoredConfig(): CkConfig | null {
       providers: parsed.providers ?? {},
       media: parsed.media && typeof parsed.media === "object" ? parsed.media : undefined,
       think: parsed.think === true,
+      effort: isEffortLevel((parsed as { effort?: unknown }).effort)
+        ? ((parsed as { effort: EffortLevel }).effort)
+        : undefined,
       ollamaNumCtx: typeof parsed.ollamaNumCtx === "number" && parsed.ollamaNumCtx > 0 ? parsed.ollamaNumCtx : undefined,
       permissionMode: normalizePermissionMode(parsed as { permissionMode?: unknown; autoApprove?: unknown; autoApproveCommands?: unknown }),
       tone:
@@ -585,6 +695,7 @@ export function loadConfig(): CkConfig {
     providers: stored?.providers ?? {},
     media: stored?.media,
     think: stored?.think,
+    effort: stored?.effort,
     ollamaNumCtx: stored?.ollamaNumCtx,
     permissionMode: stored?.permissionMode,
     tone: stored?.tone,
@@ -780,6 +891,8 @@ function resolveModelBase(config: CkConfig, overrideModel?: string): LanguageMod
       return createOllamaChatModel(modelId, {
         baseURL: ollamaBaseURL(config),
         think: thinkEnabled(config),
+        // Denktiefe steuert Thinking und das Kontextfenster mit.
+        effort: effortLevel(config),
         // Nur ein ausdrücklich gesetzter Wert gewinnt – sonst wählt der
         // Local-Model-Optimizer das Kontextfenster nach VRAM und Modellgröße.
         numCtx: config.ollamaNumCtx,

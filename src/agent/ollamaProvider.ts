@@ -12,11 +12,14 @@ import type {
   SharedV4FileData,
 } from "@ai-sdk/provider";
 import { OLLAMA_VRAM_HINT } from "./errors.js";
+import type { EffortLevel } from "./config.js";
 import {
   codingSampling,
   compactSchema,
   compactToolDescription,
+  effortNumCtx,
   optimizeLocalModel,
+  supportsThinkingModel,
 } from "./localModelOptimizer.js";
 import { extractTextToolCalls, stripTextToolCalls } from "./localToolRepair.js";
 import { resolveWorkingOllamaUrl } from "./ollamaEndpoint.js";
@@ -43,6 +46,8 @@ export interface OllamaChatSettings {
   numCtx?: number;
   /** Thinking an/aus (qwen3.5 & andere Reasoning-Modelle). */
   think?: boolean;
+  /** Denktiefe: steuert Thinking und das Kontextfenster mit. */
+  effort?: EffortLevel;
   /** Wie lange das Modell nach dem Turn geladen bleibt. */
   keepAlive?: string;
   temperature?: number;
@@ -76,6 +81,21 @@ interface OllamaChatChunk {
 
 /** Ollama-Versionen, die `think` im Body nicht kennen – einmal gelernt, nie wieder gesendet. */
 const thinkUnsupported = new Set<string>();
+
+/**
+ * Wirksames Thinking je Denktiefe: "Schnell" schaltet es immer aus,
+ * "Gründlich"/"Maximum" an, wenn das Modell wirklich Reasoning kann (sonst
+ * bleibt die Nutzer-Einstellung). "Ausgewogen" überlässt alles der Config.
+ */
+export function effectiveOllamaThink(
+  model: string,
+  settings: Pick<OllamaChatSettings, "think" | "effort">,
+): boolean | undefined {
+  const effort = settings.effort ?? "medium";
+  if (effort === "low") return false;
+  if ((effort === "high" || effort === "max") && supportsThinkingModel(model)) return true;
+  return settings.think;
+}
 
 /** Nur für Tests: den think-Fähigkeits-Cache zurücksetzen. */
 export function resetOllamaThinkCache(): void {
@@ -246,8 +266,9 @@ export class OllamaChatModel implements LanguageModelV4 {
     if (this.settings.keepAlive) body.keep_alive = this.settings.keepAlive;
     const optimized = optimizeLocalModel(this.modelId);
     const rawOptions: Record<string, unknown> = {};
-    // Kontext: explizite Einstellung gewinnt, sonst sichere Optimizer-Wahl.
-    rawOptions.num_ctx = this.settings.numCtx ?? optimized.numCtx;
+    // Kontext: explizite Einstellung gewinnt, sonst sichere Optimizer-Wahl –
+    // die Denktiefe skaliert das Fenster innerhalb des sicheren Rahmens.
+    rawOptions.num_ctx = effortNumCtx(this.settings.numCtx ?? optimized.numCtx, this.settings.effort ?? "medium");
     if (this.settings.temperature !== undefined) rawOptions.temperature = this.settings.temperature;
     if (this.settings.topP !== undefined) rawOptions.top_p = this.settings.topP;
     if (this.settings.topK !== undefined) rawOptions.top_k = this.settings.topK;
@@ -284,15 +305,18 @@ export class OllamaChatModel implements LanguageModelV4 {
 
   /** sendet den Request; bei einem alten Ollama ohne `think` wird einmal ohne retryt. */
   private async request(body: Record<string, unknown>, signal?: AbortSignal): Promise<Response> {
+    // Denktiefe: "Schnell" erzwingt think=false, "Gründlich"/"Maximum" true
+    // (nur bei Reasoning-Modellen), "Ausgewogen" folgt der Nutzer-Einstellung.
+    const think = effectiveOllamaThink(this.modelId, this.settings);
     const send = (withThink: boolean, payload: Record<string, unknown> = body): Promise<Response> =>
       fetch(this.chatUrl(), {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(withThink ? { ...payload, think: this.settings.think } : payload),
+        body: JSON.stringify(withThink ? { ...payload, think } : payload),
         signal,
       });
 
-    let useThink = this.settings.think !== undefined && !thinkUnsupported.has(this.chatUrl());
+    let useThink = think !== undefined && !thinkUnsupported.has(this.chatUrl());
     let response: Response;
     try {
       response = await send(useThink);

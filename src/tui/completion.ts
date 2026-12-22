@@ -35,6 +35,7 @@ export const SLASH_COMMANDS = [
   "update",
   "think",
   "nothink",
+  "effort",
   "help",
   "exit",
   // Neuere Features – hinten angehängt, damit /co weiterhin /commands vervollständigt.

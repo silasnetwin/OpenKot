@@ -1,5 +1,6 @@
 import chalk from "chalk";
 import { homedir } from "node:os";
+import { EFFORT_INFO } from "../agent/config.js";
 import type { FileChange } from "../lib/git.js";
 import { brand } from "../lib/ui.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
@@ -152,6 +153,10 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
     ),
     statRow("Think", stats.think ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width),
   ];
+  // Denktiefe dezent nur, wenn sie vom Standard abweicht.
+  if (stats.effort !== "medium") {
+    speedBlock.push(statRow("Denktiefe", brand.amber(EFFORT_INFO[stats.effort].short), width));
+  }
   if (!compact) {
     speedBlock.push(
       statRow("Verlauf", spark ? brand.sand(spark) : chalk.gray("–"), width),

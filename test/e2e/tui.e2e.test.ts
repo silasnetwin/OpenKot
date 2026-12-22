@@ -566,6 +566,73 @@ try {
   fresh.cleanup();
 }
 
+// g2) /effort: Stufen direkt setzen, Auswahlkarte per Ziffer bedienen, Config prüfen.
+{
+  const effort = launch(100, 30);
+  try {
+    await effort.waitFor(() => effort.screen.text.includes("Frage, Aufgabe"), "Effort-Chat startet", 15_000);
+    const storedEffort = (): string | undefined => {
+      try {
+        const raw = JSON.parse(readFileSync(join(effort.home, ".openkot", "config.json"), "utf8")) as {
+          effort?: string;
+        };
+        return raw.effort;
+      } catch {
+        return undefined;
+      }
+    };
+    effort.send("/effort low\r");
+    await effort.waitFor(
+      () => effort.screen.text.includes("Denktiefe gesetzt: Schnell (low)"),
+      "/effort low bestätigt",
+      8000,
+    );
+    check(storedEffort() === "low", "/effort low speichert die Stufe in der Config");
+
+    effort.send("/effort high\r");
+    await effort.waitFor(
+      () => effort.screen.text.includes("Denktiefe gesetzt: Gründlich (high)"),
+      "/effort high bestätigt",
+      8000,
+    );
+    check(storedEffort() === "high", "/effort high speichert die Stufe");
+
+    effort.send("/effort\r");
+    await effort.waitFor(
+      () => effort.screen.text.includes("DENKTIEFE") && effort.screen.text.includes("Maximum (max)"),
+      "/effort öffnet die Auswahlkarte",
+      8000,
+    );
+    effort.send("4");
+    await effort.waitFor(
+      () => effort.screen.text.includes("Denktiefe gesetzt: Maximum (max)"),
+      "Ziffer 4 wählt Maximum",
+      8000,
+    );
+    check(storedEffort() === "max", "/effort-Auswahl speichert Maximum");
+
+    // Pfeiltasten + Enter: zurück auf Ausgewogen.
+    effort.send("/effort\r");
+    await effort.waitFor(() => effort.screen.text.includes("DENKTIEFE"), "Auswahlkarte erneut offen", 8000);
+    effort.send("\x1b[A\x1b[A");
+    effort.send("\r");
+    await effort.waitFor(
+      () => effort.screen.text.includes("Denktiefe gesetzt: Ausgewogen (medium)"),
+      "Pfeile + Enter wählen Ausgewogen",
+      8000,
+    );
+    check(storedEffort() === "medium", "Auswahlkarte schreibt die gewählte Stufe");
+
+    for (let i = 0; i < 5 && effort.child.exitCode === null; i++) {
+      effort.send("\x03");
+      await new Promise((resolvePromise) => setTimeout(resolvePromise, 200));
+    }
+    check((await effort.waitExit(5000)) === 0, "Effort-Flow endet sauber");
+  } finally {
+    effort.cleanup();
+  }
+}
+
 // h) Kompletter Nutzer-Durchlauf mit lokalem Mock-Modell: Text-JSON-Tool-Call
 //    wird repariert, das Projekt-Symbol gefunden, die Datei geändert (Live-Diff),
 //    Auto-Verify geprüft, /undo zurückgesetzt, erneut editiert, /commit

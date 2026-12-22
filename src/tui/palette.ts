@@ -37,6 +37,7 @@ export const PALETTE_ACTIONS: PaletteAction[] = [
   { value: "model", label: "Modell wechseln (Alias)", hint: "/model" },
   { value: "stats", label: "Stats anzeigen", hint: "/stats" },
   { value: "think", label: "Thinking an/aus", hint: "/think" },
+  { value: "effort", label: "Denktiefe steuern (schnell bis Maximum)", hint: "/effort" },
   { value: "tone", label: "Tonfall wechseln (pro/balanced/wurst)", hint: "/tone" },
   { value: "update", label: "Update installieren", hint: "/update" },
   { value: "sidebar", label: "Sidebar an/aus", hint: "/sidebar" },

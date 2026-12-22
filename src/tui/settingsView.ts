@@ -1,7 +1,8 @@
 import chalk from "chalk";
 import { bold, brand } from "../lib/ui.js";
 import { THEME_NAMES, type ThemeName } from "../ui/themes.js";
-import type { MemoryScopeMode, PermissionMode, ToneMode } from "../agent/config.js";
+import type { EffortLevel, MemoryScopeMode, PermissionMode, ToneMode } from "../agent/config.js";
+import { EFFORT_INFO, EFFORT_LEVELS } from "../agent/config.js";
 import { padAnsi, truncateAnsi, visibleWidth } from "./ansi.js";
 import { renderBox } from "./box.js";
 import type { Key } from "./term.js";
@@ -33,6 +34,8 @@ export interface SettingsValues {
   coderModel: string;
   /** Beim Start nach neuen Versionen schauen? */
   updateCheck: boolean;
+  /** Denktiefe des Modells (Schnell, Ausgewogen, Gründlich, Maximum). */
+  effort: EffortLevel;
   localModels: string[];
   cloudModels: SettingsModelOption[];
 }
@@ -142,6 +145,13 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
           value: values.coderModel || "wie aktiv",
           kind: "action",
         },
+        ...EFFORT_LEVELS.map((level) => ({
+          id: `effort-${level}`,
+          label: `Denktiefe: ${EFFORT_INFO[level].label}`,
+          detail: EFFORT_INFO[level].description,
+          current: values.effort === level,
+          kind: "option" as const,
+        })),
       );
       return rows;
     }
@@ -219,7 +229,7 @@ export function settingsRows(section: SettingsSectionId, values: SettingsValues)
 }
 
 export type SettingsPatch = Partial<
-  Pick<SettingsValues, "theme" | "tone" | "permissionMode" | "autoCompress" | "memoryScope" | "updateCheck">
+  Pick<SettingsValues, "theme" | "tone" | "permissionMode" | "autoCompress" | "memoryScope" | "updateCheck" | "effort">
 >;
 
 export type SettingsAction =
@@ -253,6 +263,9 @@ function activateRow(row: SettingsRow | undefined, values: SettingsValues): Sett
     default: {
       if (row.id.startsWith("tone-")) return [{ type: "apply", patch: { tone: row.id.slice(5) as ToneMode } }];
       if (row.id.startsWith("theme-")) return [{ type: "apply", patch: { theme: row.id.slice(6) as ThemeName } }];
+      if (row.id.startsWith("effort-")) {
+        return [{ type: "apply", patch: { effort: row.id.slice("effort-".length) as EffortLevel } }];
+      }
       if (row.id.startsWith("memory-")) {
         return [{ type: "apply", patch: { memoryScope: row.id.slice(7) as MemoryScopeMode } }];
       }

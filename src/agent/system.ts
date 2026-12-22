@@ -1,4 +1,4 @@
-import type { MemoryScopeMode, ToneMode } from "./config.js";
+import type { EffortLevel, MemoryScopeMode, ToneMode } from "./config.js";
 import { loadMemories, loadProjectRules, loadSouls } from "./context.js";
 import { contextPromptExcerpt, displayContextPath, loadContextForPrompt } from "./contextFile.js";
 
@@ -37,7 +37,7 @@ export const PLAN_MODE_RULES = `Plan Mode – nur Analyse:
 
 export function baseSystemPrompt(
   cwd: string,
-  options: { think?: boolean; tone?: ToneMode; memoryMode?: MemoryScopeMode } = {},
+  options: { think?: boolean; tone?: ToneMode; memoryMode?: MemoryScopeMode; effort?: EffortLevel } = {},
 ): string {
   const tone: ToneMode =
     options.tone === "wurst" || options.tone === "balanced" ? options.tone : "pro";
@@ -83,6 +83,16 @@ export function baseSystemPrompt(
       ? `\n\n<denk-modus>\nThinking ist AUS: antworte direkt und knapp, plane höchstens einen Satz und starte dann das passende Tool. Keine langen Selbstprüfungs-Schleifen, keine mehrfachen Überlegungen zum selben Schritt.\n</denk-modus>`
       : "";
 
+  // Denktiefe: dieselbe Stufe gilt für lokale und Cloud-Modelle.
+  const effortBlock =
+    options.effort === "low"
+      ? `\n\n<denk-tiefe>\nDenktiefe niedrig (schnell): antworte so knapp und direkt wie möglich – keine langen Erklärungen, keine Selbstprüfung, nur das Ergebnis und der nächste Schritt.\n</denk-tiefe>`
+      : options.effort === "high"
+        ? `\n\n<denk-tiefe>\nDenktiefe hoch (gründlich): prüfe jeden Schritt gründlich – denke Randfälle mit, verifiziere Änderungen und begründe Entscheidungen kurz. Vor dem Abschluss noch einmal Schritt für Schritt gegenprüfen.\n</denk-tiefe>`
+        : options.effort === "max"
+          ? `\n\n<denk-tiefe>\nDenktiefe maximum: maximale Sorgfalt – plane ausführlich, prüfe jeden Schritt mehrfach, analysiere Edge Cases und liefere eine vollständige Begründung, bevor du abschließt.\n</denk-tiefe>`
+          : "";
+
   const toneBlock =
     tone === "wurst"
       ? `Tonfall (Modus "wurst"):
@@ -123,5 +133,5 @@ Regeln:
 - Kurz ansagen, was du vorhast, dann handeln. Keine destruktiven Befehle ohne ausdrückliche Bitte.
 - Coding-Leitfaden für große Aufgaben: erst Kontext sichern (searchCode/readFile), dann updatePlan mit der Struktur, dann Datei für Datei umsetzen, am Ende Build/Tests ausführen (runCommand) und Fehler selbst reparieren. Bei mehreren Dateien/Modulen Teilaufgaben an spawnSubagents geben.
 - Auto-Verify: Nach größeren Datei-Änderungen im Build Mode rufst du verifyProject auf und behebst Typecheck-, Build- oder Testfehler selbstständig, bevor du Erfolg meldest.
-- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}${thinkBlock}`;
+- Halte dich kurz; lange Erklärungen nur, wenn der Nutzer sie will.${rulesBlock}${memoryBlock}${contextPromptBlock(cwd)}${thinkBlock}${effortBlock}`;
 }

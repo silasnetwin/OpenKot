@@ -4,6 +4,8 @@
  * Rein und ohne Terminal-Bezug – direkt testbar.
  */
 
+import type { EffortLevel } from "./config.js";
+
 export type ModelFamily =
   | "qwen"
   | "deepseek"
@@ -102,6 +104,34 @@ export function recommendedNumCtx(input: { vramBytes?: number | null; parameters
   if (vramGb >= 8) return 16_384;
   if (vramGb > 0) return 8_192;
   return params <= 9 ? 16_384 : 8_192;
+}
+
+/**
+ * Kann das Modell überhaupt "denken" (Reasoning-Tokens ausgeben)? Ollama
+ * unterstützt `think` nur bei Reasoning-Modellen – bei anderen würde der
+ * Request mit 400 abgelehnt. Qwen3, DeepSeek-R1 und gpt-oss sind die sicheren
+ * Familien; qwen2.5-coder & Co. bleiben beim schnellen Modus.
+ */
+export function supportsThinkingModel(model: string): boolean {
+  const family = detectModelFamily(model);
+  if (family === "gpt-oss") return true;
+  if (family === "deepseek") return /r1|reason|think/i.test(model);
+  if (family === "qwen") return /qwen3|qwq|think/i.test(model);
+  return false;
+}
+
+/**
+ * Kontextfenster je Denktiefe: "Schnell" bleibt bewusst klein (8k, weniger
+ * KV-Cache, schnellste Reaktion), "Ausgewogen" nutzt die sichere
+ * Optimizer-Wahl. "Gründlich"/"Maximum" öffnen mehr Raum für lange
+ * Gedankengänge – gedeckelt auf 32k, damit es im VRAM-Rahmen bleibt.
+ */
+export function effortNumCtx(baseNumCtx: number, effort: EffortLevel): number {
+  const base = Number.isFinite(baseNumCtx) && baseNumCtx > 0 ? Math.round(baseNumCtx) : 8_192;
+  if (effort === "low") return Math.min(base, 8_192);
+  if (effort === "medium") return base;
+  const factor = effort === "high" ? 1.5 : 2;
+  return Math.min(32_768, Math.round((base * factor) / 1024) * 1024);
 }
 
 /** Coding-Sampling: präzise im Build Mode, etwas offener beim Planen. */

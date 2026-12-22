@@ -34,6 +34,7 @@ const SLASH_HELP: Record<string, string> = {
   undo: "letzten Schritt zurücknehmen",
   think: "tiefes Nachdenken an",
   nothink: "schnelles Antworten",
+  effort: "Denktiefe steuern (schnell bis Maximum)",
   help: "Hilfe anzeigen",
   exit: "openKot beenden",
   compact: "Verlauf zusammenfassen",

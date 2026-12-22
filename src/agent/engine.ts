@@ -9,6 +9,7 @@ import {
   type ToolSet,
   type UserContent,
 } from "ai";
+import type { SharedV4ProviderOptions } from "@ai-sdk/provider";
 import { compressMessages, estimateMessageTokens, type CompressionResult } from "./compress.js";
 import { compactContext } from "./contextCompactor.js";
 import { extractQuestionsFromAssistantText, hasToolCall, type ParsedQuestion } from "./askParser.js";
@@ -52,6 +53,8 @@ export interface TurnOptions {
   compressThreshold?: number;
   /** Wie oft der Provider-Request wiederholt wird (Default des SDK; 0 = nie). */
   maxRetries?: number;
+  /** Anbieter-spezifische Optionen (Denktiefe: reasoningEffort, thinking-Budget …). */
+  providerOptions?: SharedV4ProviderOptions;
   /**
    * Wird vor einer verlustbehafteten Verdichtung gerufen – z. B. um offene
    * Fakten und Dateipfade vorher in CONTEXT.md zu sichern.
@@ -168,6 +171,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     compressThreshold = 0.5,
     onBeforeCompress,
     maxRetries,
+    providerOptions,
   } = options;
 
   let text = "";
@@ -181,6 +185,7 @@ export async function runAgentTurn(options: TurnOptions): Promise<TurnResult> {
     stopWhen: isStepCount(maxSteps),
     abortSignal,
     maxRetries,
+    providerOptions,
     experimental_steering: steering,
     // Ab Step 2 läuft die rollierende Kontext-Diät: alte Tool-Ausgaben werden
     // zusammengefasst, notfalls alte Turns verdichtet – letzte Turns, System-
@@ -315,6 +320,8 @@ export interface RunTurnOptions {
   compressThreshold?: number;
   /** Provider-Retries (0 = nie, z. B. Ollama bei VRAM-Fehlern). */
   maxRetries?: number;
+  /** Anbieter-spezifische Optionen (Denktiefe: reasoningEffort, thinking-Budget …). */
+  providerOptions?: SharedV4ProviderOptions;
   /** Vor verlustbehafteter Verdichtung (Sicherung von Fakten/Dateipfaden). */
   onBeforeCompress?: (messages: readonly ModelMessage[]) => void;
   /**
@@ -408,6 +415,7 @@ export class AgentSession {
         contextWindow: turnOptions.contextWindow,
         compressThreshold: turnOptions.compressThreshold,
         maxRetries: turnOptions.maxRetries,
+        providerOptions: turnOptions.providerOptions,
         onBeforeCompress: turnOptions.onBeforeCompress,
         messages: this.messages,
       });

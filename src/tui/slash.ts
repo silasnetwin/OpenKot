@@ -32,6 +32,7 @@ export const INSTANT_SLASH_COMMANDS = [
   "attach",
   "think",
   "nothink",
+  "effort",
   "plan",
   "build",
   "ollama",

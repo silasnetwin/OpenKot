@@ -33,6 +33,10 @@ import {
   autoCompressEnabled,
   compressThreshold,
   ensureProjectStore,
+  effortLevel,
+  effortProviderOptions,
+  parseEffortLevel,
+  EFFORT_INFO,
   memoryScopeMode,
   memoryScopeText,
   dualModeEnabled,
@@ -40,6 +44,7 @@ import {
   resolveModelForMode,
   PROVIDERS,
   type CkConfig,
+  type EffortLevel,
   type PermissionMode,
   type ProviderName,
   type ToneMode,
@@ -65,6 +70,15 @@ import {
   renderPermissionMenu,
   type PermissionMenuState,
 } from "./permissionView.js";
+import {
+  createEffortMenu,
+  EFFORT_OPTIONS,
+  effortMenuHitTest,
+  effortMenuLineCount,
+  effortMenuWidth,
+  renderEffortMenu,
+  type EffortMenuState,
+} from "./effortView.js";
 import { fetchCloudModels, GOOGLE_FREE_MODELS, providerPreset } from "../agent/providerPresets.js";
 import {
   addMemory,
@@ -858,6 +872,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const record = createSession({ provider: buildModel.provider, model: buildModel.model });
     const tabStats = new SessionStats(buildModel);
     tabStats.setThink(thinkEnabled(config));
+    tabStats.setEffort(effortLevel(config));
     const tabJournal = new WriteJournal();
     const tab: ChatTab = {
       turns: [],
@@ -1095,7 +1110,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     }
     tab.session = new AgentSession({
       model: tabModel,
-      system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) }),
+      system: baseSystemPrompt(folder, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config), effort: effortLevel(config) }),
       tools: createAgentTools("full", runtime),
       maxSteps: 15,
     });
@@ -1480,6 +1495,17 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     screen.scheduleRender();
   };
 
+  /**
+   * /effort: Denktiefe setzen (persistiert). Lokale Modelle bekommen passend
+   * num_ctx/think, Cloud-Provider ihre providerOptions, alle Tabs dieselbe
+   * Anzeige und einen frischen System-Prompt.
+   */
+  const setEffortMode = (next: EffortLevel): void => {
+    applySettings({ effort: next });
+    recorder.line(kot(`✓ Denktiefe gesetzt: ${EFFORT_INFO[next].label} (${next})`));
+    screen.renderNow();
+  };
+
   /** Installierte Ollama- und verbundene Cloud-Modelle für den Modell-Reiter. */
   let settingsModels: { local: string[]; cloud: SettingsModelOption[] } = { local: [], cloud: [] };
 
@@ -1518,6 +1544,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     plannerModel: config.planner?.model ?? "",
     coderModel: config.coder?.model ?? "",
     updateCheck: updateCheckEnabled(config),
+    effort: effortLevel(config),
     localModels: settingsModels.local,
     cloudModels: settingsModels.cloud,
   });
@@ -1540,6 +1567,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     if (patch.updateCheck !== undefined) config = { ...config, updateCheck: patch.updateCheck };
+    if (patch.effort) config = { ...config, effort: patch.effort };
     saveConfig(config);
     // Update-Hinweis sofort nachziehen bzw. ausblenden.
     if (patch.updateCheck !== undefined) {
@@ -1554,8 +1582,24 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.tone) {
       for (const tab of tabs) {
         tab.session.setSystem(
-          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) }),
+          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config), effort: effortLevel(config) }),
         );
+      }
+    }
+    // Denktiefe: Anzeige, System-Prompt und Modell (Ollama num_ctx/think) sofort nachziehen.
+    if (patch.effort) {
+      for (const tab of tabs) {
+        tab.stats.setEffort(patch.effort);
+        tab.session.setSystem(
+          baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config), effort: patch.effort }),
+        );
+      }
+      try {
+        const nextModel = resolveModel(config);
+        activeModel = nextModel;
+        applyModelToTabs(nextModel, { provider: config.provider, model: config.model });
+      } catch {
+        // Modell bleibt aktiv – die Stufe greift beim nächsten Start.
       }
     }
     screen.invalidate();
@@ -1902,7 +1946,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       // Layer 4 vor jedem Request frisch einlesen: CONTEXT.md, Projektregeln & MCP-Server.
       turnSession.setSystem(
-        `${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config) })}${mcpManager.promptBlock()}`,
+        `${baseSystemPrompt(turnTab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config), effort: effortLevel(config) })}${mcpManager.promptBlock()}`,
       );
 
       // Multimodale Anhänge: nativ, per Media-Provider oder per Keyframes zerlegen.
@@ -1941,6 +1985,8 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         contextWindow: turnStats.contextMax,
         compressThreshold: compressThreshold(config),
         mode: turnTab.mode,
+        // Denktiefe: Reasoning-Effort bzw. Thinking-Budget der Cloud-Provider.
+        providerOptions: effortProviderOptions(config),
         // Ollama: kein blinder Retry – bei VRAM-Fehlern startet sonst llama-server neu.
         maxRetries: config.provider === "ollama" ? 0 : undefined,
         onEvent: (event) => {
@@ -2195,7 +2241,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     const auto = collectAutoContext(task, cwd);
     const left = generateText({
       model: activeModel,
-      system: baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config) }),
+      system: baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config), effort: effortLevel(config) }),
       prompt: [task, auto.text].filter(Boolean).join("\n\n"),
       maxOutputTokens: 900,
       abortSignal: controller.signal,
@@ -2238,7 +2284,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     try {
       const result = await generateText({
         model: activeModel,
-        system: `${baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config) })}
+        system: `${baseSystemPrompt(cwd, { think: thinkEnabled(config), memoryMode: memoryScopeMode(config), effort: effortLevel(config) })}
 
 BTW-Modus: Beantworte nur diese kurze Nebenfrage knapp und read-only.
 Ändere keine Dateien, starte keine Befehle und fasse dich kurz (max. ~120 Wörter).`,
@@ -4855,6 +4901,7 @@ Bei Konflikten gilt diese Datei.
       "  /rewind   – Nachricht wählen: rückgängig, bearbeiten, löschen, neu, kopieren (auch Ctrl+E / Esc Esc)",
       "  /update   – auf eine neue openKot-Version aktualisieren (git pull, build, link)",
       "  /think    – Thinking an/aus (schnell vs. tief) · /nothink erzwingt AUS",
+      "  /effort   – Denktiefe: schnell, ausgewogen, gründlich, maximum (ohne Angabe: Auswahlkarte)",
       "  /tone     – Tonfall: pro (seriös, Default), balanced oder wurst (locker mit Humor)",
       "  /help     – diese Hilfe",
       "  /exit     – beenden",
@@ -5099,6 +5146,73 @@ Bei Konflikten gilt diese Datei.
         return;
     }
     refreshPermissionOverlay();
+  };
+
+  // ── Denktiefe: kompakte Auswahlkarte (/effort ohne Argument) ───────
+  let effortMenu: EffortMenuState | null = null;
+
+  const refreshEffortOverlay = (): void => {
+    if (!effortMenu) return;
+    screen.setOverlay(
+      (width) => renderEffortMenu(effortMenu!, effortLevel(config), width),
+      { x: effortMenu.x, y: effortMenu.y },
+    );
+    screen.renderNow();
+  };
+
+  const openEffortMenu = (): void => {
+    const size = term.size();
+    const boxWidth = effortMenuWidth(size.columns);
+    const lines = effortMenuLineCount();
+    const x = Math.max(0, Math.min(Math.floor((size.columns - boxWidth) / 2), size.columns - boxWidth));
+    const y = Math.max(0, Math.min(Math.floor((size.rows - lines) / 2), size.rows - lines));
+    effortMenu = createEffortMenu(effortLevel(config), x, y);
+    refreshEffortOverlay();
+  };
+
+  const closeEffortMenu = (): void => {
+    effortMenu = null;
+    screen.setOverlay(null);
+    screen.renderNow();
+    showNextConfirm();
+  };
+
+  const chooseEffort = (level: EffortLevel): void => {
+    effortMenu = null;
+    screen.setOverlay(null);
+    setEffortMode(level);
+    showNextConfirm();
+  };
+
+  /** Ziffern 1–4 wählen direkt, Pfeile bewegen, Enter übernimmt, Esc schließt. */
+  const handleEffortMenuKey = (key: Key): void => {
+    if (!effortMenu) return;
+    switch (key.name) {
+      case "escape":
+      case "ctrl-c":
+        closeEffortMenu();
+        return;
+      case "up":
+        effortMenu.index = (effortMenu.index - 1 + EFFORT_OPTIONS.length) % EFFORT_OPTIONS.length;
+        break;
+      case "down":
+        effortMenu.index = (effortMenu.index + 1) % EFFORT_OPTIONS.length;
+        break;
+      case "enter":
+        chooseEffort(EFFORT_OPTIONS[effortMenu.index].id);
+        return;
+      case "char": {
+        const number = Number.parseInt(key.text ?? "", 10);
+        if (number >= 1 && number <= EFFORT_OPTIONS.length) {
+          chooseEffort(EFFORT_OPTIONS[number - 1].id);
+          return;
+        }
+        return;
+      }
+      default:
+        return;
+    }
+    refreshEffortOverlay();
   };
 
   // ── Neuer Tab: Projektordner wählen oder anlegen (In-App-Prompt) ───
@@ -5705,6 +5819,22 @@ Bei Konflikten gilt diese Datei.
               ? true
               : !thinkEnabled(config);
         setThinkMode(next);
+        break;
+      }
+      case "effort": {
+        // Ohne Argument öffnet die Auswahlkarte, mit Stufe schaltet sie direkt.
+        if (!rest.trim()) {
+          openEffortMenu();
+          return;
+        }
+        const level = parseEffortLevel(rest);
+        if (!level) {
+          recorder.line(
+            hint("Nutzung: /effort [schnell|ausgewogen|gründlich|maximum] – ohne Angabe öffnet die Auswahlkarte."),
+          );
+          break;
+        }
+        setEffortMode(level);
         break;
       }
       case "check":
@@ -7209,7 +7339,7 @@ Bei Konflikten gilt diese Datei.
       // Merken: direkt danach kommende Pfeile sind Mausrad, keine History.
       lastWheelAt = Date.now();
       cancelEdgeArrow();
-      if (settingsView || permissionMenu) return;
+      if (settingsView || permissionMenu || effortMenu) return;
       if (diffView) {
         scrollDiffView(diffView, wheel * 3, term.size().rows);
         screen.renderNow();
@@ -7261,6 +7391,15 @@ Bei Konflikten gilt diese Datei.
         }
         return;
       }
+    }
+
+    // Offene Denktiefe-Karte: Klick auf eine Stufe übernimmt sie.
+    if (effortMenu) {
+      if (mouse.button !== 0) return;
+      const index = effortMenuHitTest(mouse.x - 1, mouse.y - 1, term.size().columns, effortMenu);
+      if (index === null) return;
+      chooseEffort(EFFORT_OPTIONS[index].id);
+      return;
     }
 
     // Offenes Zugriffs-Popup: Klick auf eine Option übernimmt sie.
@@ -7522,6 +7661,10 @@ Bei Konflikten gilt diese Datei.
       }
       if (hub) {
         await handleHubKey(key);
+        continue;
+      }
+      if (effortMenu && key.name !== "mouse") {
+        handleEffortMenuKey(key);
         continue;
       }
       if (permissionMenu && key.name !== "mouse") {
