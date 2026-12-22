@@ -262,6 +262,7 @@ import {
   effortLabel,
   effortLevel,
   effortProviderOptions,
+  effortThink,
   parseEffortLevel,
   reasoningCapableModel,
 } from "../src/agent/config.js";
@@ -4509,6 +4510,12 @@ try {
     check(parseEffortLevel("maximum") === "max", "Maximum wird erkannt");
     check(parseEffortLevel("quatsch") === null, "Unbekannter Wert wird abgelehnt");
     check(effortLabel("max") === "Maximum (max)", "Etikett nennt deutschen Namen und Stufe");
+    // Denktiefe hält Thinking konsistent – auch gegen ein altes think:false.
+    check(effortThink("high", false, true) === true, "Gründlich aktiviert Think bei Reasoning-Modellen");
+    check(effortThink("max", false, true) === true, "Maximum aktiviert Think bei Reasoning-Modellen");
+    check(effortThink("low", true, true) === false, "Schnell schaltet Think ab");
+    check(effortThink("high", false, false) === false, "Ohne Reasoning bleibt Think unverändert");
+    check(effortThink("medium", true, false) === true, "Ausgewogen lässt Think unberührt");
 
     // Lokaler Optimizer: Thinking-Fähigkeit und Kontextfenster je Stufe.
     check(supportsThinkingModel("qwen3:8b"), "Qwen3 kann denken");
@@ -4640,6 +4647,23 @@ try {
       renderSidebarPanel({ stats: mediumStats, title: "Test", services: [] }, 38, 40).join("\n"),
     );
     check(!mediumSidebar.includes("Denktiefe"), "Sidebar bleibt bei Ausgewogen still");
+    // Kein Widerspruch mehr: Maximum + Reasoning-Modell zeigt Think AN,
+    // auch wenn die gespeicherte Think-Einstellung noch aus ist.
+    const maxStats = new SessionStats({ provider: "ollama", model: "qwen3:8b" });
+    maxStats.setThink(false);
+    maxStats.setEffort("max");
+    const maxSidebar = stripAnsi(
+      renderSidebarPanel({ stats: maxStats, title: "Test", services: [] }, 38, 40).join("\n"),
+    );
+    check(/Think\s+AN/.test(maxSidebar), "Sidebar zeigt bei Maximum kein widersprüchliches Think AUS");
+    check(maxSidebar.includes("maximum"), "Sidebar zeigt weiterhin die Denktiefe Maximum");
+    const lowStats = new SessionStats({ provider: "ollama", model: "qwen3:8b" });
+    lowStats.setThink(true);
+    lowStats.setEffort("low");
+    const lowSidebar = stripAnsi(
+      renderSidebarPanel({ stats: lowStats, title: "Test", services: [] }, 38, 40).join("\n"),
+    );
+    check(/Think\s+AUS/.test(lowSidebar), "Schnell zeigt Think AUS, auch wenn es vorher an war");
   }
 
   console.log(`\n✓ ${checks} Checks bestanden`);

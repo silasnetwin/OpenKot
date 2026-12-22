@@ -236,6 +236,17 @@ export function effortLabel(level: EffortLevel): string {
   return `${EFFORT_INFO[level].label} (${level})`;
 }
 
+/**
+ * Hält Denktiefe und Thinking zusammen: "Gründlich"/"Maximum" aktivieren
+ * Thinking bei Reasoning-Modellen (auch wenn es vorher aus war), "Schnell"
+ * schaltet es ab, "Ausgewogen" lässt die gespeicherte Wahl unberührt.
+ */
+export function effortThink(level: EffortLevel, current: boolean, reasoningCapable: boolean): boolean {
+  if (level === "low") return false;
+  if (level === "high" || level === "max") return reasoningCapable ? true : current;
+  return current;
+}
+
 /** Modelle, die Reasoning-Effort wirklich verstehen (OpenAI & kompatible). */
 export function reasoningCapableModel(model: string): boolean {
   return /(^|[/:_-])(o[1-4]|gpt-5|gpt-oss|deepseek-r1|qwen3|qwq|reasoning)([/:_-]|$)/i.test(model.trim());

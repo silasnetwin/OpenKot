@@ -303,6 +303,11 @@ function check(condition: boolean, label: string): void {
   const wideFrame = wide.compose();
   const wideText = wideFrame.join("\n");
   check(wideFrame.length === 30, "Vollbild nutzt alle Zeilen");
+  check(visibleWidth(wideFrame[29]) === 120, "Unterste Zeile wird voll breit gerendert");
+  const tiny = new Screen(fakeTerm(80, 8), stats, { title: "Winzig", folder: "C:\\demo" });
+  const tinyFrame = tiny.compose();
+  check(tinyFrame.length === 8, "Kleines Terminal bekommt exakt rows Zeilen statt mehr");
+  check(tinyFrame.every((line) => visibleWidth(line) === 80), "Jede Zeile füllt die volle Breite");
   check(wideText.includes("Test-Chat"), "Top-Bar zeigt den Session-Titel");
   check(wideText.includes("⎇ main"), "Top-Bar zeigt den Branch");
   check(wideText.includes("KONTEXT") && wideText.includes("SPEED") && wideText.includes("DIENSTE"), "Sidebar ab 100 Spalten");
@@ -1730,6 +1735,21 @@ function check(condition: boolean, label: string): void {
     const paste = await feed("\x1b[200~hallo\nwelt\x1b[201~");
     check(paste?.name === "paste" && paste.text === "hallo\nwelt", "Bracketed Paste wird erkannt");
     check(written.join("").includes("\x1b[?1049h"), "Alt-Screen wird betreten");
+    check(
+      written.join("").includes("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H"),
+      "Start betritt den Alt-Screen in fester Reihenfolge (Alt-Screen, Cursor aus, leeren, Home)",
+    );
+    const altEntries = (): number => written.join("").split("\x1b[?1049h").length - 1;
+    const mouseEntries = (): number => written.join("").split("\x1b[?1000h\x1b[?1006h").length - 1;
+    const altBefore = altEntries();
+    const mouseBefore = mouseEntries();
+    term.ensureTerminalMode();
+    check(altEntries() === altBefore + 1, "ensureTerminalMode betritt den Alt-Screen erneut");
+    check(mouseEntries() === mouseBefore + 1, "ensureTerminalMode aktiviert das Maus-Tracking erneut");
+    term.setMouseMotion(true);
+    term.ensureTerminalMode();
+    check(written.at(-1)?.includes("\x1b[?1002h") === true, "ensureTerminalMode lässt einen laufenden Thumb-Zug aktiv");
+    term.setMouseMotion(false);
 
     term.dispose();
     const restore = written.join("");

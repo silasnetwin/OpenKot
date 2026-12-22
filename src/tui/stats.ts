@@ -1,4 +1,6 @@
 import type { EffortLevel, ProviderName } from "../agent/config.js";
+import { reasoningCapableModel } from "../agent/config.js";
+import { supportsThinkingModel } from "../agent/localModelOptimizer.js";
 
 export interface ModelInfo {
   provider: ProviderName;
@@ -188,6 +190,23 @@ export class SessionStats {
   /** /effort: Denktiefe umschalten (gilt für alle Tabs). */
   setEffort(level: EffortLevel): void {
     this.effort = level;
+  }
+
+  /**
+   * Anzeige-Wahrheit für Thinking: "Schnell" schaltet es immer aus,
+   * "Gründlich"/"Maximum" an, wenn das Modell wirklich Reasoning kann –
+   * unabhängig davon, ob in der Config noch ein altes `think: false` steht.
+   */
+  get effectiveThink(): boolean {
+    if (this.effort === "low") return false;
+    if (this.effort === "high" || this.effort === "max") {
+      return (
+        this.think ||
+        reasoningCapableModel(this.model.model) ||
+        supportsThinkingModel(this.model.model)
+      );
+    }
+    return this.think;
   }
 
   /** Sitzung gesamt. */

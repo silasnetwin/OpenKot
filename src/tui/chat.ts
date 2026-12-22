@@ -35,8 +35,10 @@ import {
   ensureProjectStore,
   effortLevel,
   effortProviderOptions,
+  effortThink,
   parseEffortLevel,
   EFFORT_INFO,
+  reasoningCapableModel,
   memoryScopeMode,
   memoryScopeText,
   dualModeEnabled,
@@ -142,7 +144,7 @@ import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
 import { listOllamaModels, pullOllamaModel, PullRateMeter } from "../agent/ollama.js";
 import { ollamaCommand, showOllamaModel, switchOllamaModel } from "../agent/ollamaManager.js";
-import { rememberModelDetails, rememberVramBytes } from "../agent/localModelOptimizer.js";
+import { rememberModelDetails, rememberVramBytes, supportsThinkingModel } from "../agent/localModelOptimizer.js";
 import {
   collectAutoContext,
   currentMention,
@@ -951,7 +953,10 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
         invalidateGitCache();
       },
       onCommandDone: () => {
-        term.ensureMouseTracking();
+        // Ein Kommando kann Terminal-Modus (Alt-Screen, Maus, Raw Mode) und
+        // Bildschirminhalt verändert haben – beides sofort wiederherstellen.
+        term.ensureTerminalMode();
+        screen.resetView();
         // Ein Kommando kann Dateien/Branch geändert haben – Git-Cache verwerfen.
         invalidateGitCache();
       },
@@ -1567,7 +1572,15 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.autoCompress !== undefined) config = { ...config, autoCompress: patch.autoCompress };
     if (patch.memoryScope) config = { ...config, memoryScope: patch.memoryScope };
     if (patch.updateCheck !== undefined) config = { ...config, updateCheck: patch.updateCheck };
-    if (patch.effort) config = { ...config, effort: patch.effort };
+    if (patch.effort) {
+      // Denktiefe und Thinking bleiben zusammen konsistent: high/max schalten
+      // Think bei Reasoning-Modellen an (auch gegen ein altes think:false),
+      // low schaltet es aus. Die Sidebar zeigt danach nie wieder "AUS" neben
+      // "maximum".
+      const canReason = reasoningCapableModel(config.model) || supportsThinkingModel(config.model);
+      const nextThink = effortThink(patch.effort, thinkEnabled(config), canReason);
+      config = { ...config, effort: patch.effort, think: nextThink };
+    }
     saveConfig(config);
     // Update-Hinweis sofort nachziehen bzw. ausblenden.
     if (patch.updateCheck !== undefined) {
@@ -1590,6 +1603,7 @@ export async function runChatTui(options: ChatTuiOptions = {}): Promise<void> {
     if (patch.effort) {
       for (const tab of tabs) {
         tab.stats.setEffort(patch.effort);
+        tab.stats.setThink(thinkEnabled(config));
         tab.session.setSystem(
           baseSystemPrompt(tab.cwd, { think: thinkEnabled(config), tone: toneMode(config), memoryMode: memoryScopeMode(config), effort: patch.effort }),
         );
@@ -7244,8 +7258,8 @@ Bei Konflikten gilt diese Datei.
     if (resizeLateTimer) clearTimeout(resizeLateTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = null;
-      // Nach einem Resize kann das Maus-Tracking verloren gehen – erneut setzen.
-      term.ensureMouseTracking();
+      // Alt-Screen/Maus/Raw Mode stellt Terminal.onResize bereits wieder her –
+      // hier nur das Layout mit den neuen Maßen neu zeichnen.
       screen.resetView();
     }, 30);
     resizeLateTimer = setTimeout(() => {

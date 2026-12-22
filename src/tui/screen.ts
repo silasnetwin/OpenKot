@@ -1473,8 +1473,10 @@ export class Screen {
 
   compose(): string[] {
     const { columns, rows } = this.term.size();
-    const width = Math.max(40, columns);
-    const height = Math.max(10, rows);
+    const width = Math.max(1, columns);
+    // Nie mehr Zeilen zeichnen, als das Terminal wirklich hat – sonst scrollt
+    // die letzte Zeile hoch und die Shell-Prompt darunter wird sichtbar.
+    const height = Math.max(1, rows);
     const tabHeight = this.tabBar ? TAB_BAR_HEIGHT : 0;
     const bodyHeight = height - tabHeight;
 
@@ -1862,6 +1864,14 @@ export class Screen {
    * Zeilen, Titel und Cursorzustand erzeugen keine Ausgabe.
    */
   private flush(frame: string[]): void {
+    const { columns, rows } = this.term.size();
+    const width = Math.max(1, columns);
+    const height = Math.max(1, rows);
+    // Harte Garantie: exakt rows Zeilen, die unterste Zeile inklusive. Kürzere
+    // Frames werden aufgefüllt, längere abgeschnitten – nie über das Terminal
+    // hinaus zeichnen, sonst scrollt die Shell-Prompt darunter hervor.
+    const next = frame.slice(0, height);
+    while (next.length < height) next.push("");
     let out = "";
 
     const title = this.tabTitle();
@@ -1877,8 +1887,9 @@ export class Screen {
       this.lastCursor = null;
     }
     // Nur tatsächlich geänderte Zeilen neu schreiben (Zeilen-Cache = this.frame).
-    for (const { row, line } of diffFrame(this.frame, frame)) {
-      out += `\x1b[${row + 1};1H${line}\x1b[K`;
+    // Jede Zeile wird deckend auf volle Breite gemalt – kein Durchscheinen.
+    for (const { row, line } of diffFrame(this.frame, next)) {
+      out += `\x1b[${row + 1};1H${this.paintRow(line, width)}`;
     }
 
     // Cursor: in der Eingabe-Card sichtbar, sonst versteckt – nur bei Änderung.
@@ -1896,8 +1907,28 @@ export class Screen {
     this.lastCursorShown = shown;
 
     if (out) process.stdout.write(`\x1b[?2026h${out}\x1b[?2026l`);
-    this.frame = frame;
+    this.frame = next;
     this.lastFlushAt = Date.now();
+  }
+
+  /** Öffnende Hintergrund-Sequenz des aktiven Themes (leer ohne Farbausgabe). */
+  private backgroundOpen(): string {
+    const painted = chalk.bgHex(activeTheme().colors.background)(" ");
+    return /^\x1b\[[0-9;]*m/.exec(painted)?.[0] ?? "";
+  }
+
+  /**
+   * Eine Zeile deckend auf die volle Terminalbreite malen: rechts mit
+   * Leerzeichen auffüllen und nach jedem Reset im Inhalt den Theme-Hintergrund
+   * wieder öffnen. Damit bleibt keine Zelle für eine darunterliegende
+   * cmd.exe-/PowerShell-Zeile offen.
+   */
+  private paintRow(line: string, width: number): string {
+    const padded = padAnsi(truncateAnsi(line, width), width);
+    const open = this.backgroundOpen();
+    if (!open) return padded;
+    const body = padded.replace(/\x1b\[(?:0|49)m/g, (reset) => `${reset}${open}`);
+    return `${open}${body}\x1b[0m`;
   }
 
   /**

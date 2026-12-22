@@ -151,11 +151,15 @@ export function renderSidebarPanel(info: SidebarInfo, width = SIDEBAR_WIDTH, hei
       `${bold(brand.amber(formatSpeed(stats.liveTokensPerSecond())))} ${chalk.gray(`Ø ${stats.averageTokensPerSecond()?.toFixed(1) ?? "–"}`)}`,
       width,
     ),
-    statRow("Think", stats.think ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width),
+    statRow("Think", stats.effectiveThink ? brand.amber("AN") : chalk.gray("AUS (Fast)"), width),
   ];
-  // Denktiefe dezent nur, wenn sie vom Standard abweicht.
+  // Denktiefe dezent nur, wenn sie vom Standard abweicht – und nie
+  // widersprüchlich zur Think-Zeile: ohne Denkmodus steht es dabei.
   if (stats.effort !== "medium") {
-    speedBlock.push(statRow("Denktiefe", brand.amber(EFFORT_INFO[stats.effort].short), width));
+    const suffix = !stats.effectiveThink && (stats.effort === "high" || stats.effort === "max") ? " · ohne Think" : "";
+    speedBlock.push(
+      statRow("Denktiefe", `${brand.amber(EFFORT_INFO[stats.effort].short)}${chalk.gray(suffix)}`, width),
+    );
   }
   if (!compact) {
     speedBlock.push(

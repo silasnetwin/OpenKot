@@ -119,6 +119,9 @@ export class Terminal {
   }
 
   private onResize = (): void => {
+    // Ein Resize kann Alt-Screen, Maus-Tracking und Raw Mode zurücksetzen –
+    // erst wiederherstellen, dann das Layout neu rechnen lassen.
+    this.ensureTerminalMode();
     for (const handler of this.resizeHandlers) handler();
   };
 
@@ -185,7 +188,9 @@ export class Terminal {
     if (this.entered || this.closed) return;
     this.entered = true;
     altScreenActive = true;
-    process.stdout.write(`\x1b[?1049h\x1b[2J\x1b[H\x1b[?25l\x1b[?2004h${MOUSE_ON}`);
+    // Alt-Screen hart erzwingen, bevor irgendetwas anderes gezeichnet wird:
+    // sonst bleibt unter cmd.exe/pwsh die Shell-Prompt-Zeile stehen.
+    process.stdout.write(`\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H\x1b[?2004h${MOUSE_ON}`);
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(true);
       process.stdin.resume();
@@ -248,6 +253,26 @@ export class Terminal {
   ensureMouseTracking(): void {
     if (!this.entered || this.closed) return;
     process.stdout.write(MOUSE_ON);
+  }
+
+  /**
+   * Kompletten TUI-Modus wiederherstellen: Alt-Screen, Maus-Tracking, ggf.
+   * laufende Motion-Meldungen (Thumb-Zug) und Raw Mode. Nach jedem externen
+   * Kindprozess und jedem Resize aufrufen – Subprozesse (cmd.exe, Editor,
+   * Installer) dürfen der TUI das Terminal nicht dauerhaft wegnehmen.
+   * Idempotent: bereits aktive Modi ignoriert das Terminal.
+   */
+  ensureTerminalMode(): void {
+    if (!this.entered || this.closed) return;
+    try {
+      if (process.stdin.isTTY && !process.stdin.isRaw) process.stdin.setRawMode(true);
+    } catch {
+      // Kein TTY / Raw Mode nicht verfügbar – Anzeige trotzdem härten.
+    }
+    // 1002 nur, solange wirklich ein Thumb-Zug läuft: dauerhaftes Motion-
+    // Tracking würde die TUI mit Events fluten. Cursor wieder verstecken –
+    // Subprozesse zeigen ihn gern am Prompt-Ende.
+    process.stdout.write(`\x1b[?1049h\x1b[?25l${MOUSE_ON}${this.mouseMotion ? "\x1b[?1002h" : ""}`);
   }
 
   /**

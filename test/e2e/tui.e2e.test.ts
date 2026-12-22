@@ -400,6 +400,8 @@ try {
   check(harness.screen.text.includes("Build Mode"), "Mode-Pill ist gerendert");
   check(harness.screen.lines.every((line) => line.length === 80), "Jede Zeile ist exakt 80 Zeichen breit");
   check(harness.screen.overflow === 0, "Nichts wird über die Terminalbreite hinaus geschrieben");
+  check(harness.output().includes("\x1b[?1049h"), "TUI betritt den Alternate Screen Buffer");
+  check(harness.output().includes("\x1b[24;1H"), "Die unterste Zeile (24) wird beschrieben");
 
   // b) Resize-Stress: 80x24 -> 160x45 -> 100x30 -> 80x24.
   for (const [columns, rows] of [
@@ -418,6 +420,7 @@ try {
     check(harness.screen.overflow === 0, `Keine alten Zeichen nach Resize ${columns}x${rows}`);
   }
   check(harness.output().includes("\x1b[2J\x1b[3J\x1b[H"), "Resize leert Bildschirm und Scrollback");
+  check(harness.output().includes("\x1b[45;1H"), "Nach dem Resize wird auch die neue unterste Zeile (45) beschrieben");
 
   // c) Tasten- und Modal-Flows.
   harness.send("/help\r");
@@ -568,7 +571,7 @@ try {
 
 // g2) /effort: Stufen direkt setzen, Auswahlkarte per Ziffer bedienen, Config prüfen.
 {
-  const effort = launch(100, 30);
+  const effort = launch(100, 30, { config: { think: false, model: "qwen3:8b" } });
   try {
     await effort.waitFor(() => effort.screen.text.includes("Frage, Aufgabe"), "Effort-Chat startet", 15_000);
     const storedEffort = (): string | undefined => {
@@ -581,6 +584,16 @@ try {
         return undefined;
       }
     };
+    const storedThink = (): boolean | undefined => {
+      try {
+        const raw = JSON.parse(readFileSync(join(effort.home, ".openkot", "config.json"), "utf8")) as {
+          think?: boolean;
+        };
+        return raw.think;
+      } catch {
+        return undefined;
+      }
+    };
     effort.send("/effort low\r");
     await effort.waitFor(
       () => effort.screen.text.includes("Denktiefe gesetzt: Schnell (low)"),
@@ -588,6 +601,7 @@ try {
       8000,
     );
     check(storedEffort() === "low", "/effort low speichert die Stufe in der Config");
+    check(storedThink() === false, "/effort low schaltet Think in der Config ab");
 
     effort.send("/effort high\r");
     await effort.waitFor(
@@ -596,6 +610,7 @@ try {
       8000,
     );
     check(storedEffort() === "high", "/effort high speichert die Stufe");
+    check(storedThink() === true, "/effort high aktiviert Think bei Reasoning-Modellen (auch nach think:false)");
 
     effort.send("/effort\r");
     await effort.waitFor(
