@@ -209,6 +209,7 @@ import {
 import {
   cachedOllamaUrl,
   normalizeOllamaHost,
+  PullRateMeter,
   resetOllamaUrlCache,
   resolveWorkingOllamaUrl,
 } from "../src/agent/ollama.js";
@@ -802,6 +803,65 @@ try {
       "Die Diagnose nennt Port und konkrete Tipps",
     );
     resetOllamaUrlCache();
+  }
+
+  // 13c) Pull-Rate: Burst-Chunks von Ollama werden realistisch geglättet.
+  {
+    const MB = 1024 ** 2;
+    let clock = 0;
+    const meter = new PullRateMeter({ now: () => clock });
+    let downloaded = 0;
+    let maxSpeed = 0;
+    let last = { speed: 0, etaSeconds: null as number | null };
+    // 30 s echter Stream: 10 MB/s Grundrauschen plus alle 10 s ein 200-MB-Burst in einem Tick.
+    for (let tick = 0; tick < 600; tick++) {
+      clock += 50;
+      downloaded += 0.5 * MB;
+      if (tick % 200 === 100) downloaded += 200 * MB;
+      last = meter.sample(downloaded, 10 * 1024 * MB);
+      maxSpeed = Math.max(maxSpeed, last.speed);
+    }
+    const maxLabel = (maxSpeed / MB).toFixed(1);
+    check(maxSpeed < 60 * MB, `Bursts bleiben geglättet (max ${maxLabel} MB/s statt 4000 MB/s)`);
+    check(maxSpeed > 5 * MB, "Die echte Downloadrate bleibt sichtbar");
+    check(last.etaSeconds !== null && last.etaSeconds > 0, "Die Restzeit bleibt plausibel");
+
+    // Layer-Wechsel meldet kleinere completed-Werte: nie rückwärts zählen.
+    clock = 0;
+    const switchMeter = new PullRateMeter({ now: () => clock });
+    switchMeter.sample(0, 1000 * MB);
+    clock = 1000;
+    switchMeter.sample(100 * MB, 1000 * MB);
+    clock = 2000;
+    switchMeter.sample(200 * MB, 1000 * MB);
+    clock = 2100;
+    const afterSwitch = switchMeter.sample(50 * MB, 1200 * MB);
+    check(afterSwitch.speed >= 0 && afterSwitch.etaSeconds !== null, "Layer-Wechsel zählt nicht rückwärts");
+
+    // Vor 1,5 s gibt es bewusst noch keine Rate.
+    clock = 0;
+    const warmup = new PullRateMeter({ now: () => clock });
+    clock = 500;
+    check(warmup.sample(5 * MB, 100 * MB).speed === 0, "Vor 1,5 s keine Rate");
+    clock = 2000;
+    check(warmup.sample(20 * MB, 100 * MB).speed > 0, "Nach 1,5 s gibt es eine Rate");
+
+    // Der Hub zeigt Rate und Restzeit in Alltagssprache.
+    const hubState = createHubState("local", { provider: "ollama", model: "qwen2.5-coder:7b" });
+    hubState.pull = {
+      model: "qwen2.5-coder:7b",
+      status: "pulling 8a2c",
+      percent: 42,
+      completed: 4 * 1024 * MB,
+      total: 10 * 1024 * MB,
+      speed: 10 * MB,
+      etaSeconds: 90,
+    };
+    const hubText = stripAnsi(
+      renderModelHub(hubState, 120, { provider: "ollama", model: "x", providers: {} } as CkConfig).join("\n"),
+    );
+    check(hubText.includes("MB/s"), "Der Hub zeigt die Downloadrate");
+    check(hubText.includes("noch 2 Min."), "Der Hub zeigt die Restzeit lesbar");
   }
 
   // 14) CONTEXT.md: Pfad-Auflösung, Template, Merge & Chat-Sync.

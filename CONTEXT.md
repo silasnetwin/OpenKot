@@ -2,7 +2,7 @@
 > Automatisch gepflegt von openKot (`ok`). Wird in jedem neuen Chat geladen.
 
 ## Aktueller Fokus & Ziel
-- Bugfix v0.66.12: Ollama wird unter Windows 11 trotz laufendem Dienst als „aus“ erkannt (IPv4/IPv6/OLLAMA_HOST) – Multi-Host-Probe, Session-Endpunkt und 8-Sekunden-Warte-Pfad bei belegtem Port 11434
+- Bugfix v0.66.13: Modell-Download zeigte bei Burst-Chunks von Ollama unrealistische Spitzen (261 MB/s bei 10 MB/s Leitung) – gleitende 3-Sekunden-Rate mit EMA, monotone Layer-Summe und plausible Restzeit in Setup, Hub und Ollama-Pull
 
 ## Erledigte Schritte & Änderungen
 - CONTEXT.md-Layer (contextFile.ts) mit Template, Pfad-Auflösung und sicherem Sektions-Merge angelegt
@@ -267,6 +267,10 @@
 - Belegter Port: `ollama serve` schreibt sein Log in eine Temp-Datei; bind-Fehler (Windows: „Only one usage of each socket address“, Linux/macOS: „address already in use“) werden erkannt, danach pollt openKot bis zu 8 s weiter (alle 500 ms), ob das Tray-Backend doch noch antwortet – erst dann kommt die deutsche Diagnose mit Taskleisten-/Task-Manager-Tipp
 - OllamaChatModel wiederholt einen Request nach Verbindungsfehler einmal auf dem gefundenen Endpunkt; die DIENSTE-Zeilen der Sidebar werden auf Panelbreite gekürzt
 - Regressionstests in test/features.test.ts: IPv4-Fallback, IPv6-[::1]-Erkennung, Wurzel-Antwort „Ollama is running“, OLLAMA_HOST=0.0.0.0-Normalisierung/Session-Merker sowie bind-Erkennung und der 8-Sekunden-Warte-Pfad (Erfolg und Timeout)
+- v0.66.13-Bugfix (externer Nutzer, 80-Mbit/s-Leitung): Der Modell-Download zeigte kurzzeitig 261 MB/s und „noch 2 Sek“, weil Ollama completed-Werte bei Layer-Wechseln/gepufferten Chunks sprunghaft meldet und die alte EMA das Momentan-Delta (deltaBytes/50 ms) ungefiltert übernahm
+- Neuer PullRateMeter in src/agent/ollama.ts: aggregierte Bytes über alle Layer werden monoton geklemmt (Layer-Wechsel zählt nie rückwärts), die Rate läuft über ein gleitendes 3-Sekunden-Fenster und wird mit der Gesamtrate (kleinere gewinnt) plus leichter EMA (Alpha 0,25) geglättet; in den ersten 1,5 s wird bewusst keine Rate gemeldet
+- Restzeit kommt aus geglätteter Rate und Restgröße (MB/s bzw. noch X Sek/Min./Std), nie aus einem einzelnen Burst; autoSetup (Setup-Assistent), chat.ts/Model-Hub und modelHub.ts nutzen dieselbe Logik
+- Model-Hub zeigt jetzt zusätzlich geglättete MB/s und Restzeit in der Fortschrittszeile; Einheitentest simuliert 10 MB/s mit 200-MB-Bursts in 50 ms (Spitze ~46 MB/s statt 4000), Layer-Rückwärtsmeldung und Aufwärmphase
 
 ## Offene Punkte / Nächste Schritte
 - Weitere Ideen: CONTEXT.md als @-Kontext-Pill im Smart-Context-Dropdown anbieten

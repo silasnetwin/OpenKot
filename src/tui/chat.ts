@@ -126,7 +126,7 @@ import {
 import { describeAgentError, isAbortError } from "../agent/errors.js";
 import type { AgentEvent } from "../agent/events.js";
 import { detectHarnesses, runHarness, type DetectedHarness, type HarnessId } from "../agent/harness.js";
-import { listOllamaModels, pullOllamaModel } from "../agent/ollama.js";
+import { listOllamaModels, pullOllamaModel, PullRateMeter } from "../agent/ollama.js";
 import { ollamaCommand, showOllamaModel, switchOllamaModel } from "../agent/ollamaManager.js";
 import { rememberModelDetails, rememberVramBytes } from "../agent/localModelOptimizer.js";
 import {
@@ -4572,6 +4572,7 @@ Bei Konflikten gilt diese Datei.
     void (async () => {
       // Ollama meldet Fortschritt pro Layer – hier über alle Layer aggregieren.
       const layers = new Map<string, { completed: number; total: number }>();
+      const meter = new PullRateMeter();
       try {
         await prepareOllama(config, false);
         await pullOllamaModel(
@@ -4596,6 +4597,10 @@ Bei Konflikten gilt diese Datei.
                 target.pull.completed = completed;
                 target.pull.total = total;
                 target.pull.percent = Math.min(100, Math.round((completed / total) * 100));
+                // Burst-Chunks und Layer-Wechsel glätten – dieselbe Logik wie im Setup.
+                const rate = meter.sample(completed, total);
+                target.pull.speed = rate.speed;
+                target.pull.etaSeconds = rate.etaSeconds;
               }
             }
             screen.scheduleRender();

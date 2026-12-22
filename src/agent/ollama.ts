@@ -129,6 +129,109 @@ export interface PullProgress {
   error?: string;
 }
 
+/** Geglättete Download-Kennzahlen eines Pulls. */
+export interface PullRate {
+  /** Effektive Rate in Bytes/Sekunde (0 während der Aufwärmphase). */
+  speed: number;
+  /** Restzeit in Sekunden – null, solange Rate oder Gesamtgröße fehlen. */
+  etaSeconds: number | null;
+}
+
+export interface PullRateMeterOptions {
+  now?: () => number;
+  /** Zeitfenster der gleitenden Rate (Default 3 s). */
+  windowMs?: number;
+  /** Vor dieser Messzeit wird keine Rate gemeldet (Default 1,5 s). */
+  warmupMs?: number;
+  /** Gewicht der neuesten Fensterrate in der EMA (Default 0,25). */
+  emaAlpha?: number;
+}
+
+/** Fenster für die effektive Rate – gegen Burst-Chunks von Ollama. */
+const RATE_WINDOW_MS = 3000;
+/** Vor dieser Messzeit gibt es keine Rate – der erste Chunk wäre sonst ein Ausreißer. */
+const RATE_WARMUP_MS = 1500;
+/** Leichte EMA über der Fensterrate: ruhig, aber noch reagierend. */
+const RATE_EMA_ALPHA = 0.25;
+
+/**
+ * Misst die echte Downloadrate eines Ollama-Pulls.
+ *
+ * Ollama meldet `completed` pro Layer und in Bursts: mal 200 MB in 50 ms, dann
+ * wieder normale Chunks oder ein Layer-Wechsel. Ein rohes Delta zwischen zwei
+ * Meldungen ergäbe absurde Werte (200 MB / 50 ms = 4000 MB/s). Deshalb:
+ *  - aggregierte Bytes über alle Layer, monoton geklemmt – ein Layer-Wechsel
+ *    zählt nie rückwärts,
+ *  - gleitendes 3-Sekunden-Fenster statt Momentan-Delta,
+ *  - die kleinere von Fenster- und Gesamtrate (nie einen Burst hochrechnen),
+ *  - leichte EMA darüber und 1,5 s Aufwärmphase.
+ */
+export class PullRateMeter {
+  private readonly now: () => number;
+  private readonly windowMs: number;
+  private readonly warmupMs: number;
+  private readonly emaAlpha: number;
+  private samples: Array<{ at: number; bytes: number }> = [];
+  private startedAt: number | null = null;
+  private startBytes = 0;
+  private lastBytes = 0;
+  private ema = 0;
+
+  constructor(options: PullRateMeterOptions = {}) {
+    this.now = options.now ?? Date.now;
+    this.windowMs = options.windowMs ?? RATE_WINDOW_MS;
+    this.warmupMs = options.warmupMs ?? RATE_WARMUP_MS;
+    this.emaAlpha = options.emaAlpha ?? RATE_EMA_ALPHA;
+  }
+
+  /** Zurück auf null – z. B. bevor ein neuer Pull beginnt. */
+  reset(): void {
+    this.samples = [];
+    this.startedAt = null;
+    this.startBytes = 0;
+    this.lastBytes = 0;
+    this.ema = 0;
+  }
+
+  /** Letzte geglättete Rate in Bytes/Sekunde. */
+  get speed(): number {
+    return this.ema;
+  }
+
+  /** Neuen (über alle Layer aggregierten) Stand melden; liefert Rate und Restzeit. */
+  sample(completedBytes: number, totalBytes = 0): PullRate {
+    const at = this.now();
+    const reported = Number.isFinite(completedBytes)
+      ? Math.max(0, completedBytes)
+      : this.lastBytes;
+    // Gepufferte Chunks oder Layer-Wechsel: nie rückwärts, nie negativ.
+    const bytes = Math.max(this.lastBytes, reported);
+    this.lastBytes = bytes;
+    if (this.startedAt === null) {
+      this.startedAt = at;
+      this.startBytes = bytes;
+    }
+    const last = this.samples[this.samples.length - 1];
+    if (!last || at > last.at || bytes > last.bytes) this.samples.push({ at, bytes });
+    // Fenster beschneiden, aber einen Anker behalten – sonst wären es null Sekunden.
+    while (this.samples.length > 2 && this.samples[1].at <= at - this.windowMs) this.samples.shift();
+
+    const elapsedMs = at - this.startedAt;
+    if (elapsedMs < this.warmupMs) return { speed: 0, etaSeconds: null };
+    const overallRate = (bytes - this.startBytes) / (elapsedMs / 1000);
+    const first = this.samples[0];
+    const windowSeconds = (at - first.at) / 1000;
+    const windowRate = windowSeconds > 0 ? (bytes - first.bytes) / windowSeconds : overallRate;
+    // Die kleinere der beiden Raten zeigt nie einen Burst-Ausreißer; bei einer
+    // Pause (Fenster ohne Fortschritt) bleibt die Gesamtrate als ruhiger Wert.
+    const rawRate = windowRate > 0 ? Math.min(windowRate, overallRate) : overallRate;
+    this.ema = this.ema === 0 ? rawRate : this.ema * (1 - this.emaAlpha) + rawRate * this.emaAlpha;
+    const etaSeconds =
+      this.ema > 0 && totalBytes > bytes ? Math.max(0, Math.round((totalBytes - bytes) / this.ema)) : null;
+    return { speed: this.ema, etaSeconds };
+  }
+}
+
 /** Listet die lokal installierten Modelle – wirft, wenn Ollama nicht antwortet. */
 export async function listOllamaModels(baseURL: string): Promise<OllamaModel[]> {
   const response = await fetch(`${baseURL}/api/tags`, { signal: AbortSignal.timeout(2500) });

@@ -2,7 +2,7 @@ import { spawn, spawnSync, resolveOnPath } from "./proc.js";
 import { closeSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pullOllamaModel } from "../agent/ollama.js";
+import { pullOllamaModel, PullRateMeter } from "../agent/ollama.js";
 import {
   OLLAMA_PORT_BLOCKED_HINT,
   isOllamaBindError,
@@ -431,9 +431,7 @@ export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetup
 
   onStep?.({ kind: "pull", index: index++, total, message: `Lade ${model} …` });
   const layers = new Map<string, { completed: number; total: number }>();
-  let smoothedSpeed = 0;
-  let lastCompleted = 0;
-  let lastAt = 0;
+  const meter = new PullRateMeter();
 
   await pullOllamaModel(
     activeBaseURL,
@@ -451,33 +449,22 @@ export async function runAutoSetup(options: AutoSetupOptions): Promise<AutoSetup
         completed += layer.completed;
         totalBytes += layer.total;
       }
-      const now = Date.now();
-      if (lastAt > 0 && completed > lastCompleted) {
-        const seconds = (now - lastAt) / 1000;
-        const instant = (completed - lastCompleted) / Math.max(0.001, seconds);
-        // Exponentiell geglättet – der Balken soll ruhig laufen, nicht springen.
-        smoothedSpeed = smoothedSpeed === 0 ? instant : smoothedSpeed * 0.65 + instant * 0.35;
-        lastCompleted = completed;
-        lastAt = now;
-      } else if (lastAt === 0) {
-        lastCompleted = completed;
-        lastAt = now;
-      }
+      // Fensterrate statt Burst-Delta: Layer-Wechsel und gepufferte Chunks
+      // werden monoton zusammengefasst und über 3 s geglättet.
+      const rate = meter.sample(completed, totalBytes);
       const percent =
         progress.status === "success"
           ? 100
           : totalBytes > 0
             ? Math.min(100, Math.round((completed / totalBytes) * 100))
             : 0;
-      const etaSeconds =
-        smoothedSpeed > 0 && totalBytes > completed ? Math.round((totalBytes - completed) / smoothedSpeed) : null;
       onPull?.({
         status: progress.status,
         percent,
         completed,
         total: totalBytes,
-        speed: smoothedSpeed,
-        etaSeconds,
+        speed: rate.speed,
+        etaSeconds: rate.etaSeconds,
       });
     },
     signal,

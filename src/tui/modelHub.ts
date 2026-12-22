@@ -25,6 +25,10 @@ export interface HubPull {
   percent: number;
   completed?: number;
   total?: number;
+  /** Geglättete Downloadrate in Bytes/Sekunde. */
+  speed?: number;
+  /** Geschätzte Restzeit in Sekunden (null, solange unklar). */
+  etaSeconds?: number | null;
 }
 
 /** OpenCode-Import-Zustand: Modelle aus der CLI, Token nur als Boolean. */
@@ -201,6 +205,22 @@ export function progressBar(percent: number, cells = 18): string {
   const clamped = Math.max(0, Math.min(100, percent));
   const filled = Math.round((clamped / 100) * cells);
   return `${"▰".repeat(filled)}${"▱".repeat(Math.max(0, cells - filled))}`;
+}
+
+/** Rate kompakt: "10 MB/s" – leer, solange keine belastbare Rate vorliegt. */
+function formatSpeed(bytesPerSecond: number | undefined): string {
+  if (!bytesPerSecond || bytesPerSecond <= 0 || !Number.isFinite(bytesPerSecond)) return "";
+  return `${formatBytes(bytesPerSecond)}/s`;
+}
+
+/** Restzeit in Alltagssprache: "noch 12 Sek", "noch 5 Min.", "noch 1 Std 4 Min.". */
+function formatEta(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds < 60) return `noch ${Math.max(1, Math.round(seconds))} Sek`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `noch ${minutes} Min.`;
+  const hours = Math.floor(minutes / 60);
+  return `noch ${hours} Std ${minutes % 60} Min.`;
 }
 
 // ── Zeilen-Modell ────────────────────────────────────────────────────
@@ -423,7 +443,8 @@ function progressLines(pull: HubPull, inner: number): string[] {
       : "";
   const percent = `${String(Math.round(pull.percent)).padStart(3)}%`;
   const first = `   ${brand.amber(bar)} ${bold(brand.white(percent))}${size ? chalk.gray(` · ${size}`) : ""}`;
-  const second = `   ${chalk.gray(truncateAnsi(pull.status, Math.max(8, inner - 6)))}`;
+  const rate = [formatSpeed(pull.speed), formatEta(pull.etaSeconds)].filter(Boolean).join(" · ");
+  const second = `   ${chalk.gray(truncateAnsi(rate ? `${pull.status} · ${rate}` : pull.status, Math.max(8, inner - 6)))}`;
   return [padAnsi(first, inner), padAnsi(second, inner)];
 }
 
